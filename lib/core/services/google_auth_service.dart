@@ -95,6 +95,54 @@ class GoogleAuthService {
     }
   }
 
+  /// Returns OAuth2 HTTP authorization headers (including `Authorization: Bearer ...`)
+  /// for Google Drive `appDataFolder` access, or `null` if not signed in,
+  /// Drive permission was not granted, or an error occurred.
+  Future<Map<String, String>?> getAuthorizationHeaders({
+    bool promptIfNecessary = true,
+  }) async {
+    _lastError = null;
+    try {
+      await _ensureInitialized();
+
+      if (_currentUser == null) {
+        try {
+          final restoreFuture = _googleSignIn.attemptLightweightAuthentication();
+          if (restoreFuture != null) {
+            _currentUser = await restoreFuture;
+          }
+        } catch (e, stack) {
+          debugPrint('GoogleAuthService lightweight restore failed: $e\n$stack');
+        }
+      }
+
+      final account = _currentUser;
+      if (account == null) {
+        _lastError = 'Not signed in to Google. Please reconnect Google Drive.';
+        return null;
+      }
+
+      final headers = await account.authorizationClient.authorizationHeaders(
+        scopes,
+        promptIfNecessary: promptIfNecessary,
+      );
+      if (headers == null || headers.isEmpty) {
+        _lastError =
+            'Google Drive permission not granted. Please authorize Drive access.';
+        return null;
+      }
+      return headers;
+    } on GoogleSignInException catch (e, stack) {
+      debugPrint('GoogleAuthService.getAuthorizationHeaders failed: $e\n$stack');
+      _lastError = formatError(e);
+      return null;
+    } catch (e, stack) {
+      debugPrint('GoogleAuthService.getAuthorizationHeaders failed: $e\n$stack');
+      _lastError = formatError(e);
+      return null;
+    }
+  }
+
   /// Signs out the currently authenticated user and clears local session state.
   Future<void> signOut() async {
     _lastError = null;

@@ -336,3 +336,32 @@ final billPaymentHistoryStreamProvider =
   final repository = ref.watch(billRepositoryProvider);
   return repository.watchPaymentHistoryForBill(billRecordId);
 });
+
+/// Invalidates all workspace and feature providers after a bulk restore or reset
+/// so every active screen refreshes immediately from SQLite.
+void invalidateWorkspaceProviders(WidgetRef ref) {
+  ref.invalidate(defaultWorkspaceProvider);
+  ref.invalidate(defaultCategoriesStreamProvider);
+  ref.invalidate(billsExpensesSubCategoriesStreamProvider);
+  ref.invalidate(subCategoriesStreamProvider);
+  ref.invalidate(activeRecordsStreamProvider);
+  ref.invalidate(dashboardRecordsStreamProvider);
+  ref.invalidate(recordCustomFieldsProvider);
+  ref.invalidate(workspaceLicensePlatesStreamProvider);
+  ref.invalidate(activeTasksStreamProvider);
+  ref.invalidate(dashboardTasksStreamProvider);
+  ref.invalidate(activeDocumentsStreamProvider);
+  ref.invalidate(dashboardDocumentsStreamProvider);
+  ref.invalidate(activeAssetsStreamProvider);
+  ref.invalidate(activeExpensesStreamProvider);
+  ref.invalidate(dashboardExpensesStreamProvider);
+  ref.invalidate(assetTotalExpensesProvider);
+  ref.invalidate(assetExpensesStreamProvider);
+  ref.invalidate(assetDocumentsStreamProvider);
+  ref.invalidate(workspaceTotalExpensesProvider);
+  ref.invalidate(activeBillsStreamProvider);
+  ref.invalidate(dashboardBillsStreamProvider);
+  ref.invalidate(upcomingBillsStreamProvider);
+  ref.invalidate(workspaceTotalUnpaidBillsProvider);
+  ref.invalidate(billPaymentHistoryStreamProvider);
+}
