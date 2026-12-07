@@ -3,6 +3,10 @@ import 'dart:io';
 import 'package:domora/core/database/app_database.dart';
 import 'package:domora/core/providers/database_providers.dart';
 import 'package:domora/core/services/app_preferences.dart';
+import 'package:domora/core/services/google_auth_service.dart';
+import 'package:domora/core/services/pin_lock_service.dart';
+import 'package:domora/core/services/recovery_key_service.dart';
+import 'package:domora/core/services/secure_key_store.dart';
 import 'package:domora/core/theme/app_theme.dart';
 import 'package:domora/features/backup/data/backup_repository_impl.dart';
 import 'package:domora/features/categories/data/category_repository_impl.dart';
@@ -33,6 +37,15 @@ class FakePathProviderPlatform extends PathProviderPlatform {
   Future<String?> getApplicationCachePath() async => testPath;
 }
 
+class _FakeGoogleAuthService extends GoogleAuthService {
+  bool signOutCalled = false;
+
+  @override
+  Future<void> signOut() async {
+    signOutCalled = true;
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -57,11 +70,28 @@ void main() {
     } catch (_) {}
   });
 
-  Widget buildTestableScreen({AppPreferences? testPrefs}) {
+  Widget buildTestableScreen({
+    AppPreferences? testPrefs,
+    SecureKeyStore? keyStore,
+    PinLockService? pinLockService,
+    RecoveryKeyService? recoveryKeyService,
+    GoogleAuthService? googleAuthService,
+  }) {
+    final effectiveKeyStore = keyStore ?? InMemorySecureKeyStore();
+    final effectivePinLockService =
+        pinLockService ?? PinLockService(effectiveKeyStore, pbkdf2Iterations: 1000);
+    final effectiveRecoveryKeyService =
+        recoveryKeyService ?? RecoveryKeyService(effectiveKeyStore);
+    final effectiveGoogleAuthService = googleAuthService ?? _FakeGoogleAuthService();
+
     return ProviderScope(
       overrides: [
         appDatabaseProvider.overrideWithValue(db),
         appPreferencesProvider.overrideWithValue(testPrefs ?? prefs),
+        secureKeyStoreProvider.overrideWithValue(effectiveKeyStore),
+        pinLockServiceProvider.overrideWithValue(effectivePinLockService),
+        recoveryKeyServiceProvider.overrideWithValue(effectiveRecoveryKeyService),
+        googleAuthServiceProvider.overrideWithValue(effectiveGoogleAuthService),
         workspaceRepositoryProvider.overrideWithValue(WorkspaceRepositoryImpl(db)),
         categoryRepositoryProvider.overrideWithValue(CategoryRepositoryImpl(db)),
         backupRepositoryProvider.overrideWithValue(BackupRepositoryImpl(db)),
@@ -99,6 +129,9 @@ void main() {
       expect(find.text('App Lock'), findsOneWidget);
       expect(find.byKey(const Key('app_lock_switch')), findsOneWidget);
       expect(find.text('Auto-lock'), findsOneWidget);
+      expect(find.byKey(const Key('fallback_pin_row')), findsOneWidget);
+      expect(find.text('Fallback PIN'), findsOneWidget);
+      expect(find.text('Not set'), findsOneWidget);
       expect(find.byKey(const Key('how_data_protected_link')), findsOneWidget);
 
       // Section 3: Backup
@@ -196,6 +229,56 @@ void main() {
       expect(find.text('After 5 minutes'), findsOneWidget);
     });
 
+    testWidgets(
+        'Fallback PIN row opens PinSetupDialog, saves 6-digit PIN, and updates status to Configured',
+        (WidgetTester tester) async {
+      final keyStore = InMemorySecureKeyStore();
+      final pinLockService = PinLockService(keyStore, pbkdf2Iterations: 1000);
+
+      await tester.pumpWidget(
+        buildTestableScreen(
+          keyStore: keyStore,
+          pinLockService: pinLockService,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final fallbackPinRow = find.byKey(const Key('fallback_pin_row'));
+      expect(fallbackPinRow, findsOneWidget);
+      expect(
+        find.descendant(of: fallbackPinRow, matching: find.text('Not set')),
+        findsOneWidget,
+      );
+      expect(await pinLockService.hasPin(), isFalse);
+
+      // Open PIN setup dialog
+      await scrollAndTap(tester, fallbackPinRow);
+      expect(find.byKey(const Key('pin_setup_dialog')), findsOneWidget);
+      expect(find.text('Set Fallback PIN'), findsOneWidget);
+
+      // Enter and confirm valid 6-digit PIN
+      await tester.enterText(find.byKey(const Key('new_pin_field')), '246810');
+      await tester.enterText(find.byKey(const Key('confirm_pin_field')), '246810');
+      await tester.pump();
+
+      await tester.tap(find.byKey(const Key('save_pin_button')));
+      await tester.pumpAndSettle();
+
+      // Dialog dismissed, confirmation SnackBar shown, row status updated
+      expect(find.byKey(const Key('pin_setup_dialog')), findsNothing);
+      expect(find.text('Fallback PIN saved'), findsOneWidget);
+      expect(
+        find.descendant(of: fallbackPinRow, matching: find.text('Configured')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: fallbackPinRow, matching: find.text('Not set')),
+        findsNothing,
+      );
+      expect(await pinLockService.hasPin(), isTrue);
+      expect((await pinLockService.verifyPin('246810')).isSuccess, isTrue);
+    });
+
     testWidgets('Manage household members triggers Under Construction notice',
         (WidgetTester tester) async {
       await tester.pumpWidget(buildTestableScreen());
@@ -237,8 +320,7 @@ void main() {
       await tester.pumpWidget(buildTestableScreen());
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const Key('how_data_protected_link')));
-      await tester.pumpAndSettle();
+      await scrollAndTap(tester, find.byKey(const Key('how_data_protected_link')));
 
       expect(find.text('How Your Data Is Protected'), findsOneWidget);
       expect(find.text('Zero Remote Dependencies'), findsOneWidget);
@@ -301,17 +383,110 @@ void main() {
     });
 
     testWidgets(
-        'Erase All Data dialog requires exact "ERASE" text and resets database and preferences',
+        'Recovery Key row is visible in offline (Google Drive Inactive) mode and opens 12-word dialog',
         (WidgetTester tester) async {
-      // Seed a workspace and record first
+      final keyStore = InMemorySecureKeyStore();
+      final recoveryKeyService = RecoveryKeyService(keyStore);
+      final expectedWords = await recoveryKeyService.getOrCreateRecoveryKey();
+
+      await tester.pumpWidget(
+        buildTestableScreen(
+          keyStore: keyStore,
+          recoveryKeyService: recoveryKeyService,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Confirm Google Drive is Inactive (offline-only mode)
+      expect(find.text('Inactive'), findsOneWidget);
+
+      final recoveryKeyRow = find.byKey(const Key('recovery_key_row'));
+      expect(recoveryKeyRow, findsOneWidget);
+
+      await scrollAndTap(tester, recoveryKeyRow);
+
+      expect(find.text('Sanctuary Recovery Key'), findsOneWidget);
+      for (int i = 0; i < expectedWords.length; i++) {
+        expect(find.byKey(Key('settings_recovery_word_${i + 1}')), findsOneWidget);
+        expect(find.text('${i + 1}. ${expectedWords[i]}'), findsOneWidget);
+      }
+
+      await tester.tap(find.byKey(const Key('close_recovery_key_dialog_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('Sanctuary Recovery Key'), findsNothing);
+    });
+
+    testWidgets(
+        'Erase All Data dialog requires exact "ERASE" text and resets database, custom fields, keys, PIN lockout, and Google session',
+        (WidgetTester tester) async {
+      // Seed workspace, categories, record, fieldDefinitions, fieldValues,
+      // recovery key, locked-out PIN, and fake GoogleAuthService
+      final now = DateTime.utc(2026, 11, 26, 12, 0, 0);
       final wsRepo = WorkspaceRepositoryImpl(db);
       final ws = await wsRepo.getOrCreateDefaultWorkspace();
       final catRepo = CategoryRepositoryImpl(db);
       await catRepo.seedDefaultCategories(ws.id);
 
-      expect((await db.select(db.categories).get()).isNotEmpty, true);
+      await db.into(db.records).insert(
+            RecordsCompanion.insert(
+              id: 'rec-erase-test',
+              workspaceId: ws.id,
+              recordType: 'asset',
+              title: 'Family Sedan',
+              createdAt: now,
+              updatedAt: now,
+            ),
+          );
+      await db.into(db.fieldDefinitions).insert(
+            FieldDefinitionsCompanion.insert(
+              id: 'fdef-plate',
+              workspaceId: ws.id,
+              fieldKey: 'license_plate',
+              label: 'License Plate',
+              createdAt: now,
+            ),
+          );
+      await db.into(db.fieldValues).insert(
+            FieldValuesCompanion.insert(
+              id: 'fval-plate-1',
+              recordId: 'rec-erase-test',
+              fieldDefinitionId: 'fdef-plate',
+              valueText: 'ABC-1234',
+              createdAt: now,
+              updatedAt: now,
+            ),
+          );
 
-      await tester.pumpWidget(buildTestableScreen());
+      final keyStore = InMemorySecureKeyStore();
+      final recoveryKeyService = RecoveryKeyService(keyStore);
+      await recoveryKeyService.getOrCreateRecoveryKey();
+
+      final pinLockService = PinLockService(
+        keyStore,
+        pbkdf2Iterations: 1000,
+        clock: () => now,
+      );
+      await pinLockService.setPin('123456');
+      for (int i = 0; i < PinLockService.maxFailedAttempts; i++) {
+        await pinLockService.verifyPin('000000');
+      }
+      expect(await pinLockService.hasPin(), isTrue);
+      expect(await pinLockService.getLockoutRemaining(), isNotNull);
+
+      final fakeGoogleAuthService = _FakeGoogleAuthService();
+
+      expect((await db.select(db.categories).get()).isNotEmpty, true);
+      expect((await db.select(db.fieldDefinitions).get()).isNotEmpty, true);
+      expect((await db.select(db.fieldValues).get()).isNotEmpty, true);
+
+      await tester.pumpWidget(
+        buildTestableScreen(
+          keyStore: keyStore,
+          pinLockService: pinLockService,
+          recoveryKeyService: recoveryKeyService,
+          googleAuthService: fakeGoogleAuthService,
+        ),
+      );
       await tester.pumpAndSettle();
 
       // Open erase dialog
@@ -346,8 +521,16 @@ void main() {
       await tester.tap(confirmBtn);
       await tester.pumpAndSettle();
 
-      // Verify records erased from DB
-      expect((await db.select(db.categories).get()).isEmpty, true);
+      // Verify DB tables erased
+      expect(await db.select(db.categories).get(), isEmpty);
+      expect(await db.select(db.fieldDefinitions).get(), isEmpty);
+      expect(await db.select(db.fieldValues).get(), isEmpty);
+
+      // Verify secure storage keys, PIN & lockout, and Google session cleared
+      expect(await recoveryKeyService.getRecoveryKey(), isNull);
+      expect(await pinLockService.hasPin(), isFalse);
+      expect(await pinLockService.getLockoutRemaining(), isNull);
+      expect(fakeGoogleAuthService.signOutCalled, isTrue);
 
       // Verify OnboardingScreen is now displayed
       expect(find.byType(OnboardingScreen), findsOneWidget);

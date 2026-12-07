@@ -10,16 +10,22 @@ import 'package:path_provider/path_provider.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/providers/database_providers.dart';
 import '../../../core/services/app_preferences.dart';
+import '../../../core/services/backup_crypto_service.dart';
 import '../../../core/services/external_url_launcher.dart';
 import '../../../core/services/google_auth_service.dart';
 import '../../../core/services/notification_service.dart';
+import '../../../core/services/pin_lock_service.dart';
+import '../../../core/services/recovery_key_service.dart';
+import '../../../core/services/secure_key_store.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/under_construction_dialog.dart';
+import '../../backup/data/google_drive_backup_service.dart';
 import '../../backup/presentation/backup_sheet.dart';
 import '../../onboarding/presentation/onboarding_screen.dart';
 import '../../onboarding/presentation/widgets/terms_and_privacy_sheet.dart';
+import '../../security/presentation/widgets/pin_setup_dialog.dart';
 import 'widgets/connect_google_drive_sheet.dart';
 import 'widgets/emergency_info_sheet.dart';
 
@@ -49,23 +55,10 @@ class SettingsProfileScreen extends ConsumerStatefulWidget {
 }
 
 class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
-  static const List<String> _sanctuaryRecoveryWords = [
-    'anchor',
-    'velvet',
-    'summit',
-    'cedar',
-    'ember',
-    'orchard',
-    'meadow',
-    'hearth',
-    'pebble',
-    'clover',
-    'harbor',
-    'willow',
-  ];
-
   int _storageBytes = 0;
   bool _isLoadingStorage = true;
+  bool _hasFallbackPin = false;
+  bool _isBackingUpCloud = false;
 
   // GitHub Update Checker state
   bool _isCheckingUpdate = false;
@@ -81,6 +74,149 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
   void initState() {
     super.initState();
     _loadStorageSize();
+    _loadFallbackPinStatus();
+  }
+
+  Future<void> _loadFallbackPinStatus() async {
+    try {
+      final hasPin = await ref.read(pinLockServiceProvider).hasPin();
+      if (mounted) {
+        setState(() {
+          _hasFallbackPin = hasPin;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _openFallbackPinSetup() async {
+    final saved = await showPinSetupDialog(
+      context,
+      ref,
+      isChangingExisting: _hasFallbackPin,
+    );
+    if (saved == true && mounted) {
+      await _loadFallbackPinStatus();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: const Text('Fallback PIN saved'),
+            backgroundColor:
+                context.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary,
+            duration: const Duration(seconds: 2),
+          ),
+        );
+    }
+  }
+
+  String _formatBackupTimestamp(DateTime dateTime) {
+    final local = dateTime.toLocal();
+    final year = local.year.toString().padLeft(4, '0');
+    final month = local.month.toString().padLeft(2, '0');
+    final day = local.day.toString().padLeft(2, '0');
+    final hour = local.hour.toString().padLeft(2, '0');
+    final minute = local.minute.toString().padLeft(2, '0');
+    return '$year-$month-$day $hour:$minute';
+  }
+
+  Future<void> _handleCloudBackupNow(AppPreferences prefs) async {
+    if (_isBackingUpCloud) return;
+
+    setState(() {
+      _isBackingUpCloud = true;
+    });
+
+    try {
+      final words = await ref.read(recoveryKeyServiceProvider).getOrCreateRecoveryKey();
+      final metadata = await ref.read(googleDriveBackupServiceProvider).uploadEncryptedBackup(
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recoveryPassphrase: words.join(' '),
+          );
+
+      final formattedTimestamp = _formatBackupTimestamp(
+        metadata.modifiedTime ?? DateTime.now(),
+      );
+      await prefs.setLastBackupTimestamp(formattedTimestamp);
+
+      if (mounted) {
+        setState(() {});
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: const Text(
+                'Encrypted workspace backup uploaded to Google Drive (Vault attachments remain on-device).',
+              ),
+              backgroundColor:
+                  context.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary,
+              duration: const Duration(seconds: 3),
+            ),
+          );
+      }
+    } on GoogleDriveBackupException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(e.message),
+              backgroundColor: AppColors.statusDangerStroke,
+            ),
+          );
+      }
+    } on BackupCryptoException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(e.message),
+              backgroundColor: AppColors.statusDangerStroke,
+            ),
+          );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text('Cloud backup failed: $e'),
+              backgroundColor: AppColors.statusDangerStroke,
+            ),
+          );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isBackingUpCloud = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _openCloudRestoreDialog() async {
+    final result = await showDialog<CloudBackupRestoreResult>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const _CloudRestoreDialog(),
+    );
+
+    if (result != null && mounted) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              'Restored ${result.manifest.counts.totalItems} items from Google Drive.',
+            ),
+            backgroundColor:
+                context.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary,
+            duration: const Duration(seconds: 3),
+          ),
+        );
+    }
   }
 
   Future<void> _loadStorageSize() async {
@@ -442,8 +578,24 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
     );
   }
 
-  void _openRecoveryKeyDialog() {
-    showDialog<void>(
+  Future<void> _openRecoveryKeyDialog() async {
+    final List<String> recoveryWords;
+    try {
+      recoveryWords = await ref.read(recoveryKeyServiceProvider).getOrCreateRecoveryKey();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Unable to load recovery key: $e'),
+          backgroundColor: AppColors.statusDangerStroke,
+        ),
+      );
+      return;
+    }
+
+    if (!mounted) return;
+
+    await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: ctx.surfaceCard,
@@ -496,8 +648,9 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
                   spacing: 8,
                   runSpacing: 8,
                   children: [
-                    for (int i = 0; i < _sanctuaryRecoveryWords.length; i++)
+                    for (int i = 0; i < recoveryWords.length; i++)
                       Container(
+                        key: Key('settings_recovery_word_${i + 1}'),
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                         decoration: BoxDecoration(
                           color: ctx.surfaceCard,
@@ -505,7 +658,7 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
                           border: Border.all(color: ctx.borderSubtle),
                         ),
                         child: Text(
-                          '${i + 1}. ${_sanctuaryRecoveryWords[i]}',
+                          '${i + 1}. ${recoveryWords[i]}',
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
@@ -536,11 +689,12 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
                     style: TextStyle(color: ctx.brandAccent, fontWeight: FontWeight.w600),
                   ),
                   onPressed: () {
-                    Clipboard.setData(ClipboardData(text: _sanctuaryRecoveryWords.join(' ')));
+                    Clipboard.setData(ClipboardData(text: recoveryWords.join(' ')));
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
                         content: const Text('Recovery key copied to clipboard!'),
-                        backgroundColor: ctx.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary,
+                        backgroundColor:
+                            ctx.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary,
                         duration: const Duration(seconds: 2),
                       ),
                     );
@@ -553,7 +707,8 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
                 child: ElevatedButton(
                   key: const Key('close_recovery_key_dialog_button'),
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: ctx.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary,
+                    backgroundColor:
+                        ctx.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary,
                     foregroundColor: AppColors.brandOnPrimary,
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                     padding: const EdgeInsets.symmetric(vertical: 12),
@@ -868,6 +1023,8 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
       final prefs = ref.read(appPreferencesProvider);
 
       await db.transaction(() async {
+        await db.delete(db.fieldValues).go();
+        await db.delete(db.fieldDefinitions).go();
         await db.delete(db.bills).go();
         await db.delete(db.expenses).go();
         await db.delete(db.documents).go();
@@ -878,6 +1035,9 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
         await db.delete(db.workspaces).go();
       });
 
+      await ref.read(googleAuthServiceProvider).signOut();
+      await ref.read(pinLockServiceProvider).clearPin();
+      await ref.read(secureKeyStoreProvider).deleteAll();
       await prefs.resetAll();
       await ref.read(onboardingCompletedProvider.notifier).reset();
 
@@ -1244,7 +1404,77 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
             ),
           ),
           Divider(height: 1, indent: 48, color: context.borderSubtle),
-          // Row 3: Terms & Privacy Policy
+          // Row 3: Fallback PIN
+          InkWell(
+            key: const Key('fallback_pin_row'),
+            onTap: _openFallbackPinSetup,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              child: Row(
+                children: [
+                  Icon(Icons.pin_outlined, size: 22, color: context.brandAccent),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Fallback PIN',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w500,
+                            color: context.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '6-digit passcode if biometrics fail',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: context.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: _hasFallbackPin
+                          ? (context.isDarkMode
+                              ? AppTheme.darkBrandSecondary.withValues(alpha: 0.15)
+                              : AppColors.brandAccentSage)
+                          : context.surfaceContainerLow,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: _hasFallbackPin
+                            ? (context.isDarkMode
+                                ? AppTheme.darkBrandSecondary.withValues(alpha: 0.3)
+                                : AppColors.brandAccentBorder)
+                            : context.borderSubtle,
+                      ),
+                    ),
+                    child: Text(
+                      _hasFallbackPin ? 'Configured' : 'Not set',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: _hasFallbackPin ? context.brandAccent : context.textSecondary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 18,
+                    color: context.textSecondary.withValues(alpha: 0.6),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Divider(height: 1, indent: 48, color: context.borderSubtle),
+          // Row 4: Terms & Privacy Policy
           InkWell(
             key: const Key('terms_and_privacy_tile'),
             borderRadius: const BorderRadius.vertical(bottom: Radius.circular(16)),
@@ -1334,6 +1564,50 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
       return _buildGoogleDriveConnectedCard(prefs);
     }
     return _buildGoogleDriveInactiveBackupCard(prefs);
+  }
+
+  Widget _buildRecoveryKeyRow() {
+    return InkWell(
+      key: const Key('recovery_key_row'),
+      onTap: _openRecoveryKeyDialog,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        child: Row(
+          children: [
+            Icon(Icons.key_rounded, size: 22, color: context.textSecondary),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Recovery Key',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w500,
+                      color: context.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'View 12-word master passphrase',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: context.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Icon(
+              Icons.chevron_right_rounded,
+              size: 18,
+              color: context.textSecondary,
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Widget _buildExportDataRow() {
@@ -1659,9 +1933,18 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
                           color: context.textSecondary,
                         ),
                       ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Encrypted workspace records only • Vault attachments stay on-device',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: context.textTertiary,
+                        ),
+                      ),
                     ],
                   ),
                 ),
+                const SizedBox(width: 8),
                 ElevatedButton(
                   key: const Key('back_up_now_button'),
                   style: ElevatedButton.styleFrom(
@@ -1675,45 +1958,42 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
                       side: BorderSide(color: context.borderSubtle),
                     ),
                   ),
-                  onPressed: () async {
-                    await prefs.setLastBackupTimestamp('Just now');
-                    if (mounted) {
-                      setState(() {});
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: const Text('Encrypted snapshot synchronized to Google Drive'),
-                          backgroundColor: context.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary,
-                          duration: const Duration(seconds: 2),
+                  onPressed: _isBackingUpCloud ? null : () => _handleCloudBackupNow(prefs),
+                  child: _isBackingUpCloud
+                      ? SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: context.brandAccent,
+                          ),
+                        )
+                      : const Text(
+                          'Back up',
+                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                         ),
-                      );
-                    }
-                  },
-                  child: const Text(
-                    'Back up',
-                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                  ),
                 ),
               ],
             ),
           ),
           Divider(height: 1, indent: 48, color: context.borderSubtle),
 
-          // Row 4: Recovery Key row
+          // Row 4: "Restore from Google Drive" row
           InkWell(
-            key: const Key('recovery_key_row'),
-            onTap: _openRecoveryKeyDialog,
+            key: const Key('restore_from_google_drive_row'),
+            onTap: _isBackingUpCloud ? null : _openCloudRestoreDialog,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
               child: Row(
                 children: [
-                  Icon(Icons.key_rounded, size: 22, color: context.textSecondary),
+                  Icon(Icons.cloud_download_outlined, size: 22, color: context.brandAccent),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Recovery Key',
+                          'Restore from Google Drive',
                           style: TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.w500,
@@ -1722,7 +2002,7 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          'View 12-word master passphrase',
+                          'Decrypt & restore latest cloud snapshot',
                           style: TextStyle(
                             fontSize: 12.5,
                             color: context.textSecondary,
@@ -1740,6 +2020,10 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
               ),
             ),
           ),
+          Divider(height: 1, indent: 48, color: context.borderSubtle),
+
+          // Row 5: Recovery Key row
+          _buildRecoveryKeyRow(),
           Divider(height: 1, indent: 48, color: context.borderSubtle),
 
           // Row 5: Export My Data
@@ -1769,13 +2053,17 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
                 await prefs.setGoogleAccountEmail(null);
                 if (mounted) {
                   setState(() {});
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: const Text('Disconnected from Google Drive'),
-                      backgroundColor: context.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary,
-                      duration: const Duration(seconds: 2),
-                    ),
-                  );
+                  ScaffoldMessenger.of(context)
+                    ..hideCurrentSnackBar()
+                    ..showSnackBar(
+                      SnackBar(
+                        content: const Text('Disconnected from Google Drive'),
+                        backgroundColor: context.isDarkMode
+                            ? AppTheme.darkBrandPrimary
+                            : AppColors.brandPrimary,
+                        duration: const Duration(seconds: 2),
+                      ),
+                    );
                 }
               },
               child: const Padding(
@@ -1897,15 +2185,19 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
           ),
           Divider(height: 1, indent: 48, color: context.borderSubtle),
 
-          // Row 2: Export My Data
+          // Row 2: Recovery Key
+          _buildRecoveryKeyRow(),
+          Divider(height: 1, indent: 48, color: context.borderSubtle),
+
+          // Row 3: Export My Data
           _buildExportDataRow(),
           Divider(height: 1, indent: 48, color: context.borderSubtle),
 
-          // Row 3: Print Emergency Info Sheet
+          // Row 4: Print Emergency Info Sheet
           _buildPrintEmergencySheetRow(),
           Divider(height: 1, indent: 48, color: context.borderSubtle),
 
-          // Row 4: Sanctuary Backup & Restore
+          // Row 5: Sanctuary Backup & Restore
           _buildSanctuaryRestoreRow(),
         ],
       ),
@@ -2333,6 +2625,324 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
                 color: AppColors.statusDangerText.withValues(alpha: 0.6),
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CloudRestoreDialog extends ConsumerStatefulWidget {
+  const _CloudRestoreDialog();
+
+  @override
+  ConsumerState<_CloudRestoreDialog> createState() => _CloudRestoreDialogState();
+}
+
+class _CloudRestoreDialogState extends ConsumerState<_CloudRestoreDialog> {
+  final TextEditingController _recoveryKeyController = TextEditingController();
+  bool _isRestoring = false;
+  bool _isLoadingDeviceKey = false;
+  String? _errorMessage;
+
+  @override
+  void dispose() {
+    _recoveryKeyController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _handleUseDeviceKey() async {
+    if (_isRestoring || _isLoadingDeviceKey) return;
+
+    setState(() {
+      _isLoadingDeviceKey = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final words = await ref.read(recoveryKeyServiceProvider).getRecoveryKey();
+      if (!mounted) return;
+      if (words == null || words.isEmpty) {
+        setState(() {
+          _errorMessage =
+              'No recovery key is stored on this device. Enter your 12-word key manually.';
+        });
+      } else {
+        _recoveryKeyController.text = words.join(' ');
+        setState(() {
+          _errorMessage = null;
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _errorMessage = 'Unable to load device recovery key: $e';
+      });
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isLoadingDeviceKey = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _handleRestore() async {
+    if (_isRestoring) return;
+
+    final rawPhrase = _recoveryKeyController.text.trim();
+    final recoveryKeyService = ref.read(recoveryKeyServiceProvider);
+
+    if (rawPhrase.isEmpty || !recoveryKeyService.isValidMnemonic(rawPhrase)) {
+      setState(() {
+        _errorMessage = 'Please enter a valid 12-word recovery key.';
+      });
+      return;
+    }
+
+    final normalizedPhrase = recoveryKeyService.normalizeWords(rawPhrase).join(' ');
+
+    setState(() {
+      _isRestoring = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final result = await ref.read(googleDriveBackupServiceProvider).restoreFromCloud(
+            recoveryPassphrase: normalizedPhrase,
+            clearExisting: true,
+          );
+
+      invalidateWorkspaceProviders(ref);
+
+      if (!mounted) return;
+      Navigator.of(context).pop(result);
+    } on BackupCryptoException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isRestoring = false;
+        _errorMessage = e.message;
+      });
+    } on GoogleDriveBackupException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isRestoring = false;
+        _errorMessage = e.message;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isRestoring = false;
+        _errorMessage = 'Failed to restore snapshot: $e';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = context.isDarkMode;
+    final primaryBtnBg = isDark ? AppTheme.darkBrandPrimary : AppColors.brandPrimary;
+
+    return PopScope(
+      canPop: !_isRestoring,
+      child: Dialog(
+        key: const Key('cloud_restore_dialog'),
+        backgroundColor: context.surfaceCard,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppTheme.cardRadius),
+          side: BorderSide(color: context.borderSubtle, width: 1),
+        ),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 440),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: context.brandAccent.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Icon(
+                        Icons.cloud_download_outlined,
+                        color: context.brandAccent,
+                        size: 22,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        'Restore from Google Drive',
+                        style: AppTypography.sectionTitle.copyWith(
+                          color: context.textPrimary,
+                          fontSize: 18,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Downloads your latest encrypted snapshot from drive.appdata, decrypts it with your 12-word recovery key, verifies SHA-256 integrity, and replaces local workspace records. Vault binary files remain on-device.',
+                  style: AppTypography.bodySecondary.copyWith(
+                    color: context.textSecondary,
+                    height: 1.4,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    Text(
+                      '12-Word Recovery Key',
+                      style: AppTypography.caption.copyWith(
+                        color: context.textSecondary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    TextButton.icon(
+                      key: const Key('use_device_recovery_key_button'),
+                      style: TextButton.styleFrom(
+                        foregroundColor: context.brandAccent,
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      onPressed: (_isRestoring || _isLoadingDeviceKey)
+                          ? null
+                          : _handleUseDeviceKey,
+                      icon: const Icon(Icons.key_rounded, size: 15),
+                      label: const Text(
+                        "Use this device's key",
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                TextField(
+                  key: const Key('cloud_restore_recovery_key_field'),
+                  controller: _recoveryKeyController,
+                  enabled: !_isRestoring,
+                  minLines: 2,
+                  maxLines: 4,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  textCapitalization: TextCapitalization.none,
+                  onChanged: (_) {
+                    if (_errorMessage != null) {
+                      setState(() {
+                        _errorMessage = null;
+                      });
+                    }
+                  },
+                  style: AppTypography.bodyPrimary.copyWith(
+                    color: context.textPrimary,
+                    fontSize: 14,
+                  ),
+                  decoration: InputDecoration(
+                    hintText: 'Enter your 12 words separated by spaces...',
+                    hintStyle: AppTypography.bodySecondary.copyWith(
+                      color: context.textTertiary,
+                    ),
+                    filled: true,
+                    fillColor: context.surfaceContainerLow,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(AppTheme.inputRadius),
+                      borderSide: BorderSide(color: context.borderSubtle),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(AppTheme.inputRadius),
+                      borderSide: BorderSide(color: context.borderSubtle),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(AppTheme.inputRadius),
+                      borderSide: BorderSide(color: context.brandAccent, width: 1.5),
+                    ),
+                  ),
+                ),
+                if (_errorMessage != null) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    key: const Key('cloud_restore_error'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.statusDangerFill.withValues(
+                        alpha: isDark ? 0.15 : 1.0,
+                      ),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: AppColors.statusDangerStroke.withValues(alpha: 0.6),
+                      ),
+                    ),
+                    child: Text(
+                      _errorMessage!,
+                      style: AppTypography.caption.copyWith(
+                        color: isDark
+                            ? AppColors.statusDangerStroke
+                            : AppColors.statusDangerText,
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 20),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed:
+                            _isRestoring ? null : () => Navigator.of(context).pop(),
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(0, 48),
+                          foregroundColor: context.textPrimary,
+                          side: BorderSide(color: context.borderSubtle, width: 1.2),
+                        ),
+                        child: const Text('Cancel'),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: ElevatedButton(
+                        key: const Key('confirm_cloud_restore_button'),
+                        onPressed: _isRestoring ? null : _handleRestore,
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: primaryBtnBg,
+                          foregroundColor: AppColors.brandOnPrimary,
+                          minimumSize: const Size(0, 48),
+                        ),
+                        child: _isRestoring
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: AppColors.brandOnPrimary,
+                                ),
+                              )
+                            : const Text('Restore Snapshot'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ),

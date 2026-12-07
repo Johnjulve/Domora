@@ -1,12 +1,18 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:domora/core/constants/app_constants.dart';
 import 'package:domora/core/database/app_database.dart';
 import 'package:domora/core/providers/database_providers.dart';
 import 'package:domora/core/services/app_preferences.dart';
+import 'package:domora/core/services/backup_crypto_service.dart';
 import 'package:domora/core/services/google_auth_service.dart';
+import 'package:domora/core/services/recovery_key_service.dart';
+import 'package:domora/core/services/secure_key_store.dart';
 import 'package:domora/core/theme/app_theme.dart';
 import 'package:domora/features/backup/data/backup_repository_impl.dart';
+import 'package:domora/features/backup/data/google_drive_backup_service.dart';
+import 'package:domora/features/backup/domain/backup_manifest.dart';
 import 'package:domora/features/categories/data/category_repository_impl.dart';
 import 'package:domora/features/onboarding/presentation/widgets/storage_choice_step.dart';
 import 'package:domora/features/settings/presentation/settings_profile_screen.dart';
@@ -135,6 +141,106 @@ class FakeWebGoogleAuthService extends GoogleAuthService {
   Future<void> dispose() => eventsController.close();
 }
 
+const _validStoredRecoveryPhrase =
+    'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
+const _wrongValidRecoveryPhrase =
+    'legal winner thank year wave sausage worth useful legal winner thank yellow';
+
+class FakeGoogleDriveBackupService extends GoogleDriveBackupService {
+  FakeGoogleDriveBackupService({
+    required super.authService,
+    required super.backupRepository,
+    required super.cryptoService,
+    this.uploadResult,
+    this.uploadError,
+    this.restoreResult,
+    this.restoreError,
+    this.expectedRestorePassphrase,
+  });
+
+  CloudBackupMetadata? uploadResult;
+  Object? uploadError;
+  CloudBackupRestoreResult? restoreResult;
+  Object? restoreError;
+  String? expectedRestorePassphrase;
+
+  int uploadCallCount = 0;
+  String? lastUploadWorkspaceId;
+  String? lastUploadPassphrase;
+
+  int restoreCallCount = 0;
+  String? lastRestorePassphrase;
+  bool? lastRestoreClearExisting;
+
+  @override
+  Future<CloudBackupMetadata> uploadEncryptedBackup({
+    required String workspaceId,
+    required String recoveryPassphrase,
+    bool promptIfNecessary = true,
+  }) async {
+    uploadCallCount++;
+    lastUploadWorkspaceId = workspaceId;
+    lastUploadPassphrase = recoveryPassphrase;
+    if (uploadError != null) {
+      throw uploadError!;
+    }
+    return uploadResult ??
+        CloudBackupMetadata(
+          fileId: 'drive-file-1',
+          fileName: GoogleDriveBackupService.backupFileName,
+          modifiedTime: DateTime(2026, 11, 26, 16, 5),
+          sizeBytes: 2048,
+        );
+  }
+
+  @override
+  Future<CloudBackupRestoreResult> restoreFromCloud({
+    required String recoveryPassphrase,
+    bool clearExisting = true,
+    bool promptIfNecessary = true,
+  }) async {
+    restoreCallCount++;
+    lastRestorePassphrase = recoveryPassphrase;
+    lastRestoreClearExisting = clearExisting;
+    if (restoreError != null) {
+      throw restoreError!;
+    }
+    if (expectedRestorePassphrase != null &&
+        recoveryPassphrase != expectedRestorePassphrase) {
+      throw const BackupCryptoException(
+        BackupCryptoErrorCode.decryptionFailed,
+        'Could not decrypt backup. Verify your 12-word recovery key and ensure the archive is intact.',
+      );
+    }
+    return restoreResult ??
+        CloudBackupRestoreResult(
+          metadata: CloudBackupMetadata(
+            fileId: 'drive-file-1',
+            fileName: GoogleDriveBackupService.backupFileName,
+            modifiedTime: DateTime(2026, 11, 26, 16, 5),
+            sizeBytes: 2048,
+          ),
+          manifest: BackupManifest(
+            version: BackupManifest.currentFormatVersion,
+            appVersion: AppConstants.appVersion,
+            exportedAt: DateTime(2026, 11, 26, 16, 5),
+            workspaceId: AppConstants.defaultWorkspaceId,
+            workspaceName: 'My Home',
+            counts: const BackupCounts(
+              workspaces: 1,
+              categories: 4,
+              records: 3,
+              assets: 2,
+              tasks: 2,
+              documents: 1,
+              expenses: 1,
+            ),
+            payloadChecksum: 'abc123',
+          ),
+        );
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -143,6 +249,8 @@ void main() {
   late Directory tempTestDir;
   late FakeGoogleAuthService fakeAuthService;
   late FakeGoogleSignInAccount defaultFakeAccount;
+  late InMemorySecureKeyStore keyStore;
+  late FakeGoogleDriveBackupService fakeDriveBackupService;
 
   setUp(() async {
     tempTestDir = Directory.systemTemp.createTempSync('domora_gdrive_test_');
@@ -152,6 +260,14 @@ void main() {
     prefs = AppPreferences.forTesting();
     defaultFakeAccount = FakeGoogleSignInAccount(email: 'test.user@example.com');
     fakeAuthService = FakeGoogleAuthService(fakeAccount: defaultFakeAccount);
+    keyStore = InMemorySecureKeyStore({
+      RecoveryKeyService.recoveryKeyStorageKey: _validStoredRecoveryPhrase,
+    });
+    fakeDriveBackupService = FakeGoogleDriveBackupService(
+      authService: fakeAuthService,
+      backupRepository: BackupRepositoryImpl(db),
+      cryptoService: BackupCryptoService(pbkdf2Iterations: 1000),
+    );
   });
 
   tearDown(() async {
@@ -196,12 +312,18 @@ void main() {
   Widget buildTestableSettingsScreen({
     AppPreferences? testPrefs,
     GoogleAuthService? testAuthService,
+    GoogleDriveBackupService? testDriveBackupService,
+    SecureKeyStore? testKeyStore,
   }) {
     return ProviderScope(
       overrides: [
         appDatabaseProvider.overrideWithValue(db),
         appPreferencesProvider.overrideWithValue(testPrefs ?? prefs),
         googleAuthServiceProvider.overrideWithValue(testAuthService ?? fakeAuthService),
+        secureKeyStoreProvider.overrideWithValue(testKeyStore ?? keyStore),
+        googleDriveBackupServiceProvider.overrideWithValue(
+          testDriveBackupService ?? fakeDriveBackupService,
+        ),
         workspaceRepositoryProvider.overrideWithValue(WorkspaceRepositoryImpl(db)),
         categoryRepositoryProvider.overrideWithValue(CategoryRepositoryImpl(db)),
         backupRepositoryProvider.overrideWithValue(BackupRepositoryImpl(db)),
@@ -702,16 +824,36 @@ void main() {
 
       expect(find.text('Back up now'), findsOneWidget);
       expect(find.text('Last backup: Today, 2:14 PM'), findsOneWidget);
+      expect(
+        find.text('Encrypted workspace records only • Vault attachments stay on-device'),
+        findsOneWidget,
+      );
       expect(backupNowButton, findsOneWidget);
+      expect(find.byKey(const Key('restore_from_google_drive_row')), findsOneWidget);
 
       await tester.tap(backupNowButton);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
 
-      expect(find.text('Encrypted snapshot synchronized to Google Drive'), findsOneWidget);
-      expect(activePrefs.lastBackupTimestamp, 'Just now');
-      expect(find.text('Last backup: Just now'), findsOneWidget);
+      expect(fakeDriveBackupService.uploadCallCount, 1);
+      expect(
+        fakeDriveBackupService.lastUploadWorkspaceId,
+        AppConstants.defaultWorkspaceId,
+      );
+      expect(
+        fakeDriveBackupService.lastUploadPassphrase,
+        _validStoredRecoveryPhrase,
+      );
+      expect(
+        find.text(
+          'Encrypted workspace backup uploaded to Google Drive (Vault attachments remain on-device).',
+        ),
+        findsOneWidget,
+      );
+      expect(activePrefs.lastBackupTimestamp, '2026-11-26 16:05');
+      expect(activePrefs.lastBackupTimestamp, isNot('Just now'));
+      expect(find.text('Last backup: 2026-11-26 16:05'), findsOneWidget);
 
       // Recovery Key row
       final recoveryKeyRow = find.byKey(const Key('recovery_key_row'));
@@ -723,8 +865,15 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Sanctuary Recovery Key'), findsOneWidget);
-      expect(find.textContaining('anchor'), findsOneWidget);
-      expect(find.textContaining('willow'), findsOneWidget);
+      for (int i = 1; i <= 12; i++) {
+        final chipFinder = find.byKey(Key('settings_recovery_word_$i'));
+        expect(chipFinder, findsOneWidget);
+        final chipText = tester.widget<Text>(
+          find.descendant(of: chipFinder, matching: find.byType(Text)),
+        );
+        expect(chipText.data, matches(RegExp('^$i\\. [a-z]+\$')));
+      }
+      expect(find.byKey(const Key('copy_recovery_key_dialog_button')), findsOneWidget);
 
       // Close Recovery Key dialog
       await tester.tap(find.byKey(const Key('close_recovery_key_dialog_button')));
@@ -768,6 +917,113 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Last backup: Never'), findsOneWidget);
+    });
+
+    testWidgets(
+        'Back up now failure preserves lastBackupTimestamp and displays error SnackBar',
+        (WidgetTester tester) async {
+      const errorMessage =
+          'Google Drive request timed out. Check your internet connection and try again.';
+      fakeDriveBackupService.uploadError = const GoogleDriveBackupException(
+        GoogleDriveBackupErrorCode.networkError,
+        errorMessage,
+      );
+
+      final activePrefs = AppPreferences.forTesting({
+        'google_drive_backup_enabled': true,
+        'google_account_email': 'test.user@example.com',
+        'last_backup_timestamp': '2026-11-25 09:30',
+      });
+
+      await tester.pumpWidget(
+        buildTestableSettingsScreen(testPrefs: activePrefs),
+      );
+      await tester.pumpAndSettle();
+
+      final backupNowButton = find.byKey(const Key('back_up_now_button'));
+      await tester.ensureVisible(backupNowButton);
+      await tester.pumpAndSettle();
+
+      await tester.tap(backupNowButton);
+      await tester.pumpAndSettle();
+
+      expect(fakeDriveBackupService.uploadCallCount, 1);
+      expect(activePrefs.lastBackupTimestamp, '2026-11-25 09:30');
+      expect(find.text('Last backup: 2026-11-25 09:30'), findsOneWidget);
+      expect(find.text(errorMessage), findsOneWidget);
+    });
+
+    testWidgets(
+        'Restore from Google Drive shows inline error on wrong recovery key and succeeds with valid key',
+        (WidgetTester tester) async {
+      fakeDriveBackupService.expectedRestorePassphrase = _validStoredRecoveryPhrase;
+
+      final activePrefs = AppPreferences.forTesting({
+        'google_drive_backup_enabled': true,
+        'google_account_email': 'test.user@example.com',
+        'last_backup_timestamp': '2026-11-26 16:05',
+      });
+
+      await tester.pumpWidget(
+        buildTestableSettingsScreen(testPrefs: activePrefs),
+      );
+      await tester.pumpAndSettle();
+
+      final restoreRow = find.byKey(const Key('restore_from_google_drive_row'));
+      await tester.ensureVisible(restoreRow);
+      await tester.pumpAndSettle();
+
+      await tester.tap(restoreRow);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('cloud_restore_dialog')), findsOneWidget);
+      expect(find.byKey(const Key('cloud_restore_recovery_key_field')), findsOneWidget);
+      expect(find.byKey(const Key('use_device_recovery_key_button')), findsOneWidget);
+      expect(find.byKey(const Key('confirm_cloud_restore_button')), findsOneWidget);
+
+      // Enter a wrong (but syntactically valid BIP-39) recovery key
+      await tester.enterText(
+        find.byKey(const Key('cloud_restore_recovery_key_field')),
+        _wrongValidRecoveryPhrase,
+      );
+      await tester.pump();
+
+      await tester.tap(find.byKey(const Key('confirm_cloud_restore_button')));
+      await tester.pumpAndSettle();
+
+      // Dialog stays open and displays inline BackupCryptoException error
+      expect(find.byKey(const Key('cloud_restore_dialog')), findsOneWidget);
+      expect(find.byKey(const Key('cloud_restore_error')), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('cloud_restore_error')),
+          matching: find.textContaining('Could not decrypt backup'),
+        ),
+        findsOneWidget,
+      );
+      expect(fakeDriveBackupService.restoreCallCount, 1);
+
+      // Populate device recovery key via convenience button and restore
+      await tester.tap(find.byKey(const Key('use_device_recovery_key_button')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('cloud_restore_error')), findsNothing);
+
+      await tester.tap(find.byKey(const Key('confirm_cloud_restore_button')));
+      await tester.pumpAndSettle();
+
+      // Dialog closes, restoreFromCloud called with device key, SnackBar reports restored item count
+      expect(find.byKey(const Key('cloud_restore_dialog')), findsNothing);
+      expect(fakeDriveBackupService.restoreCallCount, 2);
+      expect(
+        fakeDriveBackupService.lastRestorePassphrase,
+        _validStoredRecoveryPhrase,
+      );
+      expect(fakeDriveBackupService.lastRestoreClearExisting, isTrue);
+      expect(
+        find.text('Restored 14 items from Google Drive.'),
+        findsOneWidget,
+      );
     });
   });
 
