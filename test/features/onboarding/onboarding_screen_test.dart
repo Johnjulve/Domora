@@ -1,5 +1,7 @@
 import 'package:domora/core/database/app_database.dart';
 import 'package:domora/core/providers/database_providers.dart';
+import 'package:domora/core/services/recovery_key_service.dart';
+import 'package:domora/core/services/secure_key_store.dart';
 import 'package:domora/core/theme/app_theme.dart';
 import 'package:domora/features/backup/data/backup_repository_impl.dart';
 import 'package:domora/features/onboarding/presentation/onboarding_screen.dart';
@@ -11,9 +13,11 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   late AppDatabase db;
+  late InMemorySecureKeyStore keyStore;
 
   setUp(() {
     db = AppDatabase.forTesting(NativeDatabase.memory());
+    keyStore = InMemorySecureKeyStore();
   });
 
   tearDown(() async {
@@ -24,6 +28,7 @@ void main() {
     return ProviderScope(
       overrides: [
         appDatabaseProvider.overrideWithValue(db),
+        secureKeyStoreProvider.overrideWithValue(keyStore),
         workspaceRepositoryProvider.overrideWithValue(WorkspaceRepositoryImpl(db)),
         backupRepositoryProvider.overrideWithValue(BackupRepositoryImpl(db)),
       ],
@@ -101,8 +106,16 @@ void main() {
       expect(find.text('STEP 4 OF 4'), findsOneWidget);
       expect(find.text('Important Security Notice'), findsOneWidget);
       expect(find.text('12-Word Passphrase'), findsOneWidget);
-      expect(find.text('anchor'), findsOneWidget);
-      expect(find.text('willow'), findsOneWidget);
+
+      final recoveryService = RecoveryKeyService(keyStore);
+      final persistedWords = await recoveryService.getRecoveryKey();
+      expect(persistedWords, isNotNull);
+      expect(persistedWords!.length, 12);
+      expect(recoveryService.isValidMnemonic(persistedWords.join(' ')), isTrue);
+      for (int i = 0; i < persistedWords.length; i++) {
+        expect(find.byKey(Key('recovery_word_${i + 1}')), findsOneWidget);
+        expect(find.text(persistedWords[i]), findsWidgets);
+      }
 
       // Copy 12 words
       await tapVisible(tester, find.text('Copy 12 Words'));

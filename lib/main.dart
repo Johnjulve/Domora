@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'core/services/app_preferences.dart';
 import 'core/services/notification_service.dart';
+import 'core/services/secure_key_store.dart';
 import 'core/theme/app_theme.dart';
 import 'features/navigation/app_shell.dart';
 import 'features/onboarding/presentation/onboarding_screen.dart';
@@ -43,6 +44,7 @@ void main() async {
       overrides: [
         appPreferencesProvider.overrideWithValue(prefs),
         notificationServiceProvider.overrideWithValue(notificationService),
+        secureKeyStoreProvider.overrideWithValue(FlutterSecureKeyStore()),
       ],
       child: const DomoraApp(),
     ),
