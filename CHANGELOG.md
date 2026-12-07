@@ -5,6 +5,29 @@ All notable changes to the Domora project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Real BIP-39 Recovery Keys & OS Keystore Storage (`RecoveryKeyService`, `SecureKeyStore`)**:
+  - Replaced hardcoded recovery words across Onboarding (`RecoveryKeyStep`) and Settings (`SettingsProfileScreen`) with genuine 12-word English BIP-39 mnemonics (`bip39_mnemonic`) persisted in Android Keystore / iOS Keychain (`flutter_secure_storage`) with an injectable `InMemorySecureKeyStore` for tests.
+  - Made the `Recovery Key` viewer accessible in Settings for both Google Drive-connected and offline-only users.
+- **Client-Side AES-256-GCM Backup Encryption (`BackupCryptoService`)**:
+  - Added authenticated AES-256-GCM encryption with 100,000-iteration PBKDF2-HMAC-SHA256 key derivation (`cryptography`), random 16-byte salts, random 12-byte nonces, and strict versioned envelope validation (`domora-encrypted-backup` v1).
+  - Added optional Recovery Key encryption toggle on `BackupSheet` Export and automatic encrypted envelope detection + decryption prompt on `BackupSheet` Restore.
+- **PBKDF2 Fallback PIN Lock & Emergency Recovery Key Unlock (`PinLockService`, `PinSetupDialog`, `AppLockScreen`)**:
+  - Removed the insecure 1-tap `Quick Unlock (Alpha Fallback)` bypass from `AppLockScreen` and upgraded `AppLockScreen` to adaptive Sanctuary Light/Dark theme tokens with `_LocalOverlayHost` safety inside `MaterialApp.builder`.
+  - Added 6-digit Fallback PIN configuration under `PRIVACY & SECURITY` in Settings backed by atomic JSON PBKDF2-HMAC-SHA256 storage (never plaintext), constant-time verification, and persistent 5-attempt / 30-second brute-force lockout surviving app restarts.
+  - Added verified 12-word Recovery Key emergency unlock fallback and `try/catch/finally` protection against keystore `PlatformException` failures.
+- **Real Google Drive `drive.appdata` Encrypted Backup & Restore (`GoogleDriveBackupService`, `GoogleAuthService`)**:
+  - Added OAuth2 Bearer token header acquisition (`GoogleAuthService.getAuthorizationHeaders`) with lightweight session restoration.
+  - Implemented real Google Drive v3 `appDataFolder` REST sync (`POST` multipart create, `PATCH` media in-place update, `GET ?alt=media` download) encrypting workspace JSON client-side before upload and verifying decryption + SHA-256 checksums before atomic Drift restore.
+  - Replaced placeholder `Back up now` in `SettingsProfileScreen` with real encrypted upload, in-flight loading guards, real formatted timestamps, honest error handling, explicit notice that Vault binary attachments stay on-device, and a new `Restore from Google Drive` modal dialog.
+  - Centralized post-restore Riverpod invalidation in `invalidateWorkspaceProviders(WidgetRef ref)` across all 24 workspace/feature providers.
+- **Factory Erase Hygiene, Documentation & Automated Tests**:
+  - Hardened `_performEraseAllData()` to delete `fieldValues`, `fieldDefinitions`, `SecureKeyStore` secrets, in-memory/persisted PIN lockout state, and active Google Sign-In sessions.
+  - Removed the dead `docs/product/Domora_Product_Blueprint.md` link from `README.md`.
+  - Added 52 new unit and widget tests covering BIP-39/AES-GCM cryptography, PBKDF2 PIN & restart-persistent lockout, `AppLockScreen` keystore resilience, stateful mock Google Drive v3 REST API round-trips (verifying zero plaintext leakage), and factory erase completeness (**328 total passing tests**, 0 analysis issues).
+
 ## [0.1.0-alpha.14] - 2026-11-25
 
 ### Added
