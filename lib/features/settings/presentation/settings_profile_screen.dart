@@ -1,15 +1,15 @@
-import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 import '../../../core/constants/app_constants.dart';
 import '../../../core/providers/database_providers.dart';
 import '../../../core/services/app_preferences.dart';
+import '../../../core/services/app_update_service.dart';
 import '../../../core/services/backup_crypto_service.dart';
 import '../../../core/services/external_url_launcher.dart';
 import '../../../core/services/google_auth_service.dart';
@@ -35,19 +35,7 @@ class SettingsProfileScreen extends ConsumerStatefulWidget {
 
   /// Extracts the browser download URL for the first `.apk` asset in GitHub release payload.
   static String? extractApkDownloadUrl(Map<String, dynamic> releaseData) {
-    final assets = releaseData['assets'];
-    if (assets is! List) return null;
-
-    for (final asset in assets) {
-      if (asset is Map) {
-        final name = asset['name']?.toString() ?? '';
-        final downloadUrl = asset['browser_download_url']?.toString();
-        if (name.toLowerCase().endsWith('.apk') && downloadUrl != null && downloadUrl.isNotEmpty) {
-          return downloadUrl;
-        }
-      }
-    }
-    return null;
+    return AppUpdateService.extractApkAsset(releaseData)?.downloadUrl;
   }
 
   @override
@@ -62,13 +50,13 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
 
   // GitHub Update Checker state
   bool _isCheckingUpdate = false;
+  bool _isDownloadingApk = false;
   bool _isLaunchingRelease = false;
+  bool _checkFailed = false;
   String? _updateStatusMessage;
   String? _launchErrorMessage;
-  String? _releaseUrl;
-  bool _hasNewUpdate = false;
-  bool _hasApkAsset = false;
-  String? _apkDownloadUrl;
+  ReleaseUpdateInfo? _availableRelease;
+  ApkDownloadProgress? _downloadProgress;
 
   @override
   void initState() {
@@ -295,85 +283,51 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
     }
   }
 
-  int? _extractAlphaNumber(String tag) {
-    final match = RegExp(r'alpha\.(\d+)', caseSensitive: false).firstMatch(tag);
-    return match != null ? int.tryParse(match.group(1)!) : null;
-  }
+  bool get _isAndroidPlatform =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
-  bool _isTagNewer(String remoteTag) {
-    final cleanRemote = remoteTag.replaceAll(RegExp(r'^v'), '').trim();
-    final cleanCurrent = '${AppConstants.appVersion}-${AppConstants.appReleaseChannel}';
-    if (cleanRemote.isEmpty || cleanRemote == cleanCurrent) return false;
-
-    final remoteAlpha = _extractAlphaNumber(cleanRemote);
-    final currentAlpha = _extractAlphaNumber(AppConstants.appReleaseChannel);
-
-    if (remoteAlpha != null && currentAlpha != null) {
-      return remoteAlpha > currentAlpha;
+  String _formatDownloadProgress(ApkDownloadProgress? progress) {
+    if (progress == null) return 'Starting APK download...';
+    final fraction = progress.fraction;
+    final totalBytes = progress.totalBytes;
+    if (fraction != null && totalBytes != null) {
+      final percent = (fraction * 100).round();
+      if (totalBytes >= 1024 * 1024) {
+        final receivedMb = (progress.receivedBytes / (1024 * 1024)).toStringAsFixed(1);
+        final totalMb = (totalBytes / (1024 * 1024)).toStringAsFixed(1);
+        return 'Downloading APK... $percent% ($receivedMb / $totalMb MB)';
+      }
+      return 'Downloading APK... $percent% (${_formatStorage(progress.receivedBytes)} / ${_formatStorage(totalBytes)})';
     }
-    return !cleanRemote.toLowerCase().contains('alpha');
+    return 'Downloading APK... ${_formatStorage(progress.receivedBytes)}';
   }
 
   Future<void> _checkForUpdates() async {
+    if (_isCheckingUpdate || _isDownloadingApk || _isLaunchingRelease) return;
+
     setState(() {
       _isCheckingUpdate = true;
       _updateStatusMessage = 'Connecting to GitHub Releases...';
       _launchErrorMessage = null;
-      _releaseUrl = null;
-      _hasNewUpdate = false;
-      _hasApkAsset = false;
-      _apkDownloadUrl = null;
+      _downloadProgress = null;
+      _availableRelease = null;
+      _checkFailed = false;
     });
 
     try {
-      final uri = Uri.parse('https://api.github.com/repos/Johnjulve/Domora/releases/latest');
-      final response = await http.get(
-        uri,
-        headers: {'Accept': 'application/vnd.github.v3+json'},
-      ).timeout(const Duration(seconds: 8));
-
+      final result = await ref.read(appUpdateServiceProvider).checkForUpdates();
       if (!mounted) return;
 
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body) as Map<String, dynamic>;
-        final tagName = data['tag_name'] as String? ?? '';
-        final htmlUrl = data['html_url'] as String? ?? 'https://github.com/Johnjulve/Domora/releases';
-
-        if (_isTagNewer(tagName)) {
-          final apkUrl = SettingsProfileScreen.extractApkDownloadUrl(data);
-          setState(() {
-            _hasNewUpdate = true;
-            if (apkUrl != null) {
-              _hasApkAsset = true;
-              _apkDownloadUrl = apkUrl;
-              _releaseUrl = apkUrl;
-            } else {
-              _hasApkAsset = false;
-              _apkDownloadUrl = null;
-              _releaseUrl = htmlUrl;
-            }
-            _updateStatusMessage = 'New release available: $tagName';
-          });
-        } else {
-          setState(() {
-            _hasNewUpdate = false;
-            _hasApkAsset = false;
-            _apkDownloadUrl = null;
-            _updateStatusMessage = 'Domora is up to date (${AppConstants.fullVersionTag})';
-          });
-        }
-      } else if (response.statusCode == 404) {
-        setState(() {
-          _updateStatusMessage = 'Domora ${AppConstants.fullVersionTag} is the latest pre-release';
-        });
-      } else {
-        setState(() {
-          _updateStatusMessage = 'Server responded with status ${response.statusCode}';
-        });
-      }
+      setState(() {
+        _checkFailed = result.status == UpdateCheckStatus.error;
+        _availableRelease = result.hasUpdate ? result.release : null;
+        _updateStatusMessage = result.message;
+      });
     } catch (e) {
       if (!mounted) return;
       setState(() {
+        _checkFailed = true;
+        _availableRelease = null;
         _updateStatusMessage = 'Offline Sanctuary: Unable to connect ($e)';
       });
     } finally {
@@ -383,9 +337,94 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
     }
   }
 
-  Future<void> _launchReleaseUrl() async {
-    final targetUrl = _apkDownloadUrl ?? _releaseUrl;
-    if (targetUrl == null || _isLaunchingRelease) return;
+  Future<void> _handlePrimaryReleaseAction(ReleaseUpdateInfo release) async {
+    final apkAsset = release.apkAsset;
+    if (apkAsset != null) {
+      if (_isAndroidPlatform) {
+        await _downloadAndInstallApk(release, apkAsset);
+      } else {
+        await _openExternalUrlWithFallback(
+          release: release,
+          primaryUrl: apkAsset.downloadUrl,
+          fallbackUrl: release.htmlUrl,
+        );
+      }
+      return;
+    }
+
+    await _openExternalUrlWithFallback(
+      release: release,
+      primaryUrl: release.htmlUrl,
+    );
+  }
+
+  Future<void> _downloadAndInstallApk(
+    ReleaseUpdateInfo release,
+    ApkAssetInfo apkAsset,
+  ) async {
+    if (_isDownloadingApk || _isLaunchingRelease || _isCheckingUpdate) return;
+
+    setState(() {
+      _isDownloadingApk = true;
+      _launchErrorMessage = null;
+      _downloadProgress = null;
+    });
+
+    try {
+      final outcome = await ref.read(appUpdateServiceProvider).downloadAndInstallApk(
+            apkAsset.downloadUrl,
+            fileName: apkAsset.fileName,
+            onProgress: (progress) {
+              if (!mounted ||
+                  !_isDownloadingApk ||
+                  _availableRelease != release ||
+                  _isCheckingUpdate) {
+                return;
+              }
+              setState(() => _downloadProgress = progress);
+            },
+          );
+      if (!mounted || _availableRelease != release || _isCheckingUpdate) return;
+
+      setState(() {
+        if (outcome.succeeded) {
+          _updateStatusMessage =
+              'Installer opened. Follow the prompt to finish updating Domora.';
+          _launchErrorMessage = null;
+        } else {
+          _launchErrorMessage = outcome.errorMessage ??
+              'Unable to install APK. Try View Release or Copy Link.';
+        }
+      });
+    } catch (_) {
+      if (!mounted || _availableRelease != release || _isCheckingUpdate) return;
+      setState(() {
+        _launchErrorMessage =
+            'Unable to install APK. Try View Release or Copy Link.';
+      });
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isDownloadingApk = false;
+          _downloadProgress = null;
+        });
+      }
+    }
+  }
+
+  Future<void> _launchReleasePage(ReleaseUpdateInfo release) {
+    return _openExternalUrlWithFallback(
+      release: release,
+      primaryUrl: release.htmlUrl,
+    );
+  }
+
+  Future<void> _openExternalUrlWithFallback({
+    required ReleaseUpdateInfo release,
+    required String primaryUrl,
+    String? fallbackUrl,
+  }) async {
+    if (_isLaunchingRelease || _isDownloadingApk || _isCheckingUpdate) return;
 
     setState(() {
       _isLaunchingRelease = true;
@@ -393,18 +432,64 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
     });
 
     try {
-      final error = await ref.read(externalUrlLauncherProvider).openHttpUrl(targetUrl);
-      if (!mounted || (_apkDownloadUrl ?? _releaseUrl) != targetUrl || _isCheckingUpdate) {
+      final launcher = ref.read(externalUrlLauncherProvider);
+      var error = await launcher.openHttpUrl(primaryUrl);
+      if (error != null &&
+          fallbackUrl != null &&
+          fallbackUrl.trim().isNotEmpty &&
+          fallbackUrl.trim() != primaryUrl.trim()) {
+        if (!mounted || _availableRelease != release || _isCheckingUpdate) {
+          return;
+        }
+        error = await launcher.openHttpUrl(fallbackUrl);
+      }
+
+      if (!mounted || _availableRelease != release || _isCheckingUpdate) {
         return;
       }
       if (error != null) {
         setState(() => _launchErrorMessage = error);
       }
+    } catch (_) {
+      if (!mounted || _availableRelease != release || _isCheckingUpdate) {
+        return;
+      }
+      setState(() {
+        _launchErrorMessage =
+            'Unable to open release link. Try Copy Link instead.';
+      });
     } finally {
       if (mounted) {
         setState(() => _isLaunchingRelease = false);
       }
     }
+  }
+
+  Future<void> _copyReleaseLink(ReleaseUpdateInfo release) async {
+    final urlToCopy = release.apkDownloadUrl ?? release.htmlUrl;
+    try {
+      await Clipboard.setData(ClipboardData(text: urlToCopy));
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _launchErrorMessage = 'Unable to copy link to clipboard.';
+      });
+      return;
+    }
+    if (!mounted) return;
+    final feedback = release.hasApkAsset
+        ? 'Download link copied to clipboard'
+        : 'Release link copied to clipboard';
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(feedback),
+          backgroundColor:
+              context.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary,
+          duration: const Duration(seconds: 2),
+        ),
+      );
   }
 
   String _getInitials(String name) {
@@ -2449,8 +2534,15 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
   }
 
   Widget _buildUpdateCard() {
-    final hasLaunchError = _launchErrorMessage != null;
+    final isDark = context.isDarkMode;
+    final release = _availableRelease;
+    final hasNewUpdate = release != null;
+    final hasUpdateError = _checkFailed || _launchErrorMessage != null;
     final statusMessage = _launchErrorMessage ?? _updateStatusMessage;
+    final dangerBg = AppColors.statusDangerFill.withValues(alpha: isDark ? 0.15 : 1.0);
+    final dangerBorder = AppColors.statusDangerStroke.withValues(alpha: isDark ? 0.6 : 1.0);
+    final dangerText = isDark ? AppColors.statusDangerStroke : AppColors.statusDangerText;
+    final isActionBusy = _isDownloadingApk || _isLaunchingRelease;
 
     return Container(
       decoration: BoxDecoration(
@@ -2505,7 +2597,9 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
                   minimumSize: const Size(80, 32),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                 ),
-                onPressed: _isCheckingUpdate ? null : _checkForUpdates,
+                onPressed: (_isCheckingUpdate || _isDownloadingApk || _isLaunchingRelease)
+                    ? null
+                    : _checkForUpdates,
                 child: _isCheckingUpdate
                     ? SizedBox(
                         width: 14,
@@ -2519,59 +2613,192 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
               ),
             ],
           ),
-          if (statusMessage != null) ...[
+          if (statusMessage != null || _isDownloadingApk) ...[
             const SizedBox(height: 10),
             Container(
               width: double.infinity,
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
-                color: hasLaunchError
-                    ? AppColors.statusDangerFill
-                    : _hasNewUpdate
-                        ? context.brandAccent.withValues(alpha: 0.15)
+                color: hasUpdateError
+                    ? dangerBg
+                    : hasNewUpdate
+                        ? context.brandAccent.withValues(alpha: 0.12)
                         : context.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(8),
-                border: hasLaunchError
-                    ? Border.all(color: AppColors.statusDangerStroke)
-                    : null,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: hasUpdateError
+                      ? dangerBorder
+                      : hasNewUpdate
+                          ? context.brandAccent.withValues(alpha: 0.3)
+                          : context.borderSubtle,
+                ),
               ),
-              child: Row(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Expanded(
-                    child: Text(
-                      statusMessage,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        color: hasLaunchError
-                            ? AppColors.statusDangerText
-                            : _hasNewUpdate
-                                ? context.brandAccent
-                                : context.textSecondary,
-                      ),
-                    ),
-                  ),
-                  if (_hasNewUpdate && _releaseUrl != null)
-                    TextButton.icon(
-                      key: const Key('release_action_button'),
-                      style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        minimumSize: const Size(50, 28),
-                      ),
-                      onPressed: _isLaunchingRelease ? null : _launchReleaseUrl,
-                      icon: Icon(
-                        _hasApkAsset ? Icons.download_rounded : Icons.open_in_new_rounded,
-                        size: 14,
-                        color: context.brandAccent,
-                      ),
-                      label: Text(
-                        _hasApkAsset ? 'Download APK' : 'View Release',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: context.brandAccent,
+                  if (statusMessage != null)
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(top: 1),
+                          child: Icon(
+                            hasUpdateError
+                                ? Icons.error_outline_rounded
+                                : hasNewUpdate
+                                    ? Icons.new_releases_outlined
+                                    : Icons.info_outline_rounded,
+                            size: 16,
+                            color: hasUpdateError
+                                ? dangerText
+                                : hasNewUpdate
+                                    ? context.brandAccent
+                                    : context.textSecondary,
+                          ),
                         ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            statusMessage,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: hasUpdateError
+                                  ? dangerText
+                                  : hasNewUpdate
+                                      ? context.textPrimary
+                                      : context.textSecondary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  if (_isDownloadingApk) ...[
+                    const SizedBox(height: 10),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(4),
+                      child: LinearProgressIndicator(
+                        key: const Key('apk_download_progress_bar'),
+                        value: _downloadProgress?.fraction,
+                        minHeight: 6,
+                        backgroundColor: context.borderSubtle.withValues(alpha: 0.5),
+                        valueColor: AlwaysStoppedAnimation<Color>(context.brandAccent),
                       ),
                     ),
+                    const SizedBox(height: 6),
+                    Text(
+                      _formatDownloadProgress(_downloadProgress),
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        color: context.textSecondary,
+                      ),
+                    ),
+                  ],
+                  if (hasNewUpdate) ...[
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        FilledButton.icon(
+                          key: const Key('release_action_button'),
+                          style: FilledButton.styleFrom(
+                            backgroundColor:
+                                isDark ? AppTheme.darkBrandPrimary : AppColors.brandPrimary,
+                            foregroundColor: AppColors.brandOnPrimary,
+                            disabledBackgroundColor:
+                                (isDark ? AppTheme.darkBrandPrimary : AppColors.brandPrimary)
+                                    .withValues(alpha: 0.72),
+                            disabledForegroundColor: AppColors.brandOnPrimary,
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            minimumSize: const Size(0, 34),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                          ),
+                          onPressed: isActionBusy
+                              ? null
+                              : () => _handlePrimaryReleaseAction(release),
+                          icon: _isDownloadingApk
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: AppColors.brandOnPrimary,
+                                  ),
+                                )
+                              : Icon(
+                                  release.hasApkAsset
+                                      ? Icons.download_rounded
+                                      : Icons.open_in_new_rounded,
+                                  size: 15,
+                                ),
+                          label: Text(
+                            release.hasApkAsset
+                                ? (_isDownloadingApk ? 'Downloading...' : 'Download APK')
+                                : 'View Release',
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        if (release.hasApkAsset)
+                          OutlinedButton.icon(
+                            key: const Key('view_release_button'),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: context.brandAccent,
+                              side: BorderSide(
+                                color: context.brandAccent.withValues(alpha: 0.4),
+                              ),
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                              minimumSize: const Size(0, 34),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                            ),
+                            onPressed: isActionBusy
+                                ? null
+                                : () => _launchReleasePage(release),
+                            icon: const Icon(Icons.open_in_new_rounded, size: 15),
+                            label: const Text(
+                              'View Release',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        OutlinedButton.icon(
+                          key: const Key('copy_release_link_button'),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: context.textSecondary,
+                            side: BorderSide(color: context.borderSubtle),
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            minimumSize: const Size(0, 34),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                          ),
+                          onPressed: isActionBusy
+                              ? null
+                              : () => _copyReleaseLink(release),
+                          icon: const Icon(Icons.copy_rounded, size: 15),
+                          label: const Text(
+                            'Copy Link',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ],
               ),
             ),
