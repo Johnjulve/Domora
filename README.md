@@ -2,7 +2,7 @@
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 [![Version](https://img.shields.io/badge/Version-0.1.0--alpha.14-emerald.svg)](CHANGELOG.md)
-[![Automated Tests](https://img.shields.io/badge/Tests-328%20Passing-success.svg)](CHANGELOG.md)
+[![Automated Tests](https://img.shields.io/badge/Tests-380%20Passing-success.svg)](CHANGELOG.md)
 [![Aesthetic](https://img.shields.io/badge/Design-Sanctuary%20Archival-1E4B38.svg)](docs/design/Design/domora_design.md)
 
 > **Know what you have, what needs attention, what it costs, and what you need to do next.**
@@ -29,10 +29,11 @@ Domora is an offline-first, local-ownership personal and household management pl
 - **Local Persistence**: SQLite via [Drift](https://drift.simonbinder.eu/) (strongly-typed DAOs, transactions, and schema migrations through v10)
 - **State Management**: [Riverpod 3.x](https://riverpod.dev/) (reactive `StreamProvider` bindings)
 - **Navigation**: [GoRouter](https://pub.dev/packages/go_router) with offstage route concealing
-- **Hardware Enclave Security**: [`local_auth`](https://pub.dev/packages/local_auth) running on `FlutterFragmentActivity`, paired with PBKDF2-hashed 6-digit Fallback PIN, persistent lockout, and [`flutter_secure_storage`](https://pub.dev/packages/flutter_secure_storage) OS Keystore/Keychain storage
+- **Hardware Enclave Security**: [`local_auth`](https://pub.dev/packages/local_auth) running on `FlutterFragmentActivity` with `FLAG_SECURE`, Android `allowBackup="false"` / `dataExtractionRules` D2D protection, PBKDF2-hashed 6-digit Fallback PIN, persistent lockout, and [`flutter_secure_storage`](https://pub.dev/packages/flutter_secure_storage) OS Keystore/Keychain storage
 - **Zero-Knowledge Backup Cryptography**: [`cryptography`](https://pub.dev/packages/cryptography) (AES-256-GCM + 100k-iteration PBKDF2-HMAC-SHA256) and [`bip39_mnemonic`](https://pub.dev/packages/bip39_mnemonic) 12-word recovery keys
 - **Cloud Redundancy**: [`google_sign_in`](https://pub.dev/packages/google_sign_in) & [`google_sign_in_web`](https://pub.dev/packages/google_sign_in_web) with restricted `drive.appdata` REST v3 encrypted workspace snapshot upload & restore (Vault binary attachments stay on-device)
-- **Local Reminders**: [`flutter_local_notifications`](https://pub.dev/packages/flutter_local_notifications) with timezone-aware scheduling
+- **Local Reminders**: [`flutter_local_notifications`](https://pub.dev/packages/flutter_local_notifications) with Android boot/schedule receivers, lazy Android 13+ permission requests, and automatic exact-to-inexact alarm fallback
+- **In-App Updates**: Unified GitHub Releases updater (`AppUpdateService`) with SemVer/prerelease matching, streamed Android APK download & installer launch (`open_filex`), plus browser `View Release` and `Copy Link` fallbacks
 
 ---
 
@@ -77,7 +78,7 @@ cd Domora
 # Install dependencies
 flutter pub get
 
-# Run test suite (328 tests)
+# Run test suite (380 tests)
 flutter test
 
 # Run on connected device or emulator

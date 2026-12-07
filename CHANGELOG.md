@@ -23,10 +23,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Implemented real Google Drive v3 `appDataFolder` REST sync (`POST` multipart create, `PATCH` media in-place update, `GET ?alt=media` download) encrypting workspace JSON client-side before upload and verifying decryption + SHA-256 checksums before atomic Drift restore.
   - Replaced placeholder `Back up now` in `SettingsProfileScreen` with real encrypted upload, in-flight loading guards, real formatted timestamps, honest error handling, explicit notice that Vault binary attachments stay on-device, and a new `Restore from Google Drive` modal dialog.
   - Centralized post-restore Riverpod invalidation in `invalidateWorkspaceProviders(WidgetRef ref)` across all 24 workspace/feature providers.
+- **In-App Android APK Updater & Reliable Release Fallbacks (`AppUpdateService`, `SettingsProfileScreen`, `SettingsSheet`)**:
+  - Added unified `AppUpdateService` with full SemVer + prerelease tier ordering (`alpha < beta < rc < stable`, preserving `+build` metadata), `/releases/latest` + `/releases?per_page=10` draft-filtered pre-release discovery, and separate `htmlUrl` vs `.apk` asset preservation.
+  - Added streamed in-app APK downloading (`<cache>/domora_updates/`) with total deadline timeout, ZIP/APK `PK` magic-byte & `contentLength` validation, temp cleanup on failure, and Android package installer handoff via `open_filex` (`application/vnd.android.package-archive`).
+  - Wired live determinate/indeterminate progress bars (`apk_download_progress_bar`) and compact **View Release** (`htmlUrl`) + **Copy Link** fallbacks (with `Clipboard` error handling and inline modal copy feedback) into both `SettingsProfileScreen` and `SettingsSheet`.
+- **Android Manifest, `FLAG_SECURE` & Android 12–16 Notification Hardening (`AndroidManifest.xml`, `data_extraction_rules.xml`, `MainActivity.kt`, `LocalNotificationService`)**:
+  - Hardened `AndroidManifest.xml` with `android:label="Domora"`, `android:allowBackup="false"`, `android:fullBackupContent="false"`, Android 12+ `android:dataExtractionRules="@xml/data_extraction_rules"` (blocking both cloud backup and Device-to-Device transfer to prevent Keystore/preferences desync), `POST_NOTIFICATIONS`, `RECEIVE_BOOT_COMPLETED`, `SCHEDULE_EXACT_ALARM`, `REQUEST_INSTALL_PACKAGES`, `application/vnd.android.package-archive` `<queries>`, and `flutter_local_notifications` v18 `ScheduledNotificationReceiver` / `ScheduledNotificationBootReceiver`.
+  - Enabled `WindowManager.LayoutParams.FLAG_SECURE` in `MainActivity.kt` to block screenshots and OS recents previews while preserving `FlutterFragmentActivity`.
+  - Upgraded `LocalNotificationService` with lazy single-flight Android 13+ notification permission requests (safe after `runApp()`), local wall-clock time conversion for daily digests, and automatic `exactAllowWhileIdle` → `inexactAllowWhileIdle` fallback when exact alarms are not permitted.
 - **Factory Erase Hygiene, Documentation & Automated Tests**:
   - Hardened `_performEraseAllData()` to delete `fieldValues`, `fieldDefinitions`, `SecureKeyStore` secrets, in-memory/persisted PIN lockout state, and active Google Sign-In sessions.
   - Removed the dead `docs/product/Domora_Product_Blueprint.md` link from `README.md`.
-  - Added 52 new unit and widget tests covering BIP-39/AES-GCM cryptography, PBKDF2 PIN & restart-persistent lockout, `AppLockScreen` keystore resilience, stateful mock Google Drive v3 REST API round-trips (verifying zero plaintext leakage), and factory erase completeness (**328 total passing tests**, 0 analysis issues).
+  - Added 104 new unit and widget tests across pre-beta hardening, in-app APK updater/Settings UI, and Android 12–16 notification scheduling (**380 total passing tests**, 0 analysis issues, release APK build verified).
 
 ## [0.1.0-alpha.14] - 2026-11-25
 
