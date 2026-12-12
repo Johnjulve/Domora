@@ -12,6 +12,7 @@ import '../../bills/domain/bill_item.dart';
 import '../../categories/domain/category.dart';
 import '../../records/domain/record.dart';
 import '../../records/presentation/widgets/record_section_card.dart';
+import '../../today/presentation/activity_history_screen.dart';
 import '../domain/expense_item.dart';
 import '../domain/spending_breakdown.dart';
 
@@ -135,9 +136,48 @@ class _SpendingBreakdownSheetState extends ConsumerState<SpendingBreakdownSheet>
                     billsAsync: billsAsync,
                   ),
                 ),
+                const SizedBox(height: 14),
+                _buildViewAllTransactionsButton(context),
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildViewAllTransactionsButton(BuildContext context) {
+    return OutlinedButton.icon(
+      key: const Key('spending_view_all_transactions_button'),
+      onPressed: () {
+        final navigator = Navigator.of(context);
+        if (navigator.canPop()) {
+          navigator.pop();
+        }
+        navigator.push(
+          MaterialPageRoute<void>(
+            builder: (_) => const ActivityHistoryScreen(
+              initialFilter: ActivityHistoryFilter.transactions,
+            ),
+          ),
+        );
+      },
+      icon: const Icon(Icons.receipt_long_outlined, size: 18),
+      label: const Text(
+        'View All Transactions',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      style: OutlinedButton.styleFrom(
+        foregroundColor: context.brandAccent,
+        side: BorderSide(color: context.borderSubtle),
+        backgroundColor: context.surfaceContainerLow,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+        ),
+        textStyle: AppTypography.bodySecondary.copyWith(
+          fontWeight: FontWeight.w600,
         ),
       ),
     );
