@@ -72,6 +72,7 @@ class BillRepositoryImpl implements BillRepository {
   Future<String> _insertLinkedBillExpense(_BillPaymentExpense payment) async {
     final expenseRecordId = _uuid.v4();
     final txDateUtc = payment.transactionDate.toUtc();
+    final nowUtc = DateTime.now().toUtc();
     await _db.into(_db.records).insert(
           RecordsCompanion(
             id: Value(expenseRecordId),
@@ -81,8 +82,8 @@ class BillRepositoryImpl implements BillRepository {
             title: Value('Paid: ${payment.billTitle}'),
             description: Value(payment.description),
             status: const Value('active'),
-            createdAt: Value(txDateUtc),
-            updatedAt: Value(txDateUtc),
+            createdAt: Value(nowUtc),
+            updatedAt: Value(nowUtc),
           ),
         );
 
@@ -215,14 +216,19 @@ class BillRepositoryImpl implements BillRepository {
       }
 
       final paidAtUtc = paidAt.toUtc();
+      final paidDay = _calendarDate(paidAt);
       final dueDate = existing.bill.dueDate;
-      final isLate = dueDate != null && _calendarDate(paidAt).isAfter(_calendarDate(dueDate));
+      final isLate = dueDate != null && paidDay.isAfter(_calendarDate(dueDate));
       final providerInfo = existing.bill.providerName != null
           ? ' (${existing.bill.providerName})'
           : '';
       final description = isLate
           ? 'Manual payment for ${existing.record.title} — Paid late (due ${_formatIsoDate(dueDate)})'
           : 'Manual payment for ${existing.record.title}$providerInfo';
+
+      final priorLatestExpense = await _getLatestLinkedExpense(billRecordId);
+      final priorLatestPaidAtUtc =
+          priorLatestExpense?.transactionDate.toUtc() ?? existing.bill.paidAt?.toUtc();
 
       final shouldInsertExpense =
           existing.bill.isRecurring || existing.bill.linkedExpenseRecordId == null;
@@ -244,47 +250,94 @@ class BillRepositoryImpl implements BillRepository {
             )
           : existing.bill.linkedExpenseRecordId!;
 
+      final latestExpense = await _getLatestLinkedExpense(billRecordId);
+      final latestPaidAtUtc = latestExpense?.transactionDate.toUtc() ?? paidAtUtc;
+      final latestExpenseRecordId = latestExpense?.recordId ?? expenseRecordId;
+
       final companion = _buildPaidBillCompanion(
         bill: existing.bill,
-        paidAtUtc: paidAtUtc,
-        expenseRecordId: expenseRecordId,
+        paidDay: paidDay,
+        priorLatestPaidAtUtc: priorLatestPaidAtUtc,
+        latestPaidAtUtc: latestPaidAtUtc,
+        latestExpenseRecordId: latestExpenseRecordId,
       );
       await (_db.update(_db.bills)..where((b) => b.recordId.equals(billRecordId))).write(companion);
       await (_db.update(_db.records)..where((r) => r.id.equals(billRecordId))).write(
-        RecordsCompanion(updatedAt: Value(paidAtUtc)),
+        RecordsCompanion(updatedAt: Value(DateTime.now().toUtc())),
       );
 
       return (await getBillById(billRecordId))!;
     });
   }
 
+  Future<ExpenseEntity?> _getLatestLinkedExpense(String billRecordId) async {
+    final row = await (_db.select(_db.records).join([
+      innerJoin(_db.expenses, _db.expenses.recordId.equalsExp(_db.records.id)),
+    ])
+          ..where(_db.records.recordType.equals('expense'))
+          ..where(_db.records.deletedAt.isNull())
+          ..where(_db.expenses.linkedBillRecordId.equals(billRecordId))
+          ..orderBy([
+            OrderingTerm(expression: _db.expenses.transactionDate, mode: OrderingMode.desc),
+            OrderingTerm(expression: _db.records.createdAt, mode: OrderingMode.desc),
+          ])
+          ..limit(1))
+        .getSingleOrNull();
+    return row?.readTable(_db.expenses);
+  }
+
   BillsCompanion _buildPaidBillCompanion({
     required BillItem bill,
-    required DateTime paidAtUtc,
-    required String expenseRecordId,
+    required DateTime paidDay,
+    required DateTime? priorLatestPaidAtUtc,
+    required DateTime latestPaidAtUtc,
+    required String latestExpenseRecordId,
   }) {
     if (!bill.isRecurring) {
       return BillsCompanion(
         paymentStatus: const Value('paid'),
-        paidAt: Value(paidAtUtc),
-        linkedExpenseRecordId: Value(expenseRecordId),
+        paidAt: Value(latestPaidAtUtc),
+        linkedExpenseRecordId: Value(latestExpenseRecordId),
       );
     }
 
     final cycle = bill.recurrenceCycleEnum;
-    final nextDue = bill.dueDate != null ? cycle.advanceDate(bill.dueDate!) : null;
-    final nextPeriodStart =
-        bill.billingPeriodStart != null ? cycle.advanceDate(bill.billingPeriodStart!) : null;
-    final nextPeriodEnd =
-        bill.billingPeriodEnd != null ? cycle.advanceDate(bill.billingPeriodEnd!) : null;
+    final isSameOrOlderThanPriorPayment = priorLatestPaidAtUtc != null &&
+        !paidDay.isAfter(_calendarDate(priorLatestPaidAtUtc));
+    DateTime? nextDue = bill.dueDate;
+    DateTime? nextPeriodStart = bill.billingPeriodStart;
+    DateTime? nextPeriodEnd = bill.billingPeriodEnd;
+
+    if (bill.dueDate != null) {
+      final dueDay = _calendarDate(bill.dueDate!);
+      final isPriorCycleBackfill = !cycle.advanceDate(paidDay).isAfter(dueDay);
+
+      if (!isSameOrOlderThanPriorPayment && !isPriorCycleBackfill) {
+        var cyclesAdvanced = 0;
+        do {
+          nextDue = cycle.advanceDate(nextDue!);
+          nextPeriodStart =
+              nextPeriodStart != null ? cycle.advanceDate(nextPeriodStart) : null;
+          nextPeriodEnd =
+              nextPeriodEnd != null ? cycle.advanceDate(nextPeriodEnd) : null;
+          cyclesAdvanced++;
+        } while (!_calendarDate(nextDue).isAfter(paidDay) &&
+            cyclesAdvanced < maxAutoLogCyclesPerRun);
+      }
+    } else if (!isSameOrOlderThanPriorPayment) {
+      nextPeriodStart =
+          nextPeriodStart != null ? cycle.advanceDate(nextPeriodStart) : null;
+      nextPeriodEnd =
+          nextPeriodEnd != null ? cycle.advanceDate(nextPeriodEnd) : null;
+    }
 
     return BillsCompanion(
       paymentStatus: const Value('unpaid'),
       dueDate: Value(nextDue),
       billingPeriodStart: Value(nextPeriodStart),
       billingPeriodEnd: Value(nextPeriodEnd),
-      paidAt: Value(paidAtUtc),
-      linkedExpenseRecordId: Value(expenseRecordId),
+      paidAt: Value(latestPaidAtUtc),
+      linkedExpenseRecordId: Value(latestExpenseRecordId),
     );
   }
 
