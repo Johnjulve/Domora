@@ -122,6 +122,48 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     });
 
+    testWidgets('showUnderConstructionNotice adapts to Dark Mode tokens', (WidgetTester tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: Center(
+                child: ElevatedButton(
+                  onPressed: () => showUnderConstructionNotice(
+                    context,
+                    featureName: 'Cloud Sync',
+                    scheduledPhase: 'Stage 6',
+                  ),
+                  child: const Text('Trigger Notice'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Trigger Notice'));
+      await tester.pumpAndSettle();
+
+      final dialog = tester.widget<AlertDialog>(find.byType(AlertDialog));
+      expect(dialog.backgroundColor, AppTheme.darkSurfaceCard);
+
+      final icon = tester.widget<Icon>(find.byIcon(Icons.construction_rounded));
+      expect(icon.color, AppTheme.darkBrandSecondary);
+
+      final title = tester.widget<Text>(find.text('Feature Under Construction'));
+      expect(title.style?.color, AppTheme.darkTextPrimary);
+
+      await tester.tap(find.text('Understood'));
+      await tester.pumpAndSettle();
+      expect(find.text('Feature Under Construction'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 100));
+    });
+
     testWidgets('Validation shows error when submitting blank title in asset sheet', (WidgetTester tester) async {
       await tester.pumpWidget(buildTestWidget());
       await tester.pumpAndSettle();
