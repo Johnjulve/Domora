@@ -2,7 +2,7 @@
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 [![Version](https://img.shields.io/badge/Version-0.1.0--alpha.14-emerald.svg)](CHANGELOG.md)
-[![Automated Tests](https://img.shields.io/badge/Tests-380%20Passing-success.svg)](CHANGELOG.md)
+[![Automated Tests](https://img.shields.io/badge/Tests-395%20Passing-success.svg)](CHANGELOG.md)
 [![Aesthetic](https://img.shields.io/badge/Design-Sanctuary%20Archival-1E4B38.svg)](docs/design/Design/domora_design.md)
 
 > **Know what you have, what needs attention, what it costs, and what you need to do next.**
@@ -78,7 +78,7 @@ cd Domora
 # Install dependencies
 flutter pub get
 
-# Run test suite (380 tests)
+# Run test suite (395 tests)
 flutter test
 
 # Run on connected device or emulator

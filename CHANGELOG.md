@@ -31,10 +31,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Hardened `AndroidManifest.xml` with `android:label="Domora"`, `android:allowBackup="false"`, `android:fullBackupContent="false"`, Android 12+ `android:dataExtractionRules="@xml/data_extraction_rules"` (blocking both cloud backup and Device-to-Device transfer to prevent Keystore/preferences desync), `POST_NOTIFICATIONS`, `RECEIVE_BOOT_COMPLETED`, `SCHEDULE_EXACT_ALARM`, `REQUEST_INSTALL_PACKAGES`, `application/vnd.android.package-archive` `<queries>`, and `flutter_local_notifications` v18 `ScheduledNotificationReceiver` / `ScheduledNotificationBootReceiver`.
   - Enabled `WindowManager.LayoutParams.FLAG_SECURE` in `MainActivity.kt` to block screenshots and OS recents previews while preserving `FlutterFragmentActivity`.
   - Upgraded `LocalNotificationService` with lazy single-flight Android 13+ notification permission requests (safe after `runApp()`), local wall-clock time conversion for daily digests, and automatic `exactAllowWhileIdle` → `inexactAllowWhileIdle` fallback when exact alarms are not permitted.
+- **Unified Activity & Transaction History (`ActivityHistoryScreen`, `TodayScreen`, `SpendingBreakdownSheet`)**:
+  - Added `ActivityHistoryScreen` combining all workspace transactions (standalone expenses, bill payments, and asset/maintenance logs), bills, tasks, assets, and documents into a chronological date-grouped feed (`Today`, `Yesterday`, `This Week`, `Month Year`) with search, live filter chips, per-currency transaction totals (`transactions_summary_card`), and tap-to-open detail sheets.
+  - Wired **See all** on `Recent Records Activity` (`TodayScreen`) and **View All Transactions** inside `SpendingBreakdownSheet` to launch `ActivityHistoryScreen` on `All` and `Transactions` filters respectively.
 - **Factory Erase Hygiene, Documentation & Automated Tests**:
   - Hardened `_performEraseAllData()` to delete `fieldValues`, `fieldDefinitions`, `SecureKeyStore` secrets, in-memory/persisted PIN lockout state, and active Google Sign-In sessions.
   - Removed the dead `docs/product/Domora_Product_Blueprint.md` link from `README.md`.
-  - Added 104 new unit and widget tests across pre-beta hardening, in-app APK updater/Settings UI, and Android 12–16 notification scheduling (**380 total passing tests**, 0 analysis issues, release APK build verified).
+  - Added 119 new unit and widget tests across pre-beta hardening, in-app APK updater/Settings UI, Android 12–16 notification scheduling, recurring bill payment anchoring, and unified activity/transaction history (**395 total passing tests**, 0 analysis issues, release APK build verified).
+
+### Fixed
+- **Recurring Bill Manual Payment Anchoring (`BillRepositoryImpl`, `BillDetailSheet`)**:
+  - Fixed `markBillAsPaid()` unconditionally auto-incrementing `dueDate` / billing periods and overwriting `paidAt` / `linkedExpenseRecordId` on every manually recorded payment.
+  - Every manual payment still atomically logs a linked expense transaction, while `bills.paidAt` and `bills.linkedExpenseRecordId` stay pinned to the most latest non-deleted linked payment (`transactionDate DESC, createdAt DESC`).
+  - Backfilled/historical or same-day repeat payments no longer shift `dueDate` forward; overdue recurring payments catch up to the next upcoming cycle after the latest payment while preserving the billing day-of-month, and `_ConfirmBillPaymentDialog` / SnackBar copy honestly reflect historical vs cycle-advancing logs.
 
 ## [0.1.0-alpha.14] - 2026-11-25
 
