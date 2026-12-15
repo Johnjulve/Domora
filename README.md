@@ -2,7 +2,7 @@
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 [![Version](https://img.shields.io/badge/Version-0.1.0--alpha.15-emerald.svg)](CHANGELOG.md)
-[![Automated Tests](https://img.shields.io/badge/Tests-399%20Passing-success.svg)](CHANGELOG.md)
+[![Automated Tests](https://img.shields.io/badge/Tests-413%20Passing-success.svg)](CHANGELOG.md)
 [![Aesthetic](https://img.shields.io/badge/Design-Sanctuary%20Archival-1E4B38.svg)](docs/design/Design/domora_design.md)
 
 > **Know what you have, what needs attention, what it costs, and what you need to do next.**
@@ -16,6 +16,8 @@ Domora is an offline-first, local-ownership personal and household management pl
 - **Activity History** groups records by date. Choose **See all** under Recent Records Activity on Today to search all records, or **View All Transactions** in Spending Breakdown to see transactions and totals by currency.
 - **Recurring bills** keep their next due date when you enter an older payment or record another payment on the same day. Each payment still appears in your expenses.
 - **Backup and recovery** now use your 12-word recovery key to encrypt every new local `.domora` file and Google Drive snapshot. Save the words separately before changing phones. The app-lock PIN cannot decrypt a backup. Vault attachments stay on the device.
+- **Onboarding & profile defaults** let returning users restore directly from a `.domora` file, legacy JSON, or Google Drive from Welcome, offer optional 6-digit Fallback PIN setup during onboarding, and start fresh households as **My Household** with no pre-filled address.
+- **Vehicle maintenance** guards historical backfills monotonically so older service logs never move the odometer or Next PMS targets backwards.
 - **Factory erase** also clears custom fields, stored keys, and PIN lockout data, and signs you out of Google.
 - **Android** adds in-app APK updates, tighter backup and screen capture controls, and a fallback for reminders when exact alarms are unavailable.
 - **Appearance** includes new Domora icons on Android and the web. The under-construction dialog now follows dark mode.
@@ -93,7 +95,7 @@ cd Domora
 # Install dependencies
 flutter pub get
 
-# Run test suite (399 tests)
+# Run test suite (413 tests)
 flutter test
 
 # Run on connected device or emulator

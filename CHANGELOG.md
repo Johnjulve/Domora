@@ -7,9 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.1.0-alpha.15] - 2026-12-13
+## [0.1.0-alpha.15] - 2026-12-15
 
 ### Added
+- **Onboarding Returning-User Restore & Optional Fallback PIN (`RestoreSourceSheet`, `CloudRestoreDialog`, `SecurityStep`)**:
+  - After accepting the terms on the Welcome screen, returning users can choose a local `.domora` file, legacy JSON, or Google Drive to restore their household; Drive restore saves the verified 12-word recovery key on-device.
+  - Added optional 6-digit Fallback PIN setup during onboarding (`SecurityStep`) for app unlock (encrypted backups still require the 12-word recovery key).
 - **Real BIP-39 Recovery Keys & OS Keystore Storage (`RecoveryKeyService`, `SecureKeyStore`)**:
   - Replaced hardcoded recovery words across Onboarding (`RecoveryKeyStep`) and Settings (`SettingsProfileScreen`) with genuine 12-word English BIP-39 mnemonics (`bip39_mnemonic`) persisted in Android Keystore / iOS Keychain (`flutter_secure_storage`) with an injectable `InMemorySecureKeyStore` for tests.
   - Made the `Recovery Key` viewer accessible in Settings for both Google Drive-connected and offline-only users.
@@ -40,12 +43,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Factory Erase Hygiene, Documentation & Automated Tests**:
   - Hardened `_performEraseAllData()` to delete `fieldValues`, `fieldDefinitions`, `SecureKeyStore` secrets, in-memory/persisted PIN lockout state, and active Google Sign-In sessions.
   - Removed the dead `docs/product/Domora_Product_Blueprint.md` link from `README.md`.
-  - All **399 tests passed** for build 15, including coverage for encrypted file export, legacy import, the APK updater, Android reminders, recurring bill payments, and activity history.
+  - All **413 tests passed** for build 15, including coverage for encrypted file export, legacy import, onboarding restore/PIN, neutral profile defaults, monotonic vehicle PMS backfill guards, the APK updater, Android reminders, recurring bill payments, and activity history.
 
 ### Changed
 - Replaced the default Flutter icons with the Domora logo for the Android launcher, web app, and browser favicon.
 
 ### Fixed
+- New households now start as **My Household** with no pre-filled address (Settings prompts for an address and the Emergency Household Dossier shows **Not set** until configured).
+- Historical vehicle maintenance expenses no longer regress the vehicle odometer or Next PMS targets backwards or create outdated PMS reminders.
 - Updated the under-construction dialog to use the active theme's colors in dark mode.
 - **Recurring Bill Manual Payment Anchoring (`BillRepositoryImpl`, `BillDetailSheet`)**:
   - Fixed `markBillAsPaid()` unconditionally auto-incrementing `dueDate` / billing periods and overwriting `paidAt` / `linkedExpenseRecordId` on every manually recorded payment.
