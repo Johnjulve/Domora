@@ -1,10 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../../core/services/pin_lock_service.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/theme/app_typography.dart';
+import '../../../security/presentation/widgets/pin_setup_dialog.dart';
 import 'onboarding_shared_widgets.dart';
+
+final _hasFallbackPinProvider = FutureProvider.autoDispose<bool>(
+  (ref) => ref.watch(pinLockServiceProvider).hasPin(),
+  retry: (_, _) => null,
+);
 
 final onboardingBiometricsEnabledProvider = NotifierProvider<OnboardingBiometricsNotifier, bool>(
   OnboardingBiometricsNotifier.new,
@@ -146,6 +153,8 @@ class SecurityStep extends ConsumerWidget {
                     title: 'Hardware protected',
                     description: "Biometrics stay strictly inside your phone's Secure Enclave.",
                   ),
+                  Divider(height: 24, color: context.borderSubtle),
+                  _buildFallbackPinRow(context, ref),
                 ],
               ),
             ),
@@ -163,16 +172,15 @@ class SecurityStep extends ConsumerWidget {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Row(
-                  children: [
-                    Icon(Icons.folder_special_outlined, size: 20, color: context.brandAccent),
-                    const SizedBox(width: 8),
-                    Text(
-                      'Vault Encryption Ready',
-                      style: AppTypography.cardTitle.copyWith(color: context.textPrimary),
-                    ),
-                  ],
+                Icon(Icons.folder_special_outlined, size: 20, color: context.brandAccent),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Vault Encryption Ready',
+                    style: AppTypography.cardTitle.copyWith(color: context.textPrimary),
+                  ),
                 ),
+                const SizedBox(width: 8),
                 Text(
                   'AES-256',
                   style: AppTypography.badge.copyWith(
@@ -199,7 +207,12 @@ class SecurityStep extends ConsumerWidget {
               children: [
                 const Icon(Icons.fingerprint, size: 20),
                 const SizedBox(width: 8),
-                Text(biometricsEnabled ? 'Biometrics Enabled • Continue' : 'Turn on Biometrics'),
+                Flexible(
+                  child: Text(
+                    biometricsEnabled ? 'Biometrics Enabled • Continue' : 'Turn on Biometrics',
+                    textAlign: TextAlign.center,
+                  ),
+                ),
               ],
             ),
           ),
@@ -217,6 +230,39 @@ class SecurityStep extends ConsumerWidget {
               ),
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFallbackPinRow(BuildContext context, WidgetRef ref) {
+    final status = ref.watch(_hasFallbackPinProvider);
+    final configured = status.value == true;
+    return InkWell(
+      key: const Key('onboarding_fallback_pin'),
+      onTap: status.isLoading
+          ? null
+          : () async {
+              if (!status.hasError) {
+                await showPinSetupDialog(context, ref, isChangingExisting: configured);
+              }
+              if (context.mounted) ref.invalidate(_hasFallbackPinProvider);
+            },
+      child: Row(
+        children: [
+          Expanded(
+            child: _buildSecurityRow(
+              context: context,
+              icon: Icons.pin_outlined,
+              title: configured ? 'Change Fallback PIN' : 'Set up 6-digit Fallback PIN',
+              description: status.when(
+                data: (hasPin) => hasPin ? 'Fallback PIN configured' : 'Recommended backup unlock',
+                loading: () => 'Checking PIN status…',
+                error: (_, _) => 'Could not check PIN. Tap to retry.',
+              ),
+            ),
+          ),
+          Icon(Icons.chevron_right, color: context.brandAccent),
         ],
       ),
     );

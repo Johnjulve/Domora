@@ -15,14 +15,17 @@ import '../domain/backup_manifest.dart';
 
 /// Modal bottom sheet for exporting, validating, and restoring Domora offline vaults.
 class BackupSheet extends ConsumerStatefulWidget {
-  const BackupSheet({super.key});
+  const BackupSheet({super.key, this.forOnboarding = false});
+
+  /// Start on Restore Vault, retain the verified key and return true on success.
+  final bool forOnboarding;
 
   @override
   ConsumerState<BackupSheet> createState() => _BackupSheetState();
 }
 
 class _BackupSheetState extends ConsumerState<BackupSheet> {
-  int _selectedTab = 0; // 0: Export Vault, 1: Restore Vault
+  late int _selectedTab = widget.forOnboarding ? 1 : 0;
 
   // Export State
   bool _isExporting = false;
@@ -33,7 +36,10 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
   bool _isPicking = false;
   String? _archive;
   String? _fileError;
-  bool get _busy => _isPicking || _isValidating || _isRestoring || _isExporting;
+  bool get _busy => _isPicking || _isValidating || _isRestoring || _isExporting || _retryKeySave;
+  bool _retryKeySave = false;
+  String? _restoreError;
+  List<String>? _verifiedWords;
   final _restoreController = TextEditingController();
   final _recoveryKeyController = TextEditingController();
   bool _isEncryptedInput = false;
@@ -55,7 +61,13 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
     _archive = null;
     _fileError = null;
     _isEncryptedInput = false;
+    _resetValidation();
+  }
+
+  void _resetValidation() {
     _validationResult = null;
+    _restoreError = null;
+    _verifiedWords = null;
   }
 
   Future<void> _handleExport() async {
@@ -116,7 +128,7 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
     if (text == null || text.isEmpty) return;
     setState(() {
       _isValidating = true;
-      _validationResult = null;
+      _resetValidation();
     });
 
     try {
@@ -136,6 +148,14 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
           envelopeJson: text,
           recoveryPassphrase: passphrase,
         );
+        if (!mounted) return;
+        // Older encrypted JSON may use a passphrase other than a BIP-39 key.
+        if (widget.forOnboarding) {
+          final keys = ref.read(recoveryKeyServiceProvider);
+          if (keys.isValidMnemonic(passphrase)) {
+            _verifiedWords = keys.normalizeWords(passphrase);
+          }
+        }
       }
       if (mounted) _validationResult = await repo.validateBackup(payloadJson);
     } catch (error) {
@@ -159,9 +179,11 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
       context: context,
       builder: (dialogCtx) => AlertDialog(
         title: const Text('Confirm Vault Restore'),
+        scrollable: true,
         content: Text(
           'This will atomically restore ${manifest.counts.totalItems} items into your workspace.\n\n'
           '${_clearExistingOnRestore ? "Existing workspace records will be cleared and replaced with this archive." : "Existing records will be updated with archive data."}\n\n'
+          '${_verifiedWords != null ? "Your verified recovery key will be saved on this device.\n\n" : ""}'
           'Are you sure you want to proceed?',
         ),
         actions: [
@@ -184,21 +206,32 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
     );
 
     if (confirmed != true || !mounted) return;
+    await _restoreVault();
+  }
+
+  Future<void> _restoreVault() async {
+    final payload = _validationResult!.payload!;
+    final manifest = _validationResult!.manifest!;
 
     setState(() {
       _isRestoring = true;
+      _restoreError = null;
     });
 
     try {
-      final repo = ref.read(backupRepositoryProvider);
-      await repo.restoreBackup(payload, clearExisting: _clearExistingOnRestore);
-      if (!mounted) return;
-
-      // Invalidate all reactive streams across all features to refresh UI immediately
-      invalidateWorkspaceProviders(ref);
+      if (!_retryKeySave) {
+        final repo = ref.read(backupRepositoryProvider);
+        await repo.restoreBackup(payload, clearExisting: _clearExistingOnRestore);
+        if (!mounted) return;
+        invalidateWorkspaceProviders(ref);
+      }
+      if (_verifiedWords != null) {
+        _retryKeySave = true;
+        await ref.read(recoveryKeyServiceProvider).saveRecoveryKey(_verifiedWords!);
+      }
 
       if (mounted) {
-        Navigator.of(context).pop();
+        Navigator.of(context).pop(widget.forOnboarding ? true : null);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
@@ -212,19 +245,23 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
       if (mounted) {
         setState(() {
           _isRestoring = false;
+          _restoreError = _retryKeySave
+              ? 'Records restored, but the recovery key could not be saved. Keep your 12 words and retry.'
+              : 'Could not restore the backup. Please try again.';
         });
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Could not restore the backup. Please try again.'),
-            backgroundColor: AppColors.statusDangerStroke,
-          ),
-        );
       }
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    return PopScope(
+      canPop: !_isRestoring,
+      child: _buildSheet(context),
+    );
+  }
+
+  Widget _buildSheet(BuildContext context) {
     final isDark = context.isDarkMode;
     final accentFill = isDark ? AppTheme.darkSurfaceContainerLow : AppColors.brandAccentSage;
     final accentBorder = isDark ? AppTheme.darkBorderSubtle : AppColors.brandAccentBorder;
@@ -293,7 +330,7 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
                 ),
                 IconButton(
                   icon: Icon(Icons.close, color: context.textSecondary),
-                  onPressed: () => Navigator.of(context).pop(),
+                  onPressed: _isRestoring ? null : () => Navigator.of(context).pop(),
                 ),
               ],
             ),
@@ -498,7 +535,7 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
             controller: _restoreController,
             enabled: !_busy,
             onChanged: (value) => setState(() {
-              _validationResult = null;
+              _resetValidation();
               _recoveryKeyController.clear();
               _isEncryptedInput = BackupCryptoService.isEncryptedEnvelope(value.trim());
             }),
@@ -537,12 +574,14 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
                   children: [
                     Icon(Icons.lock_outline, size: 16, color: context.brandAccent),
                     const SizedBox(width: 6),
-                    Text(
-                      'Encrypted archive detected (AES-256-GCM)',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: context.brandAccent,
+                    Expanded(
+                      child: Text(
+                        'Encrypted archive detected (AES-256-GCM)',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: context.brandAccent,
+                        ),
                       ),
                     ),
                   ],
@@ -552,7 +591,7 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
                   key: const Key('restore_recovery_key_field'),
                   controller: _recoveryKeyController,
                   enabled: !_busy,
-                  onChanged: (_) => setState(() => _validationResult = null),
+                  onChanged: (_) => setState(_resetValidation),
                   maxLines: 3,
                   minLines: 2,
                   autocorrect: false,
@@ -625,15 +664,16 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
                         size: 20,
                       ),
                       const SizedBox(width: 8),
-                      Text(
-                        'Archive Integrity Verified',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w600,
-                          fontSize: 14,
-                          color: successText,
+                      Expanded(
+                        child: Text(
+                          'Archive Integrity Verified',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w600,
+                            fontSize: 14,
+                            color: successText,
+                          ),
                         ),
                       ),
-                      const Spacer(),
                       Text(
                         'Format v${_validationResult!.manifest!.version}',
                         style: AppTypography.caption.copyWith(
@@ -683,8 +723,12 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
                     ],
                   ),
                   const SizedBox(height: 12),
+                  if (_restoreError != null)
+                    Text(_restoreError!, style: TextStyle(color: dangerText)),
                   ElevatedButton.icon(
-                    onPressed: _busy ? null : _confirmAndRestore,
+                    onPressed: _retryKeySave && !_isRestoring
+                        ? _restoreVault
+                        : _busy ? null : _confirmAndRestore,
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppColors.statusDangerStroke,
                       foregroundColor: Colors.white,
@@ -702,7 +746,7 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
                           )
                         : const Icon(Icons.restore, size: 20),
                     label: Text(
-                      _isRestoring ? 'Restoring...' : 'Restore Vault Now',
+                      _isRestoring ? 'Restoring...' : _retryKeySave ? 'Retry saving key' : 'Restore Vault Now',
                       style: const TextStyle(fontWeight: FontWeight.w600),
                     ),
                   ),
@@ -798,12 +842,15 @@ class _TabButton extends StatelessWidget {
               color: isSelected ? Colors.white : context.textSecondary,
             ),
             const SizedBox(width: 6),
-            Text(
-              title,
-              style: TextStyle(
-                fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
-                fontSize: 13,
-                color: isSelected ? Colors.white : context.textSecondary,
+            Flexible(
+              child: Text(
+                title,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+                  fontSize: 13,
+                  color: isSelected ? Colors.white : context.textSecondary,
+                ),
               ),
             ),
           ],

@@ -128,13 +128,7 @@ class DomoraAppState extends ConsumerState<DomoraApp> with WidgetsBindingObserve
     final bool isLocked = widget.appLockedOverride ?? ref.watch(appLockedProvider);
     final themeMode = ref.watch(themeModeProvider);
 
-    final Widget home = isFirstRun
-        ? OnboardingScreen(
-            onCompleted: () {
-              ref.read(onboardingCompletedProvider.notifier).complete();
-            },
-          )
-        : const AppShell();
+    final Widget home = isFirstRun ? const OnboardingScreen() : const AppShell();
 
     return MaterialApp(
       title: 'Domora',

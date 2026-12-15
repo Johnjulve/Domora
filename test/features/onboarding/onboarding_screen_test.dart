@@ -135,7 +135,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     });
 
-    testWidgets('Tapping "I already have a backup" on Welcome opens BackupSheet', (WidgetTester tester) async {
+    testWidgets('Choosing local backup on Welcome opens BackupSheet on Restore Vault', (WidgetTester tester) async {
       await tester.pumpWidget(buildTestableOnboarding());
       await tester.pumpAndSettle();
 
@@ -143,10 +143,13 @@ void main() {
       await tapVisible(tester, find.byKey(const Key('terms_acceptance_checkbox')));
 
       await tapVisible(tester, find.text('I already have a backup'));
+      expect(find.text('Restore from Google Drive'), findsOneWidget);
+      await tapVisible(tester, find.text('Restore from Local Backup'));
 
       // BackupSheet opened
       expect(find.text('Sanctuary Archival'), findsOneWidget);
       expect(find.text('Restore Vault'), findsOneWidget);
+      expect(find.text('Open .domora backup'), findsOneWidget);
 
       // Dismiss sheet
       Navigator.of(tester.element(find.text('Sanctuary Archival'))).pop();

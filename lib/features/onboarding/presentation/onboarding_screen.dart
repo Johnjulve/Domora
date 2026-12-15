@@ -2,11 +2,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/services/app_preferences.dart';
+import '../../../core/services/google_auth_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/app_typography.dart';
+import '../../backup/data/google_drive_backup_service.dart';
 import '../../backup/presentation/backup_sheet.dart';
+import '../../backup/presentation/cloud_restore_dialog.dart';
+import '../../settings/presentation/widgets/connect_google_drive_sheet.dart';
 import 'widgets/how_it_works_step.dart';
 import 'widgets/recovery_key_step.dart';
+import 'widgets/restore_source_sheet.dart';
 import 'widgets/security_step.dart';
 import 'widgets/storage_choice_step.dart';
 import 'widgets/welcome_step.dart';
@@ -31,13 +36,13 @@ class OnboardingCompletedNotifier extends Notifier<bool> {
   }
 
   Future<void> complete() async {
-    state = true;
     try {
       final prefs = ref.read(appPreferencesProvider);
-      await prefs.setOnboardingCompleted(true);
       await prefs.setStorageMode(ref.read(onboardingStorageChoiceProvider));
       await prefs.setBiometricsEnabled(ref.read(onboardingBiometricsEnabledProvider));
+      await prefs.setOnboardingCompleted(true);
     } catch (_) {}
+    state = true;
   }
 
   Future<void> reset() async {
@@ -97,15 +102,62 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
 
   Future<void> _finishOnboarding() async {
     await ref.read(onboardingCompletedProvider.notifier).complete();
-    widget.onCompleted?.call();
+    if (mounted) widget.onCompleted?.call();
   }
 
-  void _openBackupSheet() {
-    showModalBottomSheet<void>(
+  Future<void> _openBackupSheet() async {
+    final source = await showModalBottomSheet<RestoreSource>(
       context: context,
       isScrollControlled: true,
-      builder: (_) => const BackupSheet(),
+      backgroundColor: context.surfaceCard,
+      builder: (_) => const RestoreSourceSheet(),
     );
+    if (!mounted || source == null) return;
+
+    if (source == RestoreSource.local) {
+      final restored = await showModalBottomSheet<bool>(
+        context: context,
+        isScrollControlled: true,
+        enableDrag: false,
+        isDismissible: false,
+        builder: (_) => const BackupSheet(forOnboarding: true),
+      );
+      if (!mounted || restored != true) return;
+      ref.read(onboardingStorageChoiceProvider.notifier).setChoice('offline');
+    } else {
+      if (!await _restoreFromDrive() || !mounted) return;
+      ref.read(onboardingStorageChoiceProvider.notifier).setChoice('google');
+    }
+    await _finishOnboarding();
+  }
+
+  Future<bool> _restoreFromDrive() async {
+    final auth = ref.read(googleAuthServiceProvider);
+    final alreadySignedIn = auth.currentUser != null;
+    if (!alreadySignedIn) {
+      final connected = await showModalBottomSheet<bool>(
+        context: context,
+        isScrollControlled: true,
+        enableDrag: false,
+        backgroundColor: Colors.transparent,
+        builder: (_) => const ConnectGoogleDriveConfirmationSheet(forRestore: true),
+      );
+      if (!mounted || connected != true) return false;
+    }
+
+    final result = await showDialog<CloudBackupRestoreResult>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const CloudRestoreDialog(),
+    );
+    if (result == null) {
+      // A cancelled restore shouldn't leave a new account connected or prevent a retry with another one.
+      if (!alreadySignedIn) await auth.signOut();
+      return false;
+    }
+    if (!mounted) return false;
+    await ref.read(appPreferencesProvider).setGoogleAccountEmail(auth.currentUser?.email);
+    return true;
   }
 
   String _stepTitle(int step) {
