@@ -143,64 +143,130 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  group('Pass 3E: Link Next PMS Task & Optional Cascade-Delete', () {
-    testWidgets(
-      'logging maintenance in AddExpenseSheet and tapping Schedule Next PMS links expense.linkedTaskRecordId to the created Next PMS task',
-      (tester) async {
-        tester.view.physicalSize = const Size(520, 932);
-        tester.view.devicePixelRatio = 1.0;
-        addTearDown(() => tester.view.resetPhysicalSize());
+  Future<void> logMaintenance(
+    WidgetTester tester,
+    int odometer, {
+    ThemeMode themeMode = ThemeMode.light,
+  }) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
 
-        await seedVehicle();
-
-        await tester.pumpWidget(
-          buildApp(
-            Builder(
-              builder: (ctx) => Scaffold(
-                body: Center(
-                  child: ElevatedButton(
-                    onPressed: () {
-                      showModalBottomSheet<void>(
-                        context: ctx,
-                        isScrollControlled: true,
-                        builder: (_) => const AddExpenseSheet(
-                          initialAssetRecordId: 'veh-honda-v4',
-                          initialExpenseCategory: 'maintenance',
-                          prioritizeAssetLink: true,
-                        ),
-                      );
-                    },
-                    child: const Text('Log Maintenance'),
-                  ),
-                ),
+    await tester.pumpWidget(
+      buildApp(
+        Builder(
+          builder: (ctx) => Scaffold(
+            body: Center(
+              child: ElevatedButton(
+                onPressed: () {
+                  showModalBottomSheet<void>(
+                    context: ctx,
+                    isScrollControlled: true,
+                    builder: (_) => const AddExpenseSheet(
+                      initialAssetRecordId: 'veh-honda-v4',
+                      initialExpenseCategory: 'maintenance',
+                      prioritizeAssetLink: true,
+                    ),
+                  );
+                },
+                child: const Text('Log Maintenance'),
               ),
             ),
           ),
-        );
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('Log Maintenance'));
-        await tester.pumpAndSettle();
+        ),
+        themeMode: themeMode,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Log Maintenance'));
+    await tester.pumpAndSettle();
 
-        await tester.enterText(
-          find.widgetWithText(TextFormField, 'Expense Title *'),
-          '1k Engine Oil Change',
-        );
-        await tester.enterText(
-          find.widgetWithText(TextFormField, 'Amount (PHP) *'),
-          '850.00',
-        );
-        await tester.ensureVisible(
-          find.widgetWithText(TextFormField, 'Odometer at Service (km)'),
-        );
-        await tester.enterText(
-          find.widgetWithText(TextFormField, 'Odometer at Service (km)'),
-          '729',
-        );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Expense Title *'),
+      '1k Engine Oil Change',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Amount (PHP) *'),
+      '850.00',
+    );
+    await tester.ensureVisible(
+      find.widgetWithText(TextFormField, 'Odometer at Service (km)'),
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Odometer at Service (km)'),
+      '$odometer',
+    );
 
-        await tester.ensureVisible(find.text('Save Expense'));
-        await tester.tap(find.text('Save Expense'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 300));
+    await tester.ensureVisible(find.text('Save Expense'));
+    await tester.tap(find.text('Save Expense'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+  }
+
+  group('Pass 3E: Link Next PMS Task & Optional Cascade-Delete', () {
+    testWidgets('backfilled maintenance keeps current mileage and both PMS targets', (tester) async {
+      final later = DateTime(DateTime.now().year + 2);
+      await seedVehicle(odometer: 3000, nextPmsOdo: 4000, nextPmsDue: later);
+
+      await logMaintenance(tester, 729, themeMode: ThemeMode.dark);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Schedule Next PMS?'), findsNothing);
+      expect(find.textContaining('PMS schedule unchanged'), findsOneWidget);
+      final asset = await db.select(db.assets).getSingle();
+      expect(asset.odometerReading, 3000);
+      expect(asset.nextPmsOdometerTarget, 4000);
+      expect(asset.nextPmsDueDate, later);
+      final expense = await db.select(db.expenses).getSingle();
+      expect(expense.odometerReading, 729);
+      expect(expense.linkedTaskRecordId, isNull);
+      expect(await db.select(db.tasks).get(), isEmpty);
+      await flush(tester);
+    });
+
+    testWidgets('higher service mileage cannot lower an existing PMS target', (tester) async {
+      await seedVehicle(odometer: 700, nextPmsOdo: 2500);
+      await logMaintenance(tester, 900);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Schedule Next PMS?'), findsNothing);
+      expect(find.textContaining('PMS schedule unchanged'), findsOneWidget);
+      final asset = await db.select(db.assets).getSingle();
+      expect(asset.odometerReading, 900);
+      expect(asset.nextPmsOdometerTarget, 2500);
+      expect(asset.nextPmsDueDate, isNull);
+      expect(await db.select(db.tasks).get(), isEmpty);
+      await flush(tester);
+    });
+
+    testWidgets('a newer target saved while the PMS dialog is open wins', (tester) async {
+      await seedVehicle();
+      await logMaintenance(tester, 900);
+      expect(find.text('Schedule Next PMS?'), findsOneWidget);
+
+      final current = (await recordRepo.getRecordWithAsset('veh-honda-v4'))!.asset!;
+      final later = DateTime(DateTime.now().year + 2);
+      await recordRepo.updateAsset(current.copyWith(nextPmsDueDate: later));
+      await tester.tap(find.text('Schedule Next PMS'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('PMS schedule unchanged'), findsOneWidget);
+      final asset = await db.select(db.assets).getSingle();
+      expect(asset.odometerReading, 900);
+      expect(asset.nextPmsOdometerTarget, isNull);
+      expect(asset.nextPmsDueDate, later);
+      expect((await db.select(db.expenses).getSingle()).linkedTaskRecordId, isNull);
+      expect(await db.select(db.tasks).get(), isEmpty);
+      await flush(tester);
+    });
+
+    testWidgets(
+      'a newer service advances mileage and both PMS targets and links the reminder',
+      (tester) async {
+        final earlier = DateTime.now().subtract(const Duration(days: 1));
+        await seedVehicle(odometer: 500, nextPmsOdo: 1500, nextPmsDue: earlier);
+        await logMaintenance(tester, 729);
 
         // Schedule Next PMS prompt appears
         expect(find.text('Schedule Next PMS?'), findsOneWidget);
@@ -217,6 +283,18 @@ void main() {
               ..where((r) => r.id.equals(tasks.first.recordId)))
             .getSingle();
         expect(taskRecord.title, 'Next PMS (1729 km) - Honda V4');
+        final asset = await db.select(db.assets).getSingle();
+        expect(asset.odometerReading, 729);
+        expect(asset.nextPmsOdometerTarget, 1729);
+        expect(asset.nextPmsDueDate!.isAfter(earlier), isTrue);
+        expect(asset.nextPmsDueDate, tasks.single.dueDate);
+
+        final repeated = await expenseRepo.scheduleNextPms(
+          expenses.single.recordId,
+          (targetMileage: 1729, dueDate: tasks.single.dueDate!.toUtc()),
+        );
+        expect(repeated, isFalse);
+        expect(await db.select(db.tasks).get(), hasLength(1));
 
         await flush(tester);
       },

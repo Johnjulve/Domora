@@ -11,8 +11,8 @@ import '../../../core/utils/currency_formatter.dart';
 import '../../categories/domain/category.dart';
 import '../../records/domain/record.dart';
 import '../../records/presentation/widgets/asset_picker_sheet.dart';
-import '../../tasks/domain/task_item.dart';
 import '../domain/expense_item.dart';
+import '../domain/expense_repository.dart';
 
 class _ExpenseCategoryOption {
   final String value;
@@ -157,13 +157,48 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
     }
   }
 
-  /// Exact calendar month addition avoiding 30-day interval drift.
-  DateTime _addCalendarMonths(DateTime from, int months) {
-    final targetYear = from.year + (from.month + months - 1) ~/ 12;
-    final targetMonth = (from.month + months - 1) % 12 + 1;
-    final maxDays = DateTime(targetYear, targetMonth + 1, 0).day;
-    final targetDay = from.day > maxDays ? maxDays : from.day;
-    return DateTime(targetYear, targetMonth, targetDay, from.hour, from.minute, from.second);
+  Future<bool?> _confirmPms(int mileage, PmsSchedule schedule) {
+    final nextTargetDate = schedule.dueDate;
+    final nextDateStr =
+        '${nextTargetDate.year}-${nextTargetDate.month.toString().padLeft(2, '0')}-${nextTargetDate.day.toString().padLeft(2, '0')}';
+
+    return showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        backgroundColor: ctx.surfaceCard,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppTheme.cardRadius),
+          side: BorderSide(color: ctx.borderSubtle),
+        ),
+        title: Text(
+          'Schedule Next PMS?',
+          style: AppTypography.cardTitle.copyWith(color: ctx.textPrimary),
+        ),
+        content: Text(
+          'Maintenance logged at $mileage km.\n\n'
+          'Next service based on your vehicle’s maintenance intervals:\n\n'
+          '• Target Odometer: ${schedule.targetMileage} km\n'
+          '• Target Due Date: $nextDateStr\n\n'
+          'Would you like to auto-create the next PMS reminder task?',
+          style: AppTypography.bodyPrimary.copyWith(color: ctx.textPrimary),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text('Not Now', style: TextStyle(color: ctx.textSecondary)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.primary,
+              foregroundColor: Theme.of(ctx).colorScheme.onPrimary,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Schedule Next PMS'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _submit(
@@ -232,99 +267,23 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
       return;
     }
 
-    // 2. Coordinate optional PMS scheduling loop before closing sheet
+    // The expense stays logged even when scheduling is skipped or fails.
     bool scheduledPms = false;
+    bool skippedPms = false;
     String? pmsScheduleError;
+    final asset = selectedAsset?.asset;
     if (mounted &&
-        selectedAsset != null &&
+        asset != null &&
         parsedOdometer != null &&
         _expenseCategory == ExpenseCategory.maintenance.value) {
-      final intervalKm = selectedAsset.asset?.pmsDistanceIntervalKm ?? 5000;
-      final intervalMonths = selectedAsset.asset?.pmsTimeIntervalMonths ?? 6;
-      final nextTargetMileage = parsedOdometer + intervalKm;
-      final nextTargetDate = _addCalendarMonths(_transactionDate, intervalMonths);
-      final nextDateStr =
-          '${nextTargetDate.year}-${nextTargetDate.month.toString().padLeft(2, '0')}-${nextTargetDate.day.toString().padLeft(2, '0')}';
-
-      final shouldSchedule = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          backgroundColor: ctx.surfaceCard,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(AppTheme.cardRadius),
-            side: BorderSide(color: ctx.borderSubtle),
-          ),
-          title: Text(
-            'Schedule Next PMS?',
-            style: AppTypography.cardTitle.copyWith(color: ctx.textPrimary),
-          ),
-          content: Text(
-            'Maintenance logged at $parsedOdometer km.\n\n'
-            'Based on configured limits ($intervalKm km / $intervalMonths months), the next recommended PMS milestone is:\n\n'
-            '• Target Odometer: $nextTargetMileage km\n'
-            '• Target Due Date: $nextDateStr\n\n'
-            'Would you like to auto-create the next PMS reminder task?',
-            style: AppTypography.bodyPrimary.copyWith(color: ctx.textPrimary),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: Text('Not Now', style: TextStyle(color: ctx.textSecondary)),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Theme.of(ctx).colorScheme.primary,
-                foregroundColor: Theme.of(ctx).colorScheme.onPrimary,
-              ),
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Schedule Next PMS'),
-            ),
-          ],
-        ),
-      );
-
-      if (shouldSchedule == true && mounted) {
+      final schedule = nextPmsForService(asset, parsedOdometer, _transactionDate);
+      if (schedule == null) {
+        skippedPms = true;
+      } else if (await _confirmPms(parsedOdometer, schedule) == true && mounted) {
         try {
-          final taskRepo = ref.read(taskRepositoryProvider);
-          final recordRepo = ref.read(recordRepositoryProvider);
-          final taskId = const Uuid().v4();
-
-          await taskRepo.createTaskRecord(
-            record: Record(
-              id: taskId,
-              workspaceId: AppConstants.defaultWorkspaceId,
-              recordType: 'task',
-              title: 'Next PMS ($nextTargetMileage km) - ${selectedAsset.record.title}',
-              description: 'Auto-scheduled from maintenance log recorded at $parsedOdometer km.',
-              createdAt: now,
-              updatedAt: now,
-            ),
-            task: TaskItem(
-              recordId: taskId,
-              dueDate: nextTargetDate,
-              priority: 'medium',
-              status: 'pending',
-              assetRecordId: selectedAsset.record.id,
-            ),
-          );
-
-          await repo.linkTaskToExpense(
-            expenseRecordId: recordId,
-            taskRecordId: taskId,
-          );
-
-          if (selectedAsset.asset != null) {
-            await recordRepo.updateAsset(
-              selectedAsset.asset!.copyWith(
-                odometerReading: parsedOdometer,
-                nextPmsOdometerTarget: nextTargetMileage,
-                nextPmsDueDate: nextTargetDate,
-              ),
-            );
-          }
-          scheduledPms = true;
+          scheduledPms = await repo.scheduleNextPms(recordId, schedule);
+          skippedPms = !scheduledPms;
         } catch (e) {
-          // Primary expense was already persisted; surface the PMS scheduling failure honestly.
           pmsScheduleError = '$e';
         }
       }
@@ -350,7 +309,9 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
         content: Text(
           scheduledPms
               ? 'Logged expense & scheduled next PMS for ${selectedAsset?.record.title}'
-              : 'Logged expense: $title (${CurrencyFormatter.formatMinor(amountMinor, currencyCode: AppConstants.defaultCurrency)})',
+              : skippedPms
+                  ? 'Maintenance logged. PMS schedule unchanged to keep the current targets.'
+                  : 'Logged expense: $title (${CurrencyFormatter.formatMinor(amountMinor, currencyCode: AppConstants.defaultCurrency)})',
         ),
         backgroundColor: primaryColor,
       ),
@@ -398,9 +359,11 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      widget.prioritizeAssetLink ? 'Log Maintenance' : 'Log Expense',
-                      style: AppTypography.sectionTitle.copyWith(color: context.textPrimary),
+                    Expanded(
+                      child: Text(
+                        widget.prioritizeAssetLink ? 'Log Maintenance' : 'Log Expense',
+                        style: AppTypography.sectionTitle.copyWith(color: context.textPrimary),
+                      ),
                     ),
                     IconButton(
                       icon: Icon(Icons.close, color: context.textPrimary),
