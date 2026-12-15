@@ -131,6 +131,7 @@ void main() {
 
   Widget buildTestableScreen({
     AppPreferences? testPrefs,
+    ThemeData? theme,
     SecureKeyStore? keyStore,
     PinLockService? pinLockService,
     RecoveryKeyService? recoveryKeyService,
@@ -162,7 +163,7 @@ void main() {
           externalUrlLauncherProvider.overrideWithValue(externalUrlLauncher),
       ],
       child: MaterialApp(
-        theme: AppTheme.lightTheme,
+        theme: theme ?? AppTheme.lightTheme,
         home: const SettingsProfileScreen(),
       ),
     );
@@ -184,8 +185,10 @@ void main() {
       expect(find.text('Settings & Profile'), findsOneWidget);
 
       // Section 1: Profile Card
-      expect(find.text('Elena Miller'), findsOneWidget);
-      expect(find.text('428 Elmwood'), findsOneWidget);
+      expect(prefs.householdAddress, isEmpty);
+      expect(find.text('My Household'), findsOneWidget);
+      expect(find.text('MH'), findsOneWidget);
+      expect(find.text('Add household address'), findsOneWidget);
       expect(find.byKey(const Key('edit_profile_button')), findsOneWidget);
       expect(find.byKey(const Key('manage_household_members_button')), findsOneWidget);
 
@@ -227,6 +230,24 @@ void main() {
       expect(find.text('DANGER ZONE'), findsOneWidget);
       expect(find.byKey(const Key('open_erase_dialog_button')), findsOneWidget);
     });
+
+    for (final theme in [AppTheme.lightTheme, AppTheme.darkTheme]) {
+      testWidgets('Clearing the address at 360x800 in ${theme.brightness}', (tester) async {
+        await tester.binding.setSurfaceSize(const Size(360, 800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        await prefs.setHouseholdName('  ');
+        await prefs.setHouseholdAddress('123 Oak Street');
+        await tester.pumpWidget(buildTestableScreen(theme: theme));
+        await tester.pumpAndSettle();
+        expect(find.text('MH'), findsOneWidget);
+        await scrollAndTap(tester, find.byKey(const Key('edit_profile_button')));
+        await tester.enterText(find.byKey(const Key('edit_household_address_field')), ' ');
+        await scrollAndTap(tester, find.text('Save'));
+        expect(prefs.householdAddress, isEmpty);
+        expect(find.text('Add household address'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      });
+    }
 
     testWidgets('Edit household name and address in dialog updates state and preferences',
         (WidgetTester tester) async {

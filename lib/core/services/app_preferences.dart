@@ -60,14 +60,17 @@ class AppPreferences {
     await _save();
   }
 
-  String get householdName => _data['household_name'] as String? ?? 'Elena Miller';
+  String get householdName {
+    final name = (_data['household_name'] as String?)?.trim() ?? '';
+    return name.isEmpty ? 'My Household' : name;
+  }
 
   Future<void> setHouseholdName(String value) async {
     _data['household_name'] = value;
     await _save();
   }
 
-  String get householdAddress => _data['household_address'] as String? ?? '428 Elmwood';
+  String get householdAddress => (_data['household_address'] as String?)?.trim() ?? '';
 
   Future<void> setHouseholdAddress(String value) async {
     _data['household_address'] = value;
