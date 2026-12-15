@@ -7,13 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-alpha.15] - 2026-12-13
+
 ### Added
 - **Real BIP-39 Recovery Keys & OS Keystore Storage (`RecoveryKeyService`, `SecureKeyStore`)**:
   - Replaced hardcoded recovery words across Onboarding (`RecoveryKeyStep`) and Settings (`SettingsProfileScreen`) with genuine 12-word English BIP-39 mnemonics (`bip39_mnemonic`) persisted in Android Keystore / iOS Keychain (`flutter_secure_storage`) with an injectable `InMemorySecureKeyStore` for tests.
   - Made the `Recovery Key` viewer accessible in Settings for both Google Drive-connected and offline-only users.
 - **Client-Side AES-256-GCM Backup Encryption (`BackupCryptoService`)**:
   - Added authenticated AES-256-GCM encryption with 100,000-iteration PBKDF2-HMAC-SHA256 key derivation (`cryptography`), random 16-byte salts, random 12-byte nonces, and strict versioned envelope validation (`domora-encrypted-backup` v1).
-  - Added optional Recovery Key encryption toggle on `BackupSheet` Export and automatic encrypted envelope detection + decryption prompt on `BackupSheet` Restore.
+  - Local exports now save encrypted `.domora` files through the system file picker. Removed the encryption switch, raw preview, and clipboard export. Failed encryption stops the export.
+  - File restore requires authenticated decryption and snapshot validation before confirmation. The separate **Import legacy JSON** option accepts trusted older plaintext and encrypted archives.
 - **PBKDF2 Fallback PIN Lock & Emergency Recovery Key Unlock (`PinLockService`, `PinSetupDialog`, `AppLockScreen`)**:
   - Removed the insecure 1-tap `Quick Unlock (Alpha Fallback)` bypass from `AppLockScreen` and upgraded `AppLockScreen` to adaptive Sanctuary Light/Dark theme tokens with `_LocalOverlayHost` safety inside `MaterialApp.builder`.
   - Added 6-digit Fallback PIN configuration under `PRIVACY & SECURITY` in Settings backed by atomic JSON PBKDF2-HMAC-SHA256 storage (never plaintext), constant-time verification, and persistent 5-attempt / 30-second brute-force lockout surviving app restarts.
@@ -37,9 +40,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Factory Erase Hygiene, Documentation & Automated Tests**:
   - Hardened `_performEraseAllData()` to delete `fieldValues`, `fieldDefinitions`, `SecureKeyStore` secrets, in-memory/persisted PIN lockout state, and active Google Sign-In sessions.
   - Removed the dead `docs/product/Domora_Product_Blueprint.md` link from `README.md`.
-  - Added 119 new unit and widget tests across pre-beta hardening, in-app APK updater/Settings UI, Android 12–16 notification scheduling, recurring bill payment anchoring, and unified activity/transaction history (**395 total passing tests**, 0 analysis issues, release APK build verified).
+  - All **399 tests passed** for build 15, including coverage for encrypted file export, legacy import, the APK updater, Android reminders, recurring bill payments, and activity history.
+
+### Changed
+- Replaced the default Flutter icons with the Domora logo for the Android launcher, web app, and browser favicon.
 
 ### Fixed
+- Updated the under-construction dialog to use the active theme's colors in dark mode.
 - **Recurring Bill Manual Payment Anchoring (`BillRepositoryImpl`, `BillDetailSheet`)**:
   - Fixed `markBillAsPaid()` unconditionally auto-incrementing `dueDate` / billing periods and overwriting `paidAt` / `linkedExpenseRecordId` on every manually recorded payment.
   - Every manual payment still atomically logs a linked expense transaction, while `bills.paidAt` and `bills.linkedExpenseRecordId` stay pinned to the most latest non-deleted linked payment (`transactionDate DESC, createdAt DESC`).
