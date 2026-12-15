@@ -715,7 +715,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     });
 
-    testWidgets('Tapping Sanctuary badge opens Sanctuary Archival sheet, exports backup and validates payload', (WidgetTester tester) async {
+    testWidgets('Tapping Sanctuary badge opens Sanctuary Archival sheet, offers encrypted export and rejects invalid legacy data', (WidgetTester tester) async {
       await tester.pumpWidget(buildTestWidget());
       await tester.pumpAndSettle();
 
@@ -734,23 +734,23 @@ void main() {
       expect(find.text('Restore Vault'), findsOneWidget);
       expect(find.text('Current Vault State'), findsOneWidget);
 
-      // Tap 'Create Backup Archive'
-      await tester.tap(find.text('Create Backup Archive'));
-      await tester.pumpAndSettle();
-
-      // Verify Archive results card appears with checksum
-      expect(find.text('Archive Generated & Verified'), findsOneWidget);
-      expect(find.text('Copy JSON'), findsOneWidget);
-      expect(find.text('Preview'), findsOneWidget);
+      expect(find.text('Save encrypted backup'), findsOneWidget);
+      expect(find.text('Copy JSON'), findsNothing);
+      expect(find.text('Preview'), findsNothing);
 
       // Switch to 'Restore Vault' tab
       await tester.tap(find.text('Restore Vault'));
       await tester.pumpAndSettle();
 
+      expect(find.text('Open .domora backup'), findsOneWidget);
+      await tester.tap(find.text('Import legacy JSON'));
+      await tester.pumpAndSettle();
       expect(find.text('Validate Archive Integrity'), findsOneWidget);
 
       // Enter invalid json
       await tester.enterText(find.widgetWithText(TextField, 'Backup Archive JSON *'), 'CORRUPTED_JSON_DATA');
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Validate Archive Integrity'));
       await tester.tap(find.text('Validate Archive Integrity'));
       await tester.pumpAndSettle();
 

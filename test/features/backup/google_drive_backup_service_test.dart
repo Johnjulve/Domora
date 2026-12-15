@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:domora/core/constants/app_constants.dart';
 import 'package:domora/core/database/app_database.dart';
@@ -10,6 +11,7 @@ import 'package:domora/core/services/secure_key_store.dart';
 import 'package:domora/core/theme/app_theme.dart';
 import 'package:domora/features/backup/data/backup_repository_impl.dart';
 import 'package:domora/features/backup/data/google_drive_backup_service.dart';
+import 'package:domora/features/backup/data/local_archive_files.dart';
 import 'package:domora/features/backup/presentation/backup_sheet.dart';
 import 'package:domora/features/bills/data/bill_repository_impl.dart';
 import 'package:domora/features/bills/domain/bill_item.dart';
@@ -799,12 +801,14 @@ void main() {
   });
 
   group('BackupSheet Encrypted Archive UI', () {
+    late _ArchiveFiles files;
     late AppDatabase db;
     late BackupRepositoryImpl backupRepo;
     late BackupCryptoService cryptoService;
     late RecoveryKeyService recoveryKeyService;
 
     setUp(() async {
+      files = _ArchiveFiles();
       db = AppDatabase.forTesting(NativeDatabase.memory());
       backupRepo = BackupRepositoryImpl(db);
       cryptoService = BackupCryptoService(pbkdf2Iterations: 1000);
@@ -825,6 +829,7 @@ void main() {
           backupRepositoryProvider.overrideWithValue(backupRepo),
           backupCryptoServiceProvider.overrideWithValue(cryptoService),
           recoveryKeyServiceProvider.overrideWithValue(recoveryKeyService),
+          localArchiveFilesProvider.overrideWithValue(files),
         ],
         child: MaterialApp(
           theme: theme ?? AppTheme.lightTheme,
@@ -833,45 +838,76 @@ void main() {
       );
     }
 
-    testWidgets('exports encrypted archive when toggle is enabled and decrypts it on Restore tab', (tester) async {
-      final words = await recoveryKeyService.getOrCreateRecoveryKey();
-      final passphrase = words.join(' ');
-      final plainExport = await backupRepo.exportBackupToJson(AppConstants.defaultWorkspaceId);
-      final encryptedEnvelope = await cryptoService.encryptJson(
-        plaintextJson: plainExport,
-        recoveryPassphrase: passphrase,
-      );
+    Future<void> tap(WidgetTester tester, String label) async {
+      final button = find.text(label);
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+    }
 
+    testWidgets('encryption failure never offers bytes to the file picker', (tester) async {
+      cryptoService = _FailingCrypto();
+      await tester.pumpWidget(buildSheet());
+      await tester.pumpAndSettle();
+      await tap(tester, 'Save encrypted backup');
+      expect(files.name, isNull);
+      expect(find.textContaining('Could not encrypt'), findsOneWidget);
+      expect(find.text('Copy JSON'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 200));
+    });
+
+    testWidgets('cancel and file errors do not report success', (tester) async {
+      files.cancel = true;
+      await tester.pumpWidget(buildSheet());
+      await tester.pumpAndSettle();
+      await tap(tester, 'Save encrypted backup');
+      expect(find.text('Save canceled.'), findsOneWidget);
+      files.fail = true;
+      await tap(tester, 'Save encrypted backup');
+      expect(find.textContaining('Could not encrypt or save'), findsOneWidget);
+      expect(find.text('Encrypted backup saved.'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 200));
+    });
+
+    testWidgets('plaintext is rejected as a file and accepted only via explicit legacy import', (tester) async {
+      final plain = await backupRepo.exportBackupToJson(AppConstants.defaultWorkspaceId);
+      files.bytes = utf8.encode(plain);
+      await tester.pumpWidget(buildSheet());
+      await tester.pumpAndSettle();
+      await tap(tester, 'Restore Vault');
+      await tap(tester, 'Open .domora backup');
+      expect(find.textContaining('Choose an encrypted'), findsOneWidget);
+      expect(find.text('Restore Vault Now'), findsNothing);
+      expect(find.byKey(const Key('restore_archive_json_field')), findsNothing);
+      await tap(tester, 'Import legacy JSON');
+      await tester.enterText(find.byKey(const Key('restore_archive_json_field')), plain);
+      await tester.pumpAndSettle();
+      await tap(tester, 'Validate Archive Integrity');
+      expect(find.text('Archive Integrity Verified'), findsOneWidget);
+      await tap(tester, 'Use .domora file');
+      expect(find.text('Restore Vault Now'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 200));
+    });
+
+    testWidgets('saves an encrypted .domora file and validates it with the original key', (tester) async {
       await tester.pumpWidget(buildSheet(theme: AppTheme.darkTheme));
       await tester.pumpAndSettle();
+      expect(find.byKey(const Key('export_encrypt_toggle')), findsNothing);
+      await tap(tester, 'Save encrypted backup');
+      expect(find.text('Encrypted backup saved.'), findsOneWidget);
+      expect(find.text('Copy Encrypted JSON'), findsNothing);
+      expect(files.name, endsWith('.domora'));
+      final envelope = utf8.decode(files.bytes!);
+      expect(BackupCryptoService.isEncryptedEnvelope(envelope), isTrue);
+      final passphrase = (await recoveryKeyService.getRecoveryKey())!.join(' ');
+      expect(envelope, isNot(contains(passphrase)));
+      expect(envelope, isNot(contains(AppConstants.defaultWorkspaceId)));
 
-      // Export tab: toggle encryption on and generate archive
-      final encryptToggle = find.byKey(const Key('export_encrypt_toggle'));
-      expect(encryptToggle, findsOneWidget);
-      await tester.tap(encryptToggle);
-      await tester.pumpAndSettle();
-
-      expect(find.text('Create Encrypted Archive'), findsOneWidget);
-      await tester.tap(find.text('Create Encrypted Archive'));
-      await tester.pumpAndSettle();
-
-      expect(find.text('Encrypted Archive Generated'), findsOneWidget);
-      expect(find.text('Copy Encrypted JSON'), findsOneWidget);
-
-      // Switch to Restore tab
-      await tester.tap(find.text('Restore Vault'));
-      await tester.pumpAndSettle();
-
-      // Recovery key field is hidden for non-encrypted input
-      expect(find.byKey(const Key('restore_recovery_key_field')), findsNothing);
-
-      // Enter encrypted envelope -> recovery key field appears
-      await tester.enterText(
-        find.byKey(const Key('restore_archive_json_field')),
-        encryptedEnvelope,
-      );
-      await tester.pumpAndSettle();
-
+      await tap(tester, 'Restore Vault');
+      await tap(tester, 'Open .domora backup');
       expect(find.byKey(const Key('restore_recovery_key_field')), findsOneWidget);
       expect(find.text('Encrypted archive detected (AES-256-GCM)'), findsOneWidget);
 
@@ -902,8 +938,43 @@ void main() {
 
       expect(find.text('Archive Integrity Verified'), findsOneWidget);
 
+      await tap(tester, 'Import legacy JSON');
+      await tester.enterText(find.byKey(const Key('restore_archive_json_field')), envelope);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('restore_recovery_key_field')), passphrase);
+      await tester.pumpAndSettle();
+      await tap(tester, 'Decrypt & Validate Archive');
+      expect(find.text('Archive Integrity Verified'), findsOneWidget);
+
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 200));
     });
   });
+}
+
+class _ArchiveFiles implements LocalArchiveFiles {
+  String? name;
+  Uint8List? bytes;
+  bool cancel = false;
+  bool fail = false;
+
+  @override
+  Future<bool> save(String fileName, Uint8List content) async {
+    name = fileName;
+    if (fail) throw StateError('Save failed');
+    if (cancel) return false;
+    bytes = content;
+    return true;
+  }
+
+  @override
+  Future<Uint8List?> open() async => bytes;
+}
+
+class _FailingCrypto extends BackupCryptoService {
+  @override
+  Future<String> encryptJson({
+    required String plaintextJson,
+    required String recoveryPassphrase,
+  }) async => throw StateError('Encryption failed');
 }
