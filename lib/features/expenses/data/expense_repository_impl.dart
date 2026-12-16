@@ -117,6 +117,34 @@ class ExpenseRepositoryImpl implements ExpenseRepository {
   }
 
   @override
+  Future<bool> hasMaintenanceLogForPmsTask({
+    required String assetRecordId,
+    required String taskRecordId,
+    required DateTime taskCreatedAt,
+  }) async {
+    final expenseRecords = _db.records;
+    final expensesTable = _db.expenses;
+
+    final query = _db.select(expensesTable).join([
+      innerJoin(expenseRecords, expenseRecords.id.equalsExp(expensesTable.recordId)),
+    ]);
+
+    query
+      ..where(
+        expenseRecords.deletedAt.isNull() &
+            expenseRecords.recordType.equals('expense') &
+            expensesTable.linkedAssetRecordId.equals(assetRecordId) &
+            expensesTable.expenseCategory.equals(ExpenseCategory.maintenance.value) &
+            (expensesTable.linkedTaskRecordId.isNull() |
+                expensesTable.linkedTaskRecordId.isNotValue(taskRecordId)) &
+            expenseRecords.createdAt.isBiggerThanValue(taskCreatedAt.toUtc()),
+      )
+      ..limit(1);
+
+    return (await query.getSingleOrNull()) != null;
+  }
+
+  @override
   Future<bool> scheduleNextPms(
     String expenseRecordId,
     PmsSchedule confirmed, {

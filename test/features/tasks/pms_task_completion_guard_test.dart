@@ -1,0 +1,416 @@
+import 'package:domora/core/constants/app_constants.dart';
+import 'package:domora/core/database/app_database.dart';
+import 'package:domora/core/providers/database_providers.dart';
+import 'package:domora/core/theme/app_theme.dart';
+import 'package:domora/features/bills/data/bill_repository_impl.dart';
+import 'package:domora/features/categories/data/category_repository_impl.dart';
+import 'package:domora/features/expenses/data/expense_repository_impl.dart';
+import 'package:domora/features/expenses/domain/expense_item.dart';
+import 'package:domora/features/records/data/record_repository_impl.dart';
+import 'package:domora/features/records/domain/record.dart';
+import 'package:domora/features/tasks/data/task_repository_impl.dart';
+import 'package:domora/features/tasks/domain/task_item.dart';
+import 'package:domora/features/tasks/presentation/tasks_screen.dart';
+import 'package:domora/features/today/presentation/today_screen.dart';
+import 'package:domora/features/vault/data/document_repository_impl.dart';
+import 'package:domora/features/workspaces/data/workspace_repository_impl.dart';
+import 'package:drift/drift.dart' hide isNotNull, isNull;
+import 'package:drift/native.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  setUpAll(() {
+    driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+  });
+
+  late AppDatabase db;
+  late CategoryRepositoryImpl categoryRepo;
+  late RecordRepositoryImpl recordRepo;
+  late BillRepositoryImpl billRepo;
+  late ExpenseRepositoryImpl expenseRepo;
+  late TaskRepositoryImpl taskRepo;
+  late DocumentRepositoryImpl documentRepo;
+
+  setUp(() async {
+    db = AppDatabase.forTesting(NativeDatabase.memory());
+    final wsRepo = WorkspaceRepositoryImpl(db);
+    categoryRepo = CategoryRepositoryImpl(db);
+    recordRepo = RecordRepositoryImpl(db);
+    billRepo = BillRepositoryImpl(db);
+    expenseRepo = ExpenseRepositoryImpl(db);
+    taskRepo = TaskRepositoryImpl(db);
+    documentRepo = DocumentRepositoryImpl(db);
+
+    await wsRepo.getOrCreateDefaultWorkspace();
+    await categoryRepo.seedDefaultCategories(AppConstants.defaultWorkspaceId);
+  });
+
+  tearDown(() async {
+    await db.close();
+  });
+
+  Widget buildApp(Widget home, {ThemeMode themeMode = ThemeMode.light}) {
+    return ProviderScope(
+      overrides: [
+        appDatabaseProvider.overrideWithValue(db),
+        workspaceRepositoryProvider.overrideWithValue(WorkspaceRepositoryImpl(db)),
+        categoryRepositoryProvider.overrideWithValue(categoryRepo),
+        recordRepositoryProvider.overrideWithValue(recordRepo),
+        billRepositoryProvider.overrideWithValue(billRepo),
+        expenseRepositoryProvider.overrideWithValue(expenseRepo),
+        taskRepositoryProvider.overrideWithValue(taskRepo),
+        documentRepositoryProvider.overrideWithValue(documentRepo),
+      ],
+      child: MaterialApp(
+        theme: AppTheme.lightTheme,
+        darkTheme: AppTheme.darkTheme,
+        themeMode: themeMode,
+        home: home,
+      ),
+    );
+  }
+
+  Future<void> flush(WidgetTester tester) async {
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+
+  Future<void> seedVehicleAndNextPmsTask({
+    String vehicleId = 'veh-adv-160',
+    String taskId = 'task-pms-1',
+    DateTime? taskCreatedAt,
+    DateTime? dueDate,
+  }) async {
+    final created = taskCreatedAt ?? DateTime.now().toUtc().subtract(const Duration(days: 30));
+    final taskDue = dueDate ?? DateTime.now().toUtc();
+
+    await recordRepo.createAssetRecord(
+      record: Record(
+        id: vehicleId,
+        workspaceId: AppConstants.defaultWorkspaceId,
+        categoryId: 'cat-vehicles',
+        recordType: 'asset',
+        title: 'Honda ADV 160',
+        createdAt: created.subtract(const Duration(days: 60)),
+        updatedAt: created.subtract(const Duration(days: 60)),
+      ),
+      asset: Asset(
+        recordId: vehicleId,
+        brand: 'Honda',
+        model: 'ADV 160',
+        condition: 'Good',
+        odometerReading: 1345,
+        pmsDistanceIntervalKm: 1000,
+        pmsTimeIntervalMonths: 6,
+        nextPmsOdometerTarget: 1729,
+        nextPmsDueDate: taskDue,
+      ),
+    );
+
+    await taskRepo.createTaskRecord(
+      record: Record(
+        id: taskId,
+        workspaceId: AppConstants.defaultWorkspaceId,
+        recordType: 'task',
+        title: 'Next PMS (1729 km) - Honda ADV 160',
+        createdAt: created,
+        updatedAt: created,
+      ),
+      task: TaskItem(
+        recordId: taskId,
+        dueDate: taskDue,
+        status: 'pending',
+        assetRecordId: vehicleId,
+      ),
+    );
+
+    // Originating maintenance log that scheduled this Next PMS reminder
+    await expenseRepo.createExpenseRecord(
+      record: Record(
+        id: 'exp-origin-1',
+        workspaceId: AppConstants.defaultWorkspaceId,
+        recordType: 'expense',
+        title: '1st PMS Oil Change',
+        createdAt: created.subtract(const Duration(seconds: 5)),
+        updatedAt: created.subtract(const Duration(seconds: 5)),
+      ),
+      expense: ExpenseItem(
+        recordId: 'exp-origin-1',
+        amountMinor: 85000,
+        transactionDate: created.subtract(const Duration(seconds: 5)),
+        expenseCategory: ExpenseCategory.maintenance.value,
+        linkedAssetRecordId: vehicleId,
+        linkedTaskRecordId: taskId,
+        odometerReading: 729,
+      ),
+    );
+  }
+
+  group('Next PMS Task Completion Guard', () {
+    testWidgets(
+      'completing Next PMS task with only originating log prompts dialog and Cancel leaves task pending',
+      (tester) async {
+        tester.view.physicalSize = const Size(600, 1000);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        await seedVehicleAndNextPmsTask();
+
+        await tester.pumpWidget(buildApp(const TasksScreen()));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Next PMS (1729 km) - Honda ADV 160'), findsOneWidget);
+        await tester.tap(find.byIcon(Icons.radio_button_unchecked).first);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Log Maintenance First?'), findsOneWidget);
+        expect(find.text('Log Maintenance'), findsOneWidget);
+        expect(find.text('Complete Anyway'), findsOneWidget);
+        expect(find.text('Cancel'), findsOneWidget);
+
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+
+        final task = await (db.select(db.tasks)..where((t) => t.recordId.equals('task-pms-1')))
+            .getSingle();
+        expect(task.status, 'pending');
+        expect(task.completedAt, isNull);
+
+        await flush(tester);
+      },
+    );
+
+    testWidgets(
+      'tapping Log Maintenance opens AddExpenseSheet with Notes expanded and saving marks Next PMS task completed',
+      (tester) async {
+        tester.view.physicalSize = const Size(600, 1000);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        await seedVehicleAndNextPmsTask();
+
+        await tester.pumpWidget(buildApp(const TasksScreen()));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byIcon(Icons.radio_button_unchecked).first);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Log Maintenance First?'), findsOneWidget);
+        await tester.tap(find.widgetWithText(ElevatedButton, 'Log Maintenance'));
+        await tester.pumpAndSettle();
+
+        // AddExpenseSheet opens pre-linked with Notes expanded
+        expect(find.widgetWithText(TextFormField, 'Expense Title *'), findsOneWidget);
+        expect(find.widgetWithText(TextFormField, 'Amount (PHP) *'), findsOneWidget);
+        expect(find.widgetWithText(TextFormField, 'Odometer at Service (km)'), findsOneWidget);
+        expect(find.widgetWithText(TextFormField, 'Notes / Description (Optional)'), findsOneWidget);
+
+        await tester.enterText(
+          find.widgetWithText(TextFormField, 'Expense Title *'),
+          '2nd PMS Oil & CVT Service',
+        );
+        await tester.enterText(
+          find.widgetWithText(TextFormField, 'Amount (PHP) *'),
+          '1200.00',
+        );
+        await tester.ensureVisible(
+          find.widgetWithText(TextFormField, 'Odometer at Service (km)'),
+        );
+        await tester.enterText(
+          find.widgetWithText(TextFormField, 'Odometer at Service (km)'),
+          '1750',
+        );
+        await tester.ensureVisible(
+          find.widgetWithText(TextFormField, 'Notes / Description (Optional)'),
+        );
+        await tester.enterText(
+          find.widgetWithText(TextFormField, 'Notes / Description (Optional)'),
+          'Replaced engine oil, gear oil, and cleaned CVT',
+        );
+
+        await tester.ensureVisible(find.text('Save Expense'));
+        await tester.tap(find.text('Save Expense'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        // Next PMS prompt for the new service appears; confirm it
+        expect(find.text('Schedule Next PMS?'), findsOneWidget);
+        await tester.tap(find.text('Schedule Next PMS'));
+        await tester.pumpAndSettle();
+
+        // Original PMS task is automatically marked completed
+        final originalTask = await (db.select(db.tasks)
+              ..where((t) => t.recordId.equals('task-pms-1')))
+            .getSingle();
+        expect(originalTask.status, 'completed');
+        expect(originalTask.completedAt, isNotNull);
+
+        // New maintenance log + new Next PMS task both saved
+        final expenses = await db.select(db.expenses).get();
+        expect(expenses, hasLength(2));
+        final tasks = await db.select(db.tasks).get();
+        expect(tasks, hasLength(2));
+
+        await flush(tester);
+      },
+    );
+
+    testWidgets(
+      'tapping Log Maintenance and dismissing AddExpenseSheet without saving leaves Next PMS task pending',
+      (tester) async {
+        tester.view.physicalSize = const Size(600, 1000);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        await seedVehicleAndNextPmsTask();
+
+        await tester.pumpWidget(buildApp(const TasksScreen()));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byIcon(Icons.radio_button_unchecked).first);
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.widgetWithText(ElevatedButton, 'Log Maintenance'));
+        await tester.pumpAndSettle();
+
+        // Close sheet without saving
+        await tester.tap(find.byIcon(Icons.close).last);
+        await tester.pumpAndSettle();
+
+        final task = await (db.select(db.tasks)..where((t) => t.recordId.equals('task-pms-1')))
+            .getSingle();
+        expect(task.status, 'pending');
+        expect(task.completedAt, isNull);
+        expect(await db.select(db.expenses).get(), hasLength(1));
+
+        await flush(tester);
+      },
+    );
+
+    testWidgets(
+      'tapping Complete Anyway marks Next PMS task completed without creating an expense (via detail sheet)',
+      (tester) async {
+        tester.view.physicalSize = const Size(600, 1000);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        await seedVehicleAndNextPmsTask();
+
+        await tester.pumpWidget(buildApp(const TasksScreen()));
+        await tester.pumpAndSettle();
+
+        // Open Task Detail Sheet and tap Mark as Completed
+        await tester.tap(find.text('Next PMS (1729 km) - Honda ADV 160'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Mark as Completed'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Log Maintenance First?'), findsOneWidget);
+        await tester.tap(find.text('Complete Anyway'));
+        await tester.pumpAndSettle();
+
+        final task = await (db.select(db.tasks)..where((t) => t.recordId.equals('task-pms-1')))
+            .getSingle();
+        expect(task.status, 'completed');
+        expect(task.completedAt, isNotNull);
+        expect(await db.select(db.expenses).get(), hasLength(1));
+
+        await flush(tester);
+      },
+    );
+
+    testWidgets(
+      'when a maintenance log already exists after task creation, completing Next PMS succeeds directly without dialog (including TodayScreen)',
+      (tester) async {
+        tester.view.physicalSize = const Size(600, 1000);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final taskCreated = DateTime.now().toUtc().subtract(const Duration(days: 10));
+        await seedVehicleAndNextPmsTask(
+          taskCreatedAt: taskCreated,
+          dueDate: DateTime.now().toUtc(),
+        );
+
+        // Log a subsequent maintenance expense after taskCreated
+        final logTime = DateTime.now().toUtc().subtract(const Duration(hours: 2));
+        await expenseRepo.createExpenseRecord(
+          record: Record(
+            id: 'exp-subsequent-pms',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'expense',
+            title: '2nd PMS Done',
+            createdAt: logTime,
+            updatedAt: logTime,
+          ),
+          expense: ExpenseItem(
+            recordId: 'exp-subsequent-pms',
+            amountMinor: 110000,
+            transactionDate: logTime,
+            expenseCategory: ExpenseCategory.maintenance.value,
+            linkedAssetRecordId: 'veh-adv-160',
+            odometerReading: 1750,
+          ),
+        );
+
+        await tester.pumpWidget(buildApp(const TodayScreen()));
+        await tester.pumpAndSettle();
+
+        await tester.ensureVisible(find.text('Next PMS (1729 km) - Honda ADV 160').first);
+        await tester.tap(find.byTooltip('Mark as completed').first);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Log Maintenance First?'), findsNothing);
+        final task = await (db.select(db.tasks)..where((t) => t.recordId.equals('task-pms-1')))
+            .getSingle();
+        expect(task.status, 'completed');
+        expect(task.completedAt, isNotNull);
+
+        await flush(tester);
+      },
+    );
+
+    testWidgets(
+      'completing a regular non-PMS task succeeds directly without showing the dialog',
+      (tester) async {
+        tester.view.physicalSize = const Size(600, 1000);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final now = DateTime.now().toUtc();
+        await taskRepo.createTaskRecord(
+          record: Record(
+            id: 'task-regular-1',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'task',
+            title: 'Clean Aircon Filter',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          task: TaskItem(
+            recordId: 'task-regular-1',
+            dueDate: now,
+            status: 'pending',
+          ),
+        );
+
+        await tester.pumpWidget(buildApp(const TasksScreen()));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byIcon(Icons.radio_button_unchecked).first);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Log Maintenance First?'), findsNothing);
+        final task = await (db.select(db.tasks)..where((t) => t.recordId.equals('task-regular-1')))
+            .getSingle();
+        expect(task.status, 'completed');
+        expect(task.completedAt, isNotNull);
+
+        await flush(tester);
+      },
+    );
+  });
+}

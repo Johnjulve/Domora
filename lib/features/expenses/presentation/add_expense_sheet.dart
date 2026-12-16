@@ -31,6 +31,7 @@ class AddExpenseSheet extends ConsumerStatefulWidget {
   final String? initialTaskRecordId;
   final String? initialExpenseCategory;
   final bool prioritizeAssetLink;
+  final bool expandNotesByDefault;
 
   const AddExpenseSheet({
     super.key,
@@ -38,6 +39,7 @@ class AddExpenseSheet extends ConsumerStatefulWidget {
     this.initialTaskRecordId,
     this.initialExpenseCategory,
     this.prioritizeAssetLink = false,
+    this.expandNotesByDefault = false,
   });
 
   @override
@@ -64,6 +66,7 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
     _expenseCategory = widget.initialExpenseCategory ?? ExpenseCategory.maintenance.value;
     _transactionDate = DateTime.now();
     _selectedAssetRecordId = widget.initialAssetRecordId;
+    _isMoreDetailsExpanded = widget.expandNotesByDefault;
   }
 
   @override
@@ -307,7 +310,7 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
 
     if (!mounted) return;
     final messenger = ScaffoldMessenger.of(context);
-    Navigator.of(context).pop();
+    Navigator.of(context).pop(true);
     if (pmsScheduleError != null) {
       messenger.showSnackBar(
         SnackBar(

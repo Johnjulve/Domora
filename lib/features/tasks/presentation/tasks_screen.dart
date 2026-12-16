@@ -10,6 +10,7 @@ import '../../../core/theme/app_typography.dart';
 import '../../records/domain/record.dart';
 import '../../records/presentation/widgets/asset_picker_sheet.dart';
 import '../domain/task_item.dart';
+import 'pms_task_completion_helper.dart';
 
 const List<String> _monthsShort = [
   'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
@@ -361,15 +362,9 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
 
   Future<void> _toggleTask(BuildContext context, RecordWithTask item) async {
     final messenger = ScaffoldMessenger.of(context);
-    final newStatus = item.task.isCompleted ? 'pending' : 'completed';
-    final repo = ref.read(taskRepositoryProvider);
 
     try {
-      await repo.updateTaskStatus(
-        recordId: item.record.id,
-        status: newStatus,
-        completedAt: newStatus == 'completed' ? DateTime.now().toUtc() : null,
-      );
+      await completeTaskWithPmsGuard(context: context, ref: ref, item: item);
     } catch (e) {
       messenger.showSnackBar(
         SnackBar(
@@ -1313,14 +1308,13 @@ class TaskDetailSheet extends ConsumerWidget {
             FilledButton.tonalIcon(
               onPressed: () async {
                 final messenger = ScaffoldMessenger.of(context);
-                final newStatus = isCompleted ? 'pending' : 'completed';
                 try {
-                  await ref.read(taskRepositoryProvider).updateTaskStatus(
-                    recordId: record.id,
-                    status: newStatus,
-                    completedAt: newStatus == 'completed' ? DateTime.now().toUtc() : null,
+                  final changed = await completeTaskWithPmsGuard(
+                    context: context,
+                    ref: ref,
+                    item: item,
                   );
-                  if (context.mounted) Navigator.of(context).pop();
+                  if (changed && context.mounted) Navigator.of(context).pop();
                 } catch (e) {
                   messenger.showSnackBar(
                     SnackBar(

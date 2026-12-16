@@ -70,6 +70,15 @@ abstract class ExpenseRepository {
     String? excludeExpenseRecordId,
   });
 
+  /// Returns true if an active maintenance expense for [assetRecordId] was
+  /// recorded after [taskCreatedAt], excluding any expense linked to
+  /// [taskRecordId] as the originating log that created the reminder.
+  Future<bool> hasMaintenanceLogForPmsTask({
+    required String assetRecordId,
+    required String taskRecordId,
+    required DateTime taskCreatedAt,
+  });
+
   /// Creates and links a reminder and advances the vehicle targets atomically.
   /// Returns false if the confirmed schedule is stale or already applied.
   Future<bool> scheduleNextPms(

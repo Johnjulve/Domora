@@ -18,6 +18,7 @@ import '../../navigation/app_shell.dart';
 import '../../records/presentation/records_screen.dart';
 import '../../settings/presentation/settings_profile_screen.dart';
 import '../../tasks/domain/task_item.dart';
+import '../../tasks/presentation/pms_task_completion_helper.dart';
 import '../../tasks/presentation/tasks_screen.dart';
 import '../../vault/presentation/vault_screen.dart';
 import 'activity_history_screen.dart';
@@ -1437,14 +1438,13 @@ class _FocusTaskTile extends ConsumerWidget {
 
   Future<void> _toggleTask(BuildContext context, WidgetRef ref, RecordWithTask item) async {
     final messenger = ScaffoldMessenger.of(context);
-    final repo = ref.read(taskRepositoryProvider);
     try {
-      await repo.updateTaskStatus(
-        recordId: item.record.id,
-        status: 'completed',
-        completedAt: DateTime.now().toUtc(),
+      final completed = await completeTaskWithPmsGuard(
+        context: context,
+        ref: ref,
+        item: item,
       );
-      if (!context.mounted) return;
+      if (!completed || !context.mounted) return;
       messenger.showSnackBar(
         SnackBar(
           content: Text('Completed "${item.record.title}"'),
