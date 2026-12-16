@@ -126,7 +126,9 @@ class AssetPickerTile extends ConsumerWidget {
               child: CircularProgressIndicator(strokeWidth: 2, color: context.brandAccent),
             ),
             const SizedBox(width: 12),
-            const Text('Loading registered assets...', style: AppTypography.caption),
+            const Expanded(
+              child: Text('Loading registered assets...', style: AppTypography.caption),
+            ),
           ],
         ),
       ),

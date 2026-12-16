@@ -1,11 +1,11 @@
 {
-    "name": "domora",
-    "short_name": "domora",
+    "name": "Domora",
+    "short_name": "Domora",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#1F4A37",
+    "theme_color": "#1F4A37",
+    "description": "Offline-first personal and household Life OS.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

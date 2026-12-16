@@ -1,25 +1,32 @@
-import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 import '../../../core/constants/app_constants.dart';
 import '../../../core/providers/database_providers.dart';
 import '../../../core/services/app_preferences.dart';
+import '../../../core/services/app_update_service.dart';
+import '../../../core/services/backup_crypto_service.dart';
 import '../../../core/services/external_url_launcher.dart';
 import '../../../core/services/google_auth_service.dart';
 import '../../../core/services/notification_service.dart';
+import '../../../core/services/pin_lock_service.dart';
+import '../../../core/services/recovery_key_service.dart';
+import '../../../core/services/secure_key_store.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/under_construction_dialog.dart';
+import '../../backup/data/google_drive_backup_service.dart';
 import '../../backup/presentation/backup_sheet.dart';
+import '../../backup/presentation/cloud_restore_dialog.dart';
 import '../../onboarding/presentation/onboarding_screen.dart';
 import '../../onboarding/presentation/widgets/terms_and_privacy_sheet.dart';
+import '../../security/presentation/widgets/pin_setup_dialog.dart';
 import 'widgets/connect_google_drive_sheet.dart';
 import 'widgets/emergency_info_sheet.dart';
 
@@ -29,19 +36,7 @@ class SettingsProfileScreen extends ConsumerStatefulWidget {
 
   /// Extracts the browser download URL for the first `.apk` asset in GitHub release payload.
   static String? extractApkDownloadUrl(Map<String, dynamic> releaseData) {
-    final assets = releaseData['assets'];
-    if (assets is! List) return null;
-
-    for (final asset in assets) {
-      if (asset is Map) {
-        final name = asset['name']?.toString() ?? '';
-        final downloadUrl = asset['browser_download_url']?.toString();
-        if (name.toLowerCase().endsWith('.apk') && downloadUrl != null && downloadUrl.isNotEmpty) {
-          return downloadUrl;
-        }
-      }
-    }
-    return null;
+    return AppUpdateService.extractApkAsset(releaseData)?.downloadUrl;
   }
 
   @override
@@ -49,38 +44,168 @@ class SettingsProfileScreen extends ConsumerStatefulWidget {
 }
 
 class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
-  static const List<String> _sanctuaryRecoveryWords = [
-    'anchor',
-    'velvet',
-    'summit',
-    'cedar',
-    'ember',
-    'orchard',
-    'meadow',
-    'hearth',
-    'pebble',
-    'clover',
-    'harbor',
-    'willow',
-  ];
-
   int _storageBytes = 0;
   bool _isLoadingStorage = true;
+  bool _hasFallbackPin = false;
+  bool _isBackingUpCloud = false;
 
   // GitHub Update Checker state
   bool _isCheckingUpdate = false;
+  bool _isDownloadingApk = false;
   bool _isLaunchingRelease = false;
+  bool _checkFailed = false;
   String? _updateStatusMessage;
   String? _launchErrorMessage;
-  String? _releaseUrl;
-  bool _hasNewUpdate = false;
-  bool _hasApkAsset = false;
-  String? _apkDownloadUrl;
+  ReleaseUpdateInfo? _availableRelease;
+  ApkDownloadProgress? _downloadProgress;
 
   @override
   void initState() {
     super.initState();
     _loadStorageSize();
+    _loadFallbackPinStatus();
+  }
+
+  Future<void> _loadFallbackPinStatus() async {
+    try {
+      final hasPin = await ref.read(pinLockServiceProvider).hasPin();
+      if (mounted) {
+        setState(() {
+          _hasFallbackPin = hasPin;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _openFallbackPinSetup() async {
+    final saved = await showPinSetupDialog(
+      context,
+      ref,
+      isChangingExisting: _hasFallbackPin,
+    );
+    if (saved == true && mounted) {
+      await _loadFallbackPinStatus();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: const Text('Fallback PIN saved'),
+            backgroundColor:
+                context.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary,
+            duration: const Duration(seconds: 2),
+          ),
+        );
+    }
+  }
+
+  String _formatBackupTimestamp(DateTime dateTime) {
+    final local = dateTime.toLocal();
+    final year = local.year.toString().padLeft(4, '0');
+    final month = local.month.toString().padLeft(2, '0');
+    final day = local.day.toString().padLeft(2, '0');
+    final hour = local.hour.toString().padLeft(2, '0');
+    final minute = local.minute.toString().padLeft(2, '0');
+    return '$year-$month-$day $hour:$minute';
+  }
+
+  Future<void> _handleCloudBackupNow(AppPreferences prefs) async {
+    if (_isBackingUpCloud) return;
+
+    setState(() {
+      _isBackingUpCloud = true;
+    });
+
+    try {
+      final words = await ref.read(recoveryKeyServiceProvider).getOrCreateRecoveryKey();
+      final metadata = await ref.read(googleDriveBackupServiceProvider).uploadEncryptedBackup(
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recoveryPassphrase: words.join(' '),
+          );
+
+      final formattedTimestamp = _formatBackupTimestamp(
+        metadata.modifiedTime ?? DateTime.now(),
+      );
+      await prefs.setLastBackupTimestamp(formattedTimestamp);
+
+      if (mounted) {
+        setState(() {});
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: const Text(
+                'Encrypted workspace backup uploaded to Google Drive (Vault attachments remain on-device).',
+              ),
+              backgroundColor:
+                  context.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary,
+              duration: const Duration(seconds: 3),
+            ),
+          );
+      }
+    } on GoogleDriveBackupException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(e.message),
+              backgroundColor: AppColors.statusDangerStroke,
+            ),
+          );
+      }
+    } on BackupCryptoException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(e.message),
+              backgroundColor: AppColors.statusDangerStroke,
+            ),
+          );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text('Cloud backup failed: $e'),
+              backgroundColor: AppColors.statusDangerStroke,
+            ),
+          );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isBackingUpCloud = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _openCloudRestoreDialog() async {
+    final result = await showDialog<CloudBackupRestoreResult>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const CloudRestoreDialog(),
+    );
+
+    if (result != null && mounted) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              'Restored ${result.manifest.counts.totalItems} items from Google Drive.',
+            ),
+            backgroundColor:
+                context.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary,
+            duration: const Duration(seconds: 3),
+          ),
+        );
+    }
   }
 
   Future<void> _loadStorageSize() async {
@@ -159,85 +284,51 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
     }
   }
 
-  int? _extractAlphaNumber(String tag) {
-    final match = RegExp(r'alpha\.(\d+)', caseSensitive: false).firstMatch(tag);
-    return match != null ? int.tryParse(match.group(1)!) : null;
-  }
+  bool get _isAndroidPlatform =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
-  bool _isTagNewer(String remoteTag) {
-    final cleanRemote = remoteTag.replaceAll(RegExp(r'^v'), '').trim();
-    final cleanCurrent = '${AppConstants.appVersion}-${AppConstants.appReleaseChannel}';
-    if (cleanRemote.isEmpty || cleanRemote == cleanCurrent) return false;
-
-    final remoteAlpha = _extractAlphaNumber(cleanRemote);
-    final currentAlpha = _extractAlphaNumber(AppConstants.appReleaseChannel);
-
-    if (remoteAlpha != null && currentAlpha != null) {
-      return remoteAlpha > currentAlpha;
+  String _formatDownloadProgress(ApkDownloadProgress? progress) {
+    if (progress == null) return 'Starting APK download...';
+    final fraction = progress.fraction;
+    final totalBytes = progress.totalBytes;
+    if (fraction != null && totalBytes != null) {
+      final percent = (fraction * 100).round();
+      if (totalBytes >= 1024 * 1024) {
+        final receivedMb = (progress.receivedBytes / (1024 * 1024)).toStringAsFixed(1);
+        final totalMb = (totalBytes / (1024 * 1024)).toStringAsFixed(1);
+        return 'Downloading APK... $percent% ($receivedMb / $totalMb MB)';
+      }
+      return 'Downloading APK... $percent% (${_formatStorage(progress.receivedBytes)} / ${_formatStorage(totalBytes)})';
     }
-    return !cleanRemote.toLowerCase().contains('alpha');
+    return 'Downloading APK... ${_formatStorage(progress.receivedBytes)}';
   }
 
   Future<void> _checkForUpdates() async {
+    if (_isCheckingUpdate || _isDownloadingApk || _isLaunchingRelease) return;
+
     setState(() {
       _isCheckingUpdate = true;
       _updateStatusMessage = 'Connecting to GitHub Releases...';
       _launchErrorMessage = null;
-      _releaseUrl = null;
-      _hasNewUpdate = false;
-      _hasApkAsset = false;
-      _apkDownloadUrl = null;
+      _downloadProgress = null;
+      _availableRelease = null;
+      _checkFailed = false;
     });
 
     try {
-      final uri = Uri.parse('https://api.github.com/repos/Johnjulve/Domora/releases/latest');
-      final response = await http.get(
-        uri,
-        headers: {'Accept': 'application/vnd.github.v3+json'},
-      ).timeout(const Duration(seconds: 8));
-
+      final result = await ref.read(appUpdateServiceProvider).checkForUpdates();
       if (!mounted) return;
 
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body) as Map<String, dynamic>;
-        final tagName = data['tag_name'] as String? ?? '';
-        final htmlUrl = data['html_url'] as String? ?? 'https://github.com/Johnjulve/Domora/releases';
-
-        if (_isTagNewer(tagName)) {
-          final apkUrl = SettingsProfileScreen.extractApkDownloadUrl(data);
-          setState(() {
-            _hasNewUpdate = true;
-            if (apkUrl != null) {
-              _hasApkAsset = true;
-              _apkDownloadUrl = apkUrl;
-              _releaseUrl = apkUrl;
-            } else {
-              _hasApkAsset = false;
-              _apkDownloadUrl = null;
-              _releaseUrl = htmlUrl;
-            }
-            _updateStatusMessage = 'New release available: $tagName';
-          });
-        } else {
-          setState(() {
-            _hasNewUpdate = false;
-            _hasApkAsset = false;
-            _apkDownloadUrl = null;
-            _updateStatusMessage = 'Domora is up to date (${AppConstants.fullVersionTag})';
-          });
-        }
-      } else if (response.statusCode == 404) {
-        setState(() {
-          _updateStatusMessage = 'Domora ${AppConstants.fullVersionTag} is the latest pre-release';
-        });
-      } else {
-        setState(() {
-          _updateStatusMessage = 'Server responded with status ${response.statusCode}';
-        });
-      }
+      setState(() {
+        _checkFailed = result.status == UpdateCheckStatus.error;
+        _availableRelease = result.hasUpdate ? result.release : null;
+        _updateStatusMessage = result.message;
+      });
     } catch (e) {
       if (!mounted) return;
       setState(() {
+        _checkFailed = true;
+        _availableRelease = null;
         _updateStatusMessage = 'Offline Sanctuary: Unable to connect ($e)';
       });
     } finally {
@@ -247,9 +338,94 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
     }
   }
 
-  Future<void> _launchReleaseUrl() async {
-    final targetUrl = _apkDownloadUrl ?? _releaseUrl;
-    if (targetUrl == null || _isLaunchingRelease) return;
+  Future<void> _handlePrimaryReleaseAction(ReleaseUpdateInfo release) async {
+    final apkAsset = release.apkAsset;
+    if (apkAsset != null) {
+      if (_isAndroidPlatform) {
+        await _downloadAndInstallApk(release, apkAsset);
+      } else {
+        await _openExternalUrlWithFallback(
+          release: release,
+          primaryUrl: apkAsset.downloadUrl,
+          fallbackUrl: release.htmlUrl,
+        );
+      }
+      return;
+    }
+
+    await _openExternalUrlWithFallback(
+      release: release,
+      primaryUrl: release.htmlUrl,
+    );
+  }
+
+  Future<void> _downloadAndInstallApk(
+    ReleaseUpdateInfo release,
+    ApkAssetInfo apkAsset,
+  ) async {
+    if (_isDownloadingApk || _isLaunchingRelease || _isCheckingUpdate) return;
+
+    setState(() {
+      _isDownloadingApk = true;
+      _launchErrorMessage = null;
+      _downloadProgress = null;
+    });
+
+    try {
+      final outcome = await ref.read(appUpdateServiceProvider).downloadAndInstallApk(
+            apkAsset.downloadUrl,
+            fileName: apkAsset.fileName,
+            onProgress: (progress) {
+              if (!mounted ||
+                  !_isDownloadingApk ||
+                  _availableRelease != release ||
+                  _isCheckingUpdate) {
+                return;
+              }
+              setState(() => _downloadProgress = progress);
+            },
+          );
+      if (!mounted || _availableRelease != release || _isCheckingUpdate) return;
+
+      setState(() {
+        if (outcome.succeeded) {
+          _updateStatusMessage =
+              'Installer opened. Follow the prompt to finish updating Domora.';
+          _launchErrorMessage = null;
+        } else {
+          _launchErrorMessage = outcome.errorMessage ??
+              'Unable to install APK. Try View Release or Copy Link.';
+        }
+      });
+    } catch (_) {
+      if (!mounted || _availableRelease != release || _isCheckingUpdate) return;
+      setState(() {
+        _launchErrorMessage =
+            'Unable to install APK. Try View Release or Copy Link.';
+      });
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isDownloadingApk = false;
+          _downloadProgress = null;
+        });
+      }
+    }
+  }
+
+  Future<void> _launchReleasePage(ReleaseUpdateInfo release) {
+    return _openExternalUrlWithFallback(
+      release: release,
+      primaryUrl: release.htmlUrl,
+    );
+  }
+
+  Future<void> _openExternalUrlWithFallback({
+    required ReleaseUpdateInfo release,
+    required String primaryUrl,
+    String? fallbackUrl,
+  }) async {
+    if (_isLaunchingRelease || _isDownloadingApk || _isCheckingUpdate) return;
 
     setState(() {
       _isLaunchingRelease = true;
@@ -257,13 +433,32 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
     });
 
     try {
-      final error = await ref.read(externalUrlLauncherProvider).openHttpUrl(targetUrl);
-      if (!mounted || (_apkDownloadUrl ?? _releaseUrl) != targetUrl || _isCheckingUpdate) {
+      final launcher = ref.read(externalUrlLauncherProvider);
+      var error = await launcher.openHttpUrl(primaryUrl);
+      if (error != null &&
+          fallbackUrl != null &&
+          fallbackUrl.trim().isNotEmpty &&
+          fallbackUrl.trim() != primaryUrl.trim()) {
+        if (!mounted || _availableRelease != release || _isCheckingUpdate) {
+          return;
+        }
+        error = await launcher.openHttpUrl(fallbackUrl);
+      }
+
+      if (!mounted || _availableRelease != release || _isCheckingUpdate) {
         return;
       }
       if (error != null) {
         setState(() => _launchErrorMessage = error);
       }
+    } catch (_) {
+      if (!mounted || _availableRelease != release || _isCheckingUpdate) {
+        return;
+      }
+      setState(() {
+        _launchErrorMessage =
+            'Unable to open release link. Try Copy Link instead.';
+      });
     } finally {
       if (mounted) {
         setState(() => _isLaunchingRelease = false);
@@ -271,9 +466,36 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
     }
   }
 
+  Future<void> _copyReleaseLink(ReleaseUpdateInfo release) async {
+    final urlToCopy = release.apkDownloadUrl ?? release.htmlUrl;
+    try {
+      await Clipboard.setData(ClipboardData(text: urlToCopy));
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _launchErrorMessage = 'Unable to copy link to clipboard.';
+      });
+      return;
+    }
+    if (!mounted) return;
+    final feedback = release.hasApkAsset
+        ? 'Download link copied to clipboard'
+        : 'Release link copied to clipboard';
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(feedback),
+          backgroundColor:
+              context.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+  }
+
   String _getInitials(String name) {
     final parts = name.trim().split(RegExp(r'\s+'));
-    if (parts.isEmpty || parts.first.isEmpty) return 'EM';
+    if (parts.isEmpty || parts.first.isEmpty) return 'MH';
     if (parts.length == 1) return parts.first.substring(0, 1).toUpperCase();
     return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
   }
@@ -306,7 +528,7 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
                 decoration: InputDecoration(
                   labelText: 'Household Name',
                   labelStyle: TextStyle(color: ctx.textSecondary),
-                  hintText: 'e.g. Elena Miller',
+                  hintText: 'e.g. Rivera Household',
                   hintStyle: TextStyle(color: ctx.textTertiary),
                   filled: true,
                   fillColor: ctx.surfaceContainerLow,
@@ -332,7 +554,7 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
                 decoration: InputDecoration(
                   labelText: 'Address',
                   labelStyle: TextStyle(color: ctx.textSecondary),
-                  hintText: 'e.g. 428 Elmwood',
+                  hintText: 'e.g. 123 Oak Street',
                   hintStyle: TextStyle(color: ctx.textTertiary),
                   filled: true,
                   fillColor: ctx.surfaceContainerLow,
@@ -369,7 +591,7 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
               if (newName.isNotEmpty) {
                 await prefs.setHouseholdName(newName);
               }
-              if (newAddress.isNotEmpty) {
+              if (newAddress != prefs.householdAddress) {
                 await prefs.setHouseholdAddress(newAddress);
               }
               if (ctx.mounted) {
@@ -442,8 +664,24 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
     );
   }
 
-  void _openRecoveryKeyDialog() {
-    showDialog<void>(
+  Future<void> _openRecoveryKeyDialog() async {
+    final List<String> recoveryWords;
+    try {
+      recoveryWords = await ref.read(recoveryKeyServiceProvider).getOrCreateRecoveryKey();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Unable to load recovery key: $e'),
+          backgroundColor: AppColors.statusDangerStroke,
+        ),
+      );
+      return;
+    }
+
+    if (!mounted) return;
+
+    await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: ctx.surfaceCard,
@@ -496,8 +734,9 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
                   spacing: 8,
                   runSpacing: 8,
                   children: [
-                    for (int i = 0; i < _sanctuaryRecoveryWords.length; i++)
+                    for (int i = 0; i < recoveryWords.length; i++)
                       Container(
+                        key: Key('settings_recovery_word_${i + 1}'),
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                         decoration: BoxDecoration(
                           color: ctx.surfaceCard,
@@ -505,7 +744,7 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
                           border: Border.all(color: ctx.borderSubtle),
                         ),
                         child: Text(
-                          '${i + 1}. ${_sanctuaryRecoveryWords[i]}',
+                          '${i + 1}. ${recoveryWords[i]}',
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
@@ -536,11 +775,12 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
                     style: TextStyle(color: ctx.brandAccent, fontWeight: FontWeight.w600),
                   ),
                   onPressed: () {
-                    Clipboard.setData(ClipboardData(text: _sanctuaryRecoveryWords.join(' ')));
+                    Clipboard.setData(ClipboardData(text: recoveryWords.join(' ')));
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
                         content: const Text('Recovery key copied to clipboard!'),
-                        backgroundColor: ctx.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary,
+                        backgroundColor:
+                            ctx.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary,
                         duration: const Duration(seconds: 2),
                       ),
                     );
@@ -553,7 +793,8 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
                 child: ElevatedButton(
                   key: const Key('close_recovery_key_dialog_button'),
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: ctx.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary,
+                    backgroundColor:
+                        ctx.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary,
                     foregroundColor: AppColors.brandOnPrimary,
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                     padding: const EdgeInsets.symmetric(vertical: 12),
@@ -868,6 +1109,8 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
       final prefs = ref.read(appPreferencesProvider);
 
       await db.transaction(() async {
+        await db.delete(db.fieldValues).go();
+        await db.delete(db.fieldDefinitions).go();
         await db.delete(db.bills).go();
         await db.delete(db.expenses).go();
         await db.delete(db.documents).go();
@@ -878,6 +1121,9 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
         await db.delete(db.workspaces).go();
       });
 
+      await ref.read(googleAuthServiceProvider).signOut();
+      await ref.read(pinLockServiceProvider).clearPin();
+      await ref.read(secureKeyStoreProvider).deleteAll();
       await prefs.resetAll();
       await ref.read(onboardingCompletedProvider.notifier).reset();
 
@@ -916,13 +1162,17 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
         title: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(
-              'Settings & Profile',
-              style: TextStyle(
-                fontSize: 17,
-                fontWeight: FontWeight.w600,
-                letterSpacing: -0.2,
-                color: theme.colorScheme.onSurface,
+            Flexible(
+              child: Text(
+                'Settings & Profile',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: -0.2,
+                  color: theme.colorScheme.onSurface,
+                ),
               ),
             ),
             const SizedBox(width: 6),
@@ -1088,7 +1338,7 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      householdAddress,
+                      householdAddress.isEmpty ? 'Add household address' : householdAddress,
                       style: TextStyle(
                         fontSize: 13,
                         color: context.textSecondary,
@@ -1244,7 +1494,77 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
             ),
           ),
           Divider(height: 1, indent: 48, color: context.borderSubtle),
-          // Row 3: Terms & Privacy Policy
+          // Row 3: Fallback PIN
+          InkWell(
+            key: const Key('fallback_pin_row'),
+            onTap: _openFallbackPinSetup,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              child: Row(
+                children: [
+                  Icon(Icons.pin_outlined, size: 22, color: context.brandAccent),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Fallback PIN',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w500,
+                            color: context.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '6-digit passcode if biometrics fail',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: context.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: _hasFallbackPin
+                          ? (context.isDarkMode
+                              ? AppTheme.darkBrandSecondary.withValues(alpha: 0.15)
+                              : AppColors.brandAccentSage)
+                          : context.surfaceContainerLow,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: _hasFallbackPin
+                            ? (context.isDarkMode
+                                ? AppTheme.darkBrandSecondary.withValues(alpha: 0.3)
+                                : AppColors.brandAccentBorder)
+                            : context.borderSubtle,
+                      ),
+                    ),
+                    child: Text(
+                      _hasFallbackPin ? 'Configured' : 'Not set',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: _hasFallbackPin ? context.brandAccent : context.textSecondary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 18,
+                    color: context.textSecondary.withValues(alpha: 0.6),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Divider(height: 1, indent: 48, color: context.borderSubtle),
+          // Row 4: Terms & Privacy Policy
           InkWell(
             key: const Key('terms_and_privacy_tile'),
             borderRadius: const BorderRadius.vertical(bottom: Radius.circular(16)),
@@ -1334,6 +1654,50 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
       return _buildGoogleDriveConnectedCard(prefs);
     }
     return _buildGoogleDriveInactiveBackupCard(prefs);
+  }
+
+  Widget _buildRecoveryKeyRow() {
+    return InkWell(
+      key: const Key('recovery_key_row'),
+      onTap: _openRecoveryKeyDialog,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        child: Row(
+          children: [
+            Icon(Icons.key_rounded, size: 22, color: context.textSecondary),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Recovery Key',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w500,
+                      color: context.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'View 12-word master passphrase',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: context.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Icon(
+              Icons.chevron_right_rounded,
+              size: 18,
+              color: context.textSecondary,
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Widget _buildExportDataRow() {
@@ -1496,7 +1860,7 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
   }
 
   Widget _buildGoogleDriveConnectedCard(AppPreferences prefs) {
-    final email = prefs.googleAccountEmail ?? 'elena.miller@gmail.com';
+    final email = prefs.googleAccountEmail ?? 'Email unavailable';
     final lastBackup = prefs.lastBackupTimestamp ?? 'Never';
     final isEnabled = prefs.isGoogleDriveBackupEnabled;
 
@@ -1659,9 +2023,18 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
                           color: context.textSecondary,
                         ),
                       ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Encrypted workspace records only • Vault attachments stay on-device',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: context.textTertiary,
+                        ),
+                      ),
                     ],
                   ),
                 ),
+                const SizedBox(width: 8),
                 ElevatedButton(
                   key: const Key('back_up_now_button'),
                   style: ElevatedButton.styleFrom(
@@ -1675,45 +2048,42 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
                       side: BorderSide(color: context.borderSubtle),
                     ),
                   ),
-                  onPressed: () async {
-                    await prefs.setLastBackupTimestamp('Just now');
-                    if (mounted) {
-                      setState(() {});
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: const Text('Encrypted snapshot synchronized to Google Drive'),
-                          backgroundColor: context.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary,
-                          duration: const Duration(seconds: 2),
+                  onPressed: _isBackingUpCloud ? null : () => _handleCloudBackupNow(prefs),
+                  child: _isBackingUpCloud
+                      ? SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: context.brandAccent,
+                          ),
+                        )
+                      : const Text(
+                          'Back up',
+                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                         ),
-                      );
-                    }
-                  },
-                  child: const Text(
-                    'Back up',
-                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                  ),
                 ),
               ],
             ),
           ),
           Divider(height: 1, indent: 48, color: context.borderSubtle),
 
-          // Row 4: Recovery Key row
+          // Row 4: "Restore from Google Drive" row
           InkWell(
-            key: const Key('recovery_key_row'),
-            onTap: _openRecoveryKeyDialog,
+            key: const Key('restore_from_google_drive_row'),
+            onTap: _isBackingUpCloud ? null : _openCloudRestoreDialog,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
               child: Row(
                 children: [
-                  Icon(Icons.key_rounded, size: 22, color: context.textSecondary),
+                  Icon(Icons.cloud_download_outlined, size: 22, color: context.brandAccent),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Recovery Key',
+                          'Restore from Google Drive',
                           style: TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.w500,
@@ -1722,7 +2092,7 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          'View 12-word master passphrase',
+                          'Decrypt & restore latest cloud snapshot',
                           style: TextStyle(
                             fontSize: 12.5,
                             color: context.textSecondary,
@@ -1740,6 +2110,10 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
               ),
             ),
           ),
+          Divider(height: 1, indent: 48, color: context.borderSubtle),
+
+          // Row 5: Recovery Key row
+          _buildRecoveryKeyRow(),
           Divider(height: 1, indent: 48, color: context.borderSubtle),
 
           // Row 5: Export My Data
@@ -1769,13 +2143,17 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
                 await prefs.setGoogleAccountEmail(null);
                 if (mounted) {
                   setState(() {});
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: const Text('Disconnected from Google Drive'),
-                      backgroundColor: context.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary,
-                      duration: const Duration(seconds: 2),
-                    ),
-                  );
+                  ScaffoldMessenger.of(context)
+                    ..hideCurrentSnackBar()
+                    ..showSnackBar(
+                      SnackBar(
+                        content: const Text('Disconnected from Google Drive'),
+                        backgroundColor: context.isDarkMode
+                            ? AppTheme.darkBrandPrimary
+                            : AppColors.brandPrimary,
+                        duration: const Duration(seconds: 2),
+                      ),
+                    );
                 }
               },
               child: const Padding(
@@ -1897,15 +2275,19 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
           ),
           Divider(height: 1, indent: 48, color: context.borderSubtle),
 
-          // Row 2: Export My Data
+          // Row 2: Recovery Key
+          _buildRecoveryKeyRow(),
+          Divider(height: 1, indent: 48, color: context.borderSubtle),
+
+          // Row 3: Export My Data
           _buildExportDataRow(),
           Divider(height: 1, indent: 48, color: context.borderSubtle),
 
-          // Row 3: Print Emergency Info Sheet
+          // Row 4: Print Emergency Info Sheet
           _buildPrintEmergencySheetRow(),
           Divider(height: 1, indent: 48, color: context.borderSubtle),
 
-          // Row 4: Sanctuary Backup & Restore
+          // Row 5: Sanctuary Backup & Restore
           _buildSanctuaryRestoreRow(),
         ],
       ),
@@ -1983,19 +2365,25 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
           // Row 2: Appearance
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-            child: Row(
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              runSpacing: 8,
               children: [
-                Icon(Icons.palette_outlined, size: 22, color: context.textSecondary),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    'Appearance',
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w500,
-                      color: context.textPrimary,
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.palette_outlined, size: 22, color: context.textSecondary),
+                    const SizedBox(width: 12),
+                    Text(
+                      'Appearance',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w500,
+                        color: context.textPrimary,
+                      ),
                     ),
-                  ),
+                  ],
                 ),
                 _buildAppearanceSegment(),
               ],
@@ -2157,8 +2545,15 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
   }
 
   Widget _buildUpdateCard() {
-    final hasLaunchError = _launchErrorMessage != null;
+    final isDark = context.isDarkMode;
+    final release = _availableRelease;
+    final hasNewUpdate = release != null;
+    final hasUpdateError = _checkFailed || _launchErrorMessage != null;
     final statusMessage = _launchErrorMessage ?? _updateStatusMessage;
+    final dangerBg = AppColors.statusDangerFill.withValues(alpha: isDark ? 0.15 : 1.0);
+    final dangerBorder = AppColors.statusDangerStroke.withValues(alpha: isDark ? 0.6 : 1.0);
+    final dangerText = isDark ? AppColors.statusDangerStroke : AppColors.statusDangerText;
+    final isActionBusy = _isDownloadingApk || _isLaunchingRelease;
 
     return Container(
       decoration: BoxDecoration(
@@ -2213,7 +2608,9 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
                   minimumSize: const Size(80, 32),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                 ),
-                onPressed: _isCheckingUpdate ? null : _checkForUpdates,
+                onPressed: (_isCheckingUpdate || _isDownloadingApk || _isLaunchingRelease)
+                    ? null
+                    : _checkForUpdates,
                 child: _isCheckingUpdate
                     ? SizedBox(
                         width: 14,
@@ -2227,59 +2624,192 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
               ),
             ],
           ),
-          if (statusMessage != null) ...[
+          if (statusMessage != null || _isDownloadingApk) ...[
             const SizedBox(height: 10),
             Container(
               width: double.infinity,
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
-                color: hasLaunchError
-                    ? AppColors.statusDangerFill
-                    : _hasNewUpdate
-                        ? context.brandAccent.withValues(alpha: 0.15)
+                color: hasUpdateError
+                    ? dangerBg
+                    : hasNewUpdate
+                        ? context.brandAccent.withValues(alpha: 0.12)
                         : context.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(8),
-                border: hasLaunchError
-                    ? Border.all(color: AppColors.statusDangerStroke)
-                    : null,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: hasUpdateError
+                      ? dangerBorder
+                      : hasNewUpdate
+                          ? context.brandAccent.withValues(alpha: 0.3)
+                          : context.borderSubtle,
+                ),
               ),
-              child: Row(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Expanded(
-                    child: Text(
-                      statusMessage,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        color: hasLaunchError
-                            ? AppColors.statusDangerText
-                            : _hasNewUpdate
-                                ? context.brandAccent
-                                : context.textSecondary,
-                      ),
-                    ),
-                  ),
-                  if (_hasNewUpdate && _releaseUrl != null)
-                    TextButton.icon(
-                      key: const Key('release_action_button'),
-                      style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        minimumSize: const Size(50, 28),
-                      ),
-                      onPressed: _isLaunchingRelease ? null : _launchReleaseUrl,
-                      icon: Icon(
-                        _hasApkAsset ? Icons.download_rounded : Icons.open_in_new_rounded,
-                        size: 14,
-                        color: context.brandAccent,
-                      ),
-                      label: Text(
-                        _hasApkAsset ? 'Download APK' : 'View Release',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: context.brandAccent,
+                  if (statusMessage != null)
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(top: 1),
+                          child: Icon(
+                            hasUpdateError
+                                ? Icons.error_outline_rounded
+                                : hasNewUpdate
+                                    ? Icons.new_releases_outlined
+                                    : Icons.info_outline_rounded,
+                            size: 16,
+                            color: hasUpdateError
+                                ? dangerText
+                                : hasNewUpdate
+                                    ? context.brandAccent
+                                    : context.textSecondary,
+                          ),
                         ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            statusMessage,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: hasUpdateError
+                                  ? dangerText
+                                  : hasNewUpdate
+                                      ? context.textPrimary
+                                      : context.textSecondary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  if (_isDownloadingApk) ...[
+                    const SizedBox(height: 10),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(4),
+                      child: LinearProgressIndicator(
+                        key: const Key('apk_download_progress_bar'),
+                        value: _downloadProgress?.fraction,
+                        minHeight: 6,
+                        backgroundColor: context.borderSubtle.withValues(alpha: 0.5),
+                        valueColor: AlwaysStoppedAnimation<Color>(context.brandAccent),
                       ),
                     ),
+                    const SizedBox(height: 6),
+                    Text(
+                      _formatDownloadProgress(_downloadProgress),
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        color: context.textSecondary,
+                      ),
+                    ),
+                  ],
+                  if (hasNewUpdate) ...[
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        FilledButton.icon(
+                          key: const Key('release_action_button'),
+                          style: FilledButton.styleFrom(
+                            backgroundColor:
+                                isDark ? AppTheme.darkBrandPrimary : AppColors.brandPrimary,
+                            foregroundColor: AppColors.brandOnPrimary,
+                            disabledBackgroundColor:
+                                (isDark ? AppTheme.darkBrandPrimary : AppColors.brandPrimary)
+                                    .withValues(alpha: 0.72),
+                            disabledForegroundColor: AppColors.brandOnPrimary,
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            minimumSize: const Size(0, 34),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                          ),
+                          onPressed: isActionBusy
+                              ? null
+                              : () => _handlePrimaryReleaseAction(release),
+                          icon: _isDownloadingApk
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: AppColors.brandOnPrimary,
+                                  ),
+                                )
+                              : Icon(
+                                  release.hasApkAsset
+                                      ? Icons.download_rounded
+                                      : Icons.open_in_new_rounded,
+                                  size: 15,
+                                ),
+                          label: Text(
+                            release.hasApkAsset
+                                ? (_isDownloadingApk ? 'Downloading...' : 'Download APK')
+                                : 'View Release',
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        if (release.hasApkAsset)
+                          OutlinedButton.icon(
+                            key: const Key('view_release_button'),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: context.brandAccent,
+                              side: BorderSide(
+                                color: context.brandAccent.withValues(alpha: 0.4),
+                              ),
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                              minimumSize: const Size(0, 34),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                            ),
+                            onPressed: isActionBusy
+                                ? null
+                                : () => _launchReleasePage(release),
+                            icon: const Icon(Icons.open_in_new_rounded, size: 15),
+                            label: const Text(
+                              'View Release',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        OutlinedButton.icon(
+                          key: const Key('copy_release_link_button'),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: context.textSecondary,
+                            side: BorderSide(color: context.borderSubtle),
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            minimumSize: const Size(0, 34),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                          ),
+                          onPressed: isActionBusy
+                              ? null
+                              : () => _copyReleaseLink(release),
+                          icon: const Icon(Icons.copy_rounded, size: 15),
+                          label: const Text(
+                            'Copy Link',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ],
               ),
             ),

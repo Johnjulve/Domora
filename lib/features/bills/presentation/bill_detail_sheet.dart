@@ -14,6 +14,17 @@ String _formatIsoDate(DateTime date) =>
 
 DateTime _calendarDate(DateTime dt) => DateTime.utc(dt.year, dt.month, dt.day);
 
+bool _isBackfillPayment(BillItem bill, DateTime paidDate) {
+  if (!bill.isRecurring) return false;
+  final paidDay = _calendarDate(paidDate);
+  final dueDate = bill.dueDate;
+  final isPriorCycle = dueDate != null &&
+      !bill.recurrenceCycleEnum.advanceDate(paidDay).isAfter(_calendarDate(dueDate));
+  final isSameOrOlderThanLastPaid =
+      bill.paidAt != null && !paidDay.isAfter(_calendarDate(bill.paidAt!));
+  return isPriorCycle || isSameOrOlderThanLastPaid;
+}
+
 class BillDetailSheet extends ConsumerStatefulWidget {
   final RecordWithBill item;
 
@@ -84,6 +95,8 @@ class _BillDetailSheetState extends ConsumerState<BillDetailSheet> {
     );
     if (selectedPaidDate == null || !mounted) return;
 
+    final isBackfill = _isBackfillPayment(currentItem.bill, selectedPaidDate);
+
     await _runBillMutation(
       billRecordId: currentItem.record.id,
       action: () => ref.read(billRepositoryProvider).markBillAsPaid(
@@ -91,7 +104,9 @@ class _BillDetailSheetState extends ConsumerState<BillDetailSheet> {
             paidAt: selectedPaidDate,
           ),
       successMessage: currentItem.bill.isRecurring
-          ? 'Logged payment for "${currentItem.record.title}" and advanced to next cycle.'
+          ? (isBackfill
+              ? 'Logged historical payment for "${currentItem.record.title}" without shifting next due date.'
+              : 'Logged payment for "${currentItem.record.title}" and advanced to next cycle.')
           : 'Marked "${currentItem.record.title}" as paid and recorded expense.',
       errorPrefix: 'Failed to update bill',
       popSheetOnSuccess: !currentItem.bill.isRecurring,
@@ -820,9 +835,12 @@ class _ConfirmBillPaymentDialogState extends State<_ConfirmBillPaymentDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final dueDate = widget.item.bill.dueDate;
+    final bill = widget.item.bill;
+    final record = widget.item.record;
+    final dueDate = bill.dueDate;
     final isLate = dueDate != null &&
         _calendarDate(_selectedPaidDate).isAfter(_calendarDate(dueDate));
+    final isBackfill = _isBackfillPayment(bill, _selectedPaidDate);
 
     return AlertDialog(
       backgroundColor: context.surfaceCard,
@@ -840,10 +858,14 @@ class _ConfirmBillPaymentDialogState extends State<_ConfirmBillPaymentDialog> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              widget.item.bill.isRecurring
-                  ? 'Log ${widget.item.bill.formattedAmountDue} payment for "${widget.item.record.title}" and advance to the next cycle?'
-                  : 'Mark "${widget.item.record.title}" as paid?\n\n'
-                      'This will automatically record a ${widget.item.bill.formattedAmountDue} utility expense in your expense log.',
+              bill.isRecurring
+                  ? (isBackfill
+                      ? (dueDate != null
+                          ? 'Log ${bill.formattedAmountDue} historical payment for "${record.title}"? This will record the expense without shifting your next due date (${_formatIsoDate(dueDate)}).'
+                          : 'Log ${bill.formattedAmountDue} historical payment for "${record.title}"? This will record the expense without shifting your current billing cycle.')
+                      : 'Log ${bill.formattedAmountDue} payment for "${record.title}" and advance to the next cycle?')
+                  : 'Mark "${record.title}" as paid?\n\n'
+                      'This will automatically record a ${bill.formattedAmountDue} utility expense in your expense log.',
               style: AppTypography.bodyPrimary.copyWith(color: context.textPrimary),
             ),
             const SizedBox(height: 14),

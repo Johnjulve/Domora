@@ -122,6 +122,48 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     });
 
+    testWidgets('showUnderConstructionNotice adapts to Dark Mode tokens', (WidgetTester tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: Center(
+                child: ElevatedButton(
+                  onPressed: () => showUnderConstructionNotice(
+                    context,
+                    featureName: 'Cloud Sync',
+                    scheduledPhase: 'Stage 6',
+                  ),
+                  child: const Text('Trigger Notice'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Trigger Notice'));
+      await tester.pumpAndSettle();
+
+      final dialog = tester.widget<AlertDialog>(find.byType(AlertDialog));
+      expect(dialog.backgroundColor, AppTheme.darkSurfaceCard);
+
+      final icon = tester.widget<Icon>(find.byIcon(Icons.construction_rounded));
+      expect(icon.color, AppTheme.darkBrandSecondary);
+
+      final title = tester.widget<Text>(find.text('Feature Under Construction'));
+      expect(title.style?.color, AppTheme.darkTextPrimary);
+
+      await tester.tap(find.text('Understood'));
+      await tester.pumpAndSettle();
+      expect(find.text('Feature Under Construction'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 100));
+    });
+
     testWidgets('Validation shows error when submitting blank title in asset sheet', (WidgetTester tester) async {
       await tester.pumpWidget(buildTestWidget());
       await tester.pumpAndSettle();
@@ -673,7 +715,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     });
 
-    testWidgets('Tapping Sanctuary badge opens Sanctuary Archival sheet, exports backup and validates payload', (WidgetTester tester) async {
+    testWidgets('Tapping Sanctuary badge opens Sanctuary Archival sheet, offers encrypted export and rejects invalid legacy data', (WidgetTester tester) async {
       await tester.pumpWidget(buildTestWidget());
       await tester.pumpAndSettle();
 
@@ -692,23 +734,23 @@ void main() {
       expect(find.text('Restore Vault'), findsOneWidget);
       expect(find.text('Current Vault State'), findsOneWidget);
 
-      // Tap 'Create Backup Archive'
-      await tester.tap(find.text('Create Backup Archive'));
-      await tester.pumpAndSettle();
-
-      // Verify Archive results card appears with checksum
-      expect(find.text('Archive Generated & Verified'), findsOneWidget);
-      expect(find.text('Copy JSON'), findsOneWidget);
-      expect(find.text('Preview'), findsOneWidget);
+      expect(find.text('Save encrypted backup'), findsOneWidget);
+      expect(find.text('Copy JSON'), findsNothing);
+      expect(find.text('Preview'), findsNothing);
 
       // Switch to 'Restore Vault' tab
       await tester.tap(find.text('Restore Vault'));
       await tester.pumpAndSettle();
 
+      expect(find.text('Open .domora backup'), findsOneWidget);
+      await tester.tap(find.text('Import legacy JSON'));
+      await tester.pumpAndSettle();
       expect(find.text('Validate Archive Integrity'), findsOneWidget);
 
       // Enter invalid json
       await tester.enterText(find.widgetWithText(TextField, 'Backup Archive JSON *'), 'CORRUPTED_JSON_DATA');
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Validate Archive Integrity'));
       await tester.tap(find.text('Validate Archive Integrity'));
       await tester.pumpAndSettle();
 

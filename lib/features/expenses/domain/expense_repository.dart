@@ -1,6 +1,33 @@
 import '../../records/domain/record.dart';
 import 'expense_item.dart';
 
+typedef PmsSchedule = ({int targetMileage, DateTime dueDate});
+
+/// Keep the reminder and vehicle targets together. A historical service or
+/// a proposal that moves either target backwards cannot replace the schedule.
+PmsSchedule? nextPmsForService(Asset asset, int mileage, DateTime serviceDate) {
+  if (asset.odometerReading != null && mileage < asset.odometerReading!) return null;
+
+  final targetMileage = mileage + (asset.pmsDistanceIntervalKm ?? 5000);
+  final dueDate = _addCalendarMonths(serviceDate, asset.pmsTimeIntervalMonths ?? 6);
+  final previousMileage = asset.nextPmsOdometerTarget;
+  final previousDate = asset.nextPmsDueDate;
+  if ((previousMileage != null && targetMileage < previousMileage) ||
+      (previousDate != null && dueDate.isBefore(previousDate)) ||
+      (previousMileage == targetMileage && previousDate?.isAtSameMomentAs(dueDate) == true)) {
+    return null;
+  }
+  return (targetMileage: targetMileage, dueDate: dueDate);
+}
+
+DateTime _addCalendarMonths(DateTime from, int months) {
+  final targetYear = from.year + (from.month + months - 1) ~/ 12;
+  final targetMonth = (from.month + months - 1) % 12 + 1;
+  final maxDays = DateTime(targetYear, targetMonth + 1, 0).day;
+  final targetDay = from.day > maxDays ? maxDays : from.day;
+  return DateTime(targetYear, targetMonth, targetDay, from.hour, from.minute, from.second);
+}
+
 /// Abstract contract for Expense persistence and aggregation operations.
 abstract class ExpenseRepository {
   /// Atomically creates a universal record and its linked specialized expense.
@@ -8,6 +35,10 @@ abstract class ExpenseRepository {
     required Record record,
     required ExpenseItem expense,
   });
+
+  /// Creates and links a reminder and advances the vehicle targets atomically.
+  /// Returns false if the confirmed schedule is stale or already applied.
+  Future<bool> scheduleNextPms(String expenseRecordId, PmsSchedule confirmed);
 
   /// Links an existing active task record to an active expense record atomically.
   Future<void> linkTaskToExpense({

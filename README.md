@@ -1,8 +1,8 @@
 # Domora — Personal Life OS
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
-[![Version](https://img.shields.io/badge/Version-0.1.0--alpha.14-emerald.svg)](CHANGELOG.md)
-[![Automated Tests](https://img.shields.io/badge/Tests-276%20Passing-success.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-0.1.0--alpha.15-emerald.svg)](CHANGELOG.md)
+[![Automated Tests](https://img.shields.io/badge/Tests-413%20Passing-success.svg)](CHANGELOG.md)
 [![Aesthetic](https://img.shields.io/badge/Design-Sanctuary%20Archival-1E4B38.svg)](docs/design/Design/domora_design.md)
 
 > **Know what you have, what needs attention, what it costs, and what you need to do next.**
@@ -10,6 +10,23 @@
 Domora is an offline-first, local-ownership personal and household management platform built with **Flutter**. It unifies everyday possessions, schedules, expenses, documents, utilities, and responsibilities into one structured, relational sanctuary.
 
 ---
+
+## What's new in 0.1.0-alpha.15
+
+- **Activity History** groups records by date. Choose **See all** under Recent Records Activity on Today to search all records, or **View All Transactions** in Spending Breakdown to see transactions and totals by currency.
+- **Recurring bills** keep their next due date when you enter an older payment or record another payment on the same day. Each payment still appears in your expenses.
+- **Backup and recovery** now use your 12-word recovery key to encrypt every new local `.domora` file and Google Drive snapshot. Save the words separately before changing phones. The app-lock PIN cannot decrypt a backup. Vault attachments stay on the device.
+- **Onboarding & profile defaults** let returning users restore directly from a `.domora` file, legacy JSON, or Google Drive from Welcome, offer optional 6-digit Fallback PIN setup during onboarding, and start fresh households as **My Household** with no pre-filled address.
+- **Vehicle maintenance** guards historical backfills monotonically so older service logs never move the odometer or Next PMS targets backwards.
+- **Factory erase** also clears custom fields, stored keys, and PIN lockout data, and signs you out of Google.
+- **Android** adds in-app APK updates, tighter backup and screen capture controls, and a fallback for reminders when exact alarms are unavailable.
+- **Appearance** includes new Domora icons on Android and the web. The under-construction dialog now follows dark mode.
+
+### Save and restore a local backup
+
+Choose **Export Vault → Save encrypted backup** and keep the `.domora` extension if you rename the file.
+
+In **Restore Vault**, choose **Open .domora backup**, enter the recovery words used at export, and validate the archive. Review the counts and whether existing records will be replaced before confirming. For older backups, choose **Import legacy JSON** and paste the original text. Only import plaintext from a trusted source. Anyone with the file and recovery words can decrypt the records.
 
 ## 🌟 Core Pillars
 
@@ -29,9 +46,11 @@ Domora is an offline-first, local-ownership personal and household management pl
 - **Local Persistence**: SQLite via [Drift](https://drift.simonbinder.eu/) (strongly-typed DAOs, transactions, and schema migrations through v10)
 - **State Management**: [Riverpod 3.x](https://riverpod.dev/) (reactive `StreamProvider` bindings)
 - **Navigation**: [GoRouter](https://pub.dev/packages/go_router) with offstage route concealing
-- **Hardware Enclave Security**: [`local_auth`](https://pub.dev/packages/local_auth) running on `FlutterFragmentActivity`
-- **Cloud Redundancy**: [`google_sign_in`](https://pub.dev/packages/google_sign_in) & [`google_sign_in_web`](https://pub.dev/packages/google_sign_in_web) with restricted `drive.appdata` scope
-- **Local Reminders**: [`flutter_local_notifications`](https://pub.dev/packages/flutter_local_notifications) with timezone-aware scheduling
+- **Hardware Enclave Security**: [`local_auth`](https://pub.dev/packages/local_auth) running on `FlutterFragmentActivity` with `FLAG_SECURE`, Android `allowBackup="false"` / `dataExtractionRules` D2D protection, PBKDF2-hashed 6-digit Fallback PIN, persistent lockout, and [`flutter_secure_storage`](https://pub.dev/packages/flutter_secure_storage) OS Keystore/Keychain storage
+- **Zero-Knowledge Backup Cryptography**: [`cryptography`](https://pub.dev/packages/cryptography) (AES-256-GCM + 100k-iteration PBKDF2-HMAC-SHA256) and [`bip39_mnemonic`](https://pub.dev/packages/bip39_mnemonic) 12-word recovery keys
+- **Cloud Redundancy**: [`google_sign_in`](https://pub.dev/packages/google_sign_in) & [`google_sign_in_web`](https://pub.dev/packages/google_sign_in_web) with restricted `drive.appdata` REST v3 encrypted workspace snapshot upload & restore (Vault binary attachments stay on-device)
+- **Local Reminders**: [`flutter_local_notifications`](https://pub.dev/packages/flutter_local_notifications) with Android boot/schedule receivers, lazy Android 13+ permission requests, and automatic exact-to-inexact alarm fallback
+- **In-App Updates**: Unified GitHub Releases updater (`AppUpdateService`) with SemVer/prerelease matching, streamed Android APK download & installer launch (`open_filex`), plus browser `View Release` and `Copy Link` fallbacks
 
 ---
 
@@ -76,7 +95,7 @@ cd Domora
 # Install dependencies
 flutter pub get
 
-# Run test suite (276 tests)
+# Run test suite (413 tests)
 flutter test
 
 # Run on connected device or emulator
@@ -86,7 +105,6 @@ flutter run
 ---
 
 ## 📖 Documentation
-- [Domora Product & Technical Blueprint](docs/product/Domora_Product_Blueprint.md)
 - [Sanctuary Archival Design System & Flow Curves](docs/design/Design/domora_design.md)
 - [Project Changelog](CHANGELOG.md)
 

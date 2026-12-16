@@ -40,6 +40,7 @@ void main() {
     List<RecordWithBill>? bills,
     List<RecordWithDocument>? documents,
     AppPreferences? customPrefs,
+    ThemeData? theme,
   }) {
     return ProviderScope(
       overrides: [
@@ -56,7 +57,7 @@ void main() {
         ),
       ],
       child: MaterialApp(
-        theme: AppTheme.lightTheme,
+        theme: theme ?? AppTheme.lightTheme,
         home: const Scaffold(
           body: Center(
             child: EmergencyInfoSheet(),
@@ -230,8 +231,7 @@ void main() {
       expect(find.text('Linked Asset: Elmwood Property'), findsOneWidget);
     });
 
-    testWidgets('Tapping "Copy Dossier" writes markdown text to clipboard and shows SnackBar',
-        (WidgetTester tester) async {
+    Future<String> copyDossier(WidgetTester tester) async {
       String? copiedClipboardText;
 
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -246,15 +246,44 @@ void main() {
         },
       );
 
-      await tester.pumpWidget(buildSheetHarness());
-      await tester.pumpAndSettle();
-
       final copyButton = find.byKey(const Key('copy_dossier_button'));
       expect(copyButton, findsOneWidget);
       expect(find.text('Copy Dossier'), findsOneWidget);
 
       await tester.tap(copyButton);
       await tester.pumpAndSettle();
+      expect(copiedClipboardText, isNotNull);
+      return copiedClipboardText!;
+    }
+
+    for (final theme in [AppTheme.lightTheme, AppTheme.darkTheme]) {
+      testWidgets('Fresh dossier and copy at 360x800 in ${theme.brightness}', (tester) async {
+        await tester.binding.setSurfaceSize(const Size(360, 800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        await tester.pumpWidget(buildSheetHarness(
+          customPrefs: AppPreferences.forTesting(),
+          theme: theme,
+        ));
+        await tester.pumpAndSettle();
+        expect(find.text('My Household'), findsOneWidget);
+        expect(find.text('Not set'), findsOneWidget);
+        expect(find.textContaining('Elena Miller'), findsNothing);
+        expect(find.textContaining('428 Elmwood'), findsNothing);
+
+        final text = await copyDossier(tester);
+        expect(text, contains('- Household Name: My Household'));
+        expect(text, contains('- Physical Address: Not set'));
+        expect(text, isNot(contains('Elena Miller')));
+        expect(text, isNot(contains('428 Elmwood')));
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets('Tapping "Copy Dossier" writes markdown text to clipboard and shows SnackBar',
+        (WidgetTester tester) async {
+      await tester.pumpWidget(buildSheetHarness());
+      await tester.pumpAndSettle();
+      final text = await copyDossier(tester);
 
       // Verify button status changed
       expect(find.text('Dossier Copied'), findsOneWidget);
@@ -263,14 +292,13 @@ void main() {
       expect(find.text('Emergency Household Dossier copied to clipboard'), findsOneWidget);
 
       // Verify clipboard payload formatting
-      expect(copiedClipboardText, isNotNull);
-      expect(copiedClipboardText!, contains('# EMERGENCY HOUSEHOLD DOSSIER'));
-      expect(copiedClipboardText!, contains('Elena Miller'));
-      expect(copiedClipboardText!, contains('428 Elmwood'));
-      expect(copiedClipboardText!, contains('## 1. HOUSEHOLD & PRIMARY IDENTITY'));
-      expect(copiedClipboardText!, contains('## 2. ESSENTIAL PROPERTY & VEHICLES'));
-      expect(copiedClipboardText!, contains('## 3. UTILITY OBLIGATIONS & PROVIDERS'));
-      expect(copiedClipboardText!, contains('## 4. IMPORTANT DOCUMENTS & POLICIES'));
+      expect(text, contains('# EMERGENCY HOUSEHOLD DOSSIER'));
+      expect(text, contains('Elena Miller'));
+      expect(text, contains('428 Elmwood'));
+      expect(text, contains('## 1. HOUSEHOLD & PRIMARY IDENTITY'));
+      expect(text, contains('## 2. ESSENTIAL PROPERTY & VEHICLES'));
+      expect(text, contains('## 3. UTILITY OBLIGATIONS & PROVIDERS'));
+      expect(text, contains('## 4. IMPORTANT DOCUMENTS & POLICIES'));
     });
 
     testWidgets('Tapping "Close" button dismisses sheet in modal context',

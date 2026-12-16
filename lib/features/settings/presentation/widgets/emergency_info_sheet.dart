@@ -155,7 +155,8 @@ class _EmergencyInfoSheetState extends ConsumerState<EmergencyInfoSheet> {
   Widget build(BuildContext context) {
     final prefs = ref.watch(appPreferencesProvider);
     final householdName = prefs.householdName;
-    final householdAddress = prefs.householdAddress;
+    final address = prefs.householdAddress;
+    final householdAddress = address.isEmpty ? 'Not set' : address;
 
     // Use unfiltered streams for cross-feature aggregations to prevent active UI filters from masking records
     final assetsAsync = ref.watch(activeAssetsStreamProvider);
@@ -311,27 +312,12 @@ class _EmergencyInfoSheetState extends ConsumerState<EmergencyInfoSheet> {
   }
 
   Widget _buildIdentityCard(BuildContext context, String householdName, String householdAddress) {
-    return Container(
-      decoration: BoxDecoration(
-        color: context.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: context.borderSubtle),
-      ),
-      padding: const EdgeInsets.all(14),
+    return _buildSectionContainer(
+      context: context,
+      icon: Icons.home_outlined,
+      title: 'Household & Primary Identity',
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Icon(Icons.home_outlined, size: 18, color: context.brandAccent),
-              const SizedBox(width: 8),
-              Text(
-                'Household & Primary Identity',
-                style: AppTypography.cardTitle.copyWith(fontSize: 14, color: context.textPrimary),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
           _buildInfoRow(context, 'Household Name', householdName),
           const SizedBox(height: 6),
           _buildInfoRow(context, 'Physical Address', householdAddress),
@@ -664,9 +650,11 @@ class _EmergencyInfoSheetState extends ConsumerState<EmergencyInfoSheet> {
             children: [
               Icon(icon, size: 18, color: context.brandAccent),
               const SizedBox(width: 8),
-              Text(
-                title,
-                style: AppTypography.cardTitle.copyWith(fontSize: 14, color: context.textPrimary),
+              Expanded(
+                child: Text(
+                  title,
+                  style: AppTypography.cardTitle.copyWith(fontSize: 14, color: context.textPrimary),
+                ),
               ),
             ],
           ),
@@ -681,11 +669,13 @@ class _EmergencyInfoSheetState extends ConsumerState<EmergencyInfoSheet> {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: 13,
-            color: context.textSecondary,
+        Flexible(
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 13,
+              color: context.textSecondary,
+            ),
           ),
         ),
         const SizedBox(width: 8),
@@ -693,7 +683,6 @@ class _EmergencyInfoSheetState extends ConsumerState<EmergencyInfoSheet> {
           child: Text(
             value,
             textAlign: TextAlign.end,
-            overflow: TextOverflow.ellipsis,
             style: TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w600,

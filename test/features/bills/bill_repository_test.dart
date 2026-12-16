@@ -827,5 +827,277 @@ void main() {
       expect(resumed.bill.billingPeriodStart, isNull);
       expect(resumed.bill.billingPeriodEnd, isNull);
     });
+
+    test('Backfilling older manual payments on a monthly bill logs expenses without advancing dueDate and pins paidAt/linkedExpenseRecordId to latest payment', () async {
+      final created = DateTime.utc(2026, 10, 1);
+      await billRepo.createBillRecord(
+        record: Record(
+          id: 'bill-backfill-1',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'bill',
+          title: 'Condo Association Dues',
+          createdAt: created,
+          updatedAt: created,
+        ),
+        bill: BillItem(
+          recordId: 'bill-backfill-1',
+          utilityType: UtilityType.rent.value,
+          dueDate: DateTime.utc(2026, 12, 10),
+          billingPeriodStart: DateTime.utc(2026, 11, 10),
+          billingPeriodEnd: DateTime.utc(2026, 12, 10),
+          amountDueMinor: 350000,
+          recurrenceCycle: BillRecurrenceCycle.monthly.value,
+          autoLogPayment: false,
+        ),
+      );
+
+      // Backfill Oct 15 (advanceDate(Oct 15) = Nov 15 <= Dec 10 -> prior-cycle backfill)
+      final octPaidAt = DateTime.utc(2026, 10, 15, 10, 0);
+      final afterOct = await billRepo.markBillAsPaid(
+        billRecordId: 'bill-backfill-1',
+        paidAt: octPaidAt,
+        paymentMethod: 'bank_transfer',
+      );
+      expect(afterOct.bill.paymentStatus, equals('unpaid'));
+      expect(afterOct.bill.dueDate, equals(DateTime.utc(2026, 12, 10)));
+      expect(afterOct.bill.billingPeriodStart, equals(DateTime.utc(2026, 11, 10)));
+      expect(afterOct.bill.billingPeriodEnd, equals(DateTime.utc(2026, 12, 10)));
+      expect(afterOct.bill.paidAt, equals(octPaidAt));
+      expect(afterOct.bill.linkedExpenseRecordId, isNotNull);
+
+      // Backfill Nov 10 (advanceDate(Nov 10) = Dec 10 <= Dec 10 -> prior-cycle backfill)
+      final novPaidAt = DateTime.utc(2026, 11, 10, 11, 0);
+      final afterNov = await billRepo.markBillAsPaid(
+        billRecordId: 'bill-backfill-1',
+        paidAt: novPaidAt,
+        paymentMethod: 'bank_transfer',
+      );
+      expect(afterNov.bill.paymentStatus, equals('unpaid'));
+      expect(afterNov.bill.dueDate, equals(DateTime.utc(2026, 12, 10)));
+      expect(afterNov.bill.billingPeriodStart, equals(DateTime.utc(2026, 11, 10)));
+      expect(afterNov.bill.billingPeriodEnd, equals(DateTime.utc(2026, 12, 10)));
+      expect(afterNov.bill.paidAt, equals(novPaidAt));
+      expect(afterNov.bill.linkedExpenseRecordId, isNot(equals(afterOct.bill.linkedExpenseRecordId)));
+
+      // Both payments appear in payment history and workspace expense ledger
+      final history = await billRepo.watchPaymentHistoryForBill('bill-backfill-1').first;
+      expect(history.length, equals(2));
+      expect(history.first.expense.transactionDate, equals(novPaidAt));
+      expect(history.first.record.id, equals(afterNov.bill.linkedExpenseRecordId));
+      expect(history.last.expense.transactionDate, equals(octPaidAt));
+
+      final allExpenses = await expenseRepo.watchExpensesByWorkspace(
+        AppConstants.defaultWorkspaceId,
+      ).first;
+      expect(allExpenses.length, equals(2));
+    });
+
+    test('Logging an older payment after a newer payment preserves latest paidAt and linkedExpenseRecordId', () async {
+      final created = DateTime.utc(2026, 10, 1);
+      await billRepo.createBillRecord(
+        record: Record(
+          id: 'bill-out-of-order',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'bill',
+          title: 'Fiber Broadband',
+          createdAt: created,
+          updatedAt: created,
+        ),
+        bill: BillItem(
+          recordId: 'bill-out-of-order',
+          utilityType: UtilityType.internet.value,
+          dueDate: DateTime.utc(2026, 12, 10),
+          amountDueMinor: 189900,
+          recurrenceCycle: BillRecurrenceCycle.monthly.value,
+          autoLogPayment: false,
+        ),
+      );
+
+      // Log newer payment first (Nov 10)
+      final novPaidAt = DateTime.utc(2026, 11, 10, 9, 0);
+      final afterNov = await billRepo.markBillAsPaid(
+        billRecordId: 'bill-out-of-order',
+        paidAt: novPaidAt,
+      );
+      final novExpenseId = afterNov.bill.linkedExpenseRecordId;
+      expect(novExpenseId, isNotNull);
+      expect(afterNov.bill.paidAt, equals(novPaidAt));
+      expect(afterNov.bill.dueDate, equals(DateTime.utc(2026, 12, 10)));
+
+      // Log older backfilled payment second (Oct 15)
+      final octPaidAt = DateTime.utc(2026, 10, 15, 9, 0);
+      final afterOct = await billRepo.markBillAsPaid(
+        billRecordId: 'bill-out-of-order',
+        paidAt: octPaidAt,
+      );
+
+      // paidAt and linkedExpenseRecordId stay pinned to Nov 10, and dueDate does not shift
+      expect(afterOct.bill.paidAt, equals(novPaidAt));
+      expect(afterOct.bill.linkedExpenseRecordId, equals(novExpenseId));
+      expect(afterOct.bill.dueDate, equals(DateTime.utc(2026, 12, 10)));
+
+      final history = await billRepo.watchPaymentHistoryForBill('bill-out-of-order').first;
+      expect(history.length, equals(2));
+      expect(history[0].expense.transactionDate, equals(novPaidAt));
+      expect(history[0].record.id, equals(novExpenseId));
+      expect(history[1].expense.transactionDate, equals(octPaidAt));
+    });
+
+    test('Paying a multi-month overdue monthly bill anchors dueDate and billing periods to next cycle after paidAt', () async {
+      final created = DateTime.utc(2026, 4, 1);
+      await billRepo.createBillRecord(
+        record: Record(
+          id: 'bill-overdue-multi',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'bill',
+          title: 'Electric Utility',
+          createdAt: created,
+          updatedAt: created,
+        ),
+        bill: BillItem(
+          recordId: 'bill-overdue-multi',
+          utilityType: UtilityType.electricity.value,
+          dueDate: DateTime.utc(2026, 5, 10),
+          billingPeriodStart: DateTime.utc(2026, 4, 10),
+          billingPeriodEnd: DateTime.utc(2026, 5, 10),
+          amountDueMinor: 420000,
+          recurrenceCycle: BillRecurrenceCycle.monthly.value,
+          autoLogPayment: false,
+        ),
+      );
+
+      final augPaidAt = DateTime.utc(2026, 8, 15, 12, 0);
+      final updated = await billRepo.markBillAsPaid(
+        billRecordId: 'bill-overdue-multi',
+        paidAt: augPaidAt,
+      );
+
+      expect(updated.bill.paymentStatus, equals('unpaid'));
+      expect(updated.bill.dueDate, equals(DateTime.utc(2026, 9, 10)));
+      expect(updated.bill.billingPeriodStart, equals(DateTime.utc(2026, 8, 10)));
+      expect(updated.bill.billingPeriodEnd, equals(DateTime.utc(2026, 9, 10)));
+      expect(updated.bill.paidAt, equals(augPaidAt));
+
+      final history = await billRepo.watchPaymentHistoryForBill('bill-overdue-multi').first;
+      expect(history.length, equals(1));
+      expect(history.single.expense.transactionDate, equals(augPaidAt));
+    });
+
+    test('Early current-cycle payment advances recurring dueDate once', () async {
+      final created = DateTime.utc(2026, 4, 15);
+      await billRepo.createBillRecord(
+        record: Record(
+          id: 'bill-early-cycle',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'bill',
+          title: 'Water Utility',
+          createdAt: created,
+          updatedAt: created,
+        ),
+        bill: BillItem(
+          recordId: 'bill-early-cycle',
+          utilityType: UtilityType.water.value,
+          dueDate: DateTime.utc(2026, 5, 10),
+          billingPeriodStart: DateTime.utc(2026, 4, 10),
+          billingPeriodEnd: DateTime.utc(2026, 5, 10),
+          amountDueMinor: 75000,
+          recurrenceCycle: BillRecurrenceCycle.monthly.value,
+          autoLogPayment: false,
+        ),
+      );
+
+      final earlyPaidAt = DateTime.utc(2026, 5, 2, 8, 30);
+      final updated = await billRepo.markBillAsPaid(
+        billRecordId: 'bill-early-cycle',
+        paidAt: earlyPaidAt,
+      );
+
+      expect(updated.bill.paymentStatus, equals('unpaid'));
+      expect(updated.bill.dueDate, equals(DateTime.utc(2026, 6, 10)));
+      expect(updated.bill.billingPeriodStart, equals(DateTime.utc(2026, 5, 10)));
+      expect(updated.bill.billingPeriodEnd, equals(DateTime.utc(2026, 6, 10)));
+      expect(updated.bill.paidAt, equals(earlyPaidAt));
+
+      final history = await billRepo.watchPaymentHistoryForBill('bill-early-cycle').first;
+      expect(history.length, equals(1));
+      expect(history.single.expense.transactionDate, equals(earlyPaidAt));
+      expect(history.single.record.description, isNot(contains('Paid late')));
+    });
+
+    test('Same-day repeat payment after on-time or late payment logs expense without double-advancing dueDate', () async {
+      final created = DateTime.utc(2026, 11, 1);
+
+      // Case 1: On-time payment on Dec 10 (due Dec 10 -> Jan 10), then repeat payment on Dec 10
+      await billRepo.createBillRecord(
+        record: Record(
+          id: 'bill-repeat-ontime',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'bill',
+          title: 'On-Time Repeat Bill',
+          createdAt: created,
+          updatedAt: created,
+        ),
+        bill: BillItem(
+          recordId: 'bill-repeat-ontime',
+          utilityType: UtilityType.internet.value,
+          dueDate: DateTime.utc(2026, 12, 10),
+          amountDueMinor: 150000,
+          recurrenceCycle: BillRecurrenceCycle.monthly.value,
+          autoLogPayment: false,
+        ),
+      );
+
+      final firstOnTime = await billRepo.markBillAsPaid(
+        billRecordId: 'bill-repeat-ontime',
+        paidAt: DateTime.utc(2026, 12, 10),
+      );
+      expect(firstOnTime.bill.dueDate, equals(DateTime.utc(2027, 1, 10)));
+
+      final secondOnTime = await billRepo.markBillAsPaid(
+        billRecordId: 'bill-repeat-ontime',
+        paidAt: DateTime.utc(2026, 12, 10),
+      );
+      expect(secondOnTime.bill.dueDate, equals(DateTime.utc(2027, 1, 10)));
+      expect(
+        (await billRepo.watchPaymentHistoryForBill('bill-repeat-ontime').first).length,
+        equals(2),
+      );
+
+      // Case 2: Late payment on Dec 10 (due Dec 5 -> Jan 5), then repeat payment on Dec 10
+      await billRepo.createBillRecord(
+        record: Record(
+          id: 'bill-repeat-late',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'bill',
+          title: 'Late Repeat Bill',
+          createdAt: created,
+          updatedAt: created,
+        ),
+        bill: BillItem(
+          recordId: 'bill-repeat-late',
+          utilityType: UtilityType.electricity.value,
+          dueDate: DateTime.utc(2026, 12, 5),
+          amountDueMinor: 300000,
+          recurrenceCycle: BillRecurrenceCycle.monthly.value,
+          autoLogPayment: false,
+        ),
+      );
+
+      final firstLate = await billRepo.markBillAsPaid(
+        billRecordId: 'bill-repeat-late',
+        paidAt: DateTime.utc(2026, 12, 10),
+      );
+      expect(firstLate.bill.dueDate, equals(DateTime.utc(2027, 1, 5)));
+
+      final secondLate = await billRepo.markBillAsPaid(
+        billRecordId: 'bill-repeat-late',
+        paidAt: DateTime.utc(2026, 12, 10),
+      );
+      expect(secondLate.bill.dueDate, equals(DateTime.utc(2027, 1, 5)));
+      expect(
+        (await billRepo.watchPaymentHistoryForBill('bill-repeat-late').first).length,
+        equals(2),
+      );
+    });
   });
 }

@@ -5,6 +5,58 @@ All notable changes to the Domora project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.1.0-alpha.15] - 2026-12-15
+
+### Added
+- **Onboarding Returning-User Restore & Optional Fallback PIN (`RestoreSourceSheet`, `CloudRestoreDialog`, `SecurityStep`)**:
+  - After accepting the terms on the Welcome screen, returning users can choose a local `.domora` file, legacy JSON, or Google Drive to restore their household; Drive restore saves the verified 12-word recovery key on-device.
+  - Added optional 6-digit Fallback PIN setup during onboarding (`SecurityStep`) for app unlock (encrypted backups still require the 12-word recovery key).
+- **Real BIP-39 Recovery Keys & OS Keystore Storage (`RecoveryKeyService`, `SecureKeyStore`)**:
+  - Replaced hardcoded recovery words across Onboarding (`RecoveryKeyStep`) and Settings (`SettingsProfileScreen`) with genuine 12-word English BIP-39 mnemonics (`bip39_mnemonic`) persisted in Android Keystore / iOS Keychain (`flutter_secure_storage`) with an injectable `InMemorySecureKeyStore` for tests.
+  - Made the `Recovery Key` viewer accessible in Settings for both Google Drive-connected and offline-only users.
+- **Client-Side AES-256-GCM Backup Encryption (`BackupCryptoService`)**:
+  - Added authenticated AES-256-GCM encryption with 100,000-iteration PBKDF2-HMAC-SHA256 key derivation (`cryptography`), random 16-byte salts, random 12-byte nonces, and strict versioned envelope validation (`domora-encrypted-backup` v1).
+  - Local exports now save encrypted `.domora` files through the system file picker. Removed the encryption switch, raw preview, and clipboard export. Failed encryption stops the export.
+  - File restore requires authenticated decryption and snapshot validation before confirmation. The separate **Import legacy JSON** option accepts trusted older plaintext and encrypted archives.
+- **PBKDF2 Fallback PIN Lock & Emergency Recovery Key Unlock (`PinLockService`, `PinSetupDialog`, `AppLockScreen`)**:
+  - Removed the insecure 1-tap `Quick Unlock (Alpha Fallback)` bypass from `AppLockScreen` and upgraded `AppLockScreen` to adaptive Sanctuary Light/Dark theme tokens with `_LocalOverlayHost` safety inside `MaterialApp.builder`.
+  - Added 6-digit Fallback PIN configuration under `PRIVACY & SECURITY` in Settings backed by atomic JSON PBKDF2-HMAC-SHA256 storage (never plaintext), constant-time verification, and persistent 5-attempt / 30-second brute-force lockout surviving app restarts.
+  - Added verified 12-word Recovery Key emergency unlock fallback and `try/catch/finally` protection against keystore `PlatformException` failures.
+- **Real Google Drive `drive.appdata` Encrypted Backup & Restore (`GoogleDriveBackupService`, `GoogleAuthService`)**:
+  - Added OAuth2 Bearer token header acquisition (`GoogleAuthService.getAuthorizationHeaders`) with lightweight session restoration.
+  - Implemented real Google Drive v3 `appDataFolder` REST sync (`POST` multipart create, `PATCH` media in-place update, `GET ?alt=media` download) encrypting workspace JSON client-side before upload and verifying decryption + SHA-256 checksums before atomic Drift restore.
+  - Replaced placeholder `Back up now` in `SettingsProfileScreen` with real encrypted upload, in-flight loading guards, real formatted timestamps, honest error handling, explicit notice that Vault binary attachments stay on-device, and a new `Restore from Google Drive` modal dialog.
+  - Centralized post-restore Riverpod invalidation in `invalidateWorkspaceProviders(WidgetRef ref)` across all 24 workspace/feature providers.
+- **In-App Android APK Updater & Reliable Release Fallbacks (`AppUpdateService`, `SettingsProfileScreen`, `SettingsSheet`)**:
+  - Added unified `AppUpdateService` with full SemVer + prerelease tier ordering (`alpha < beta < rc < stable`, preserving `+build` metadata), `/releases/latest` + `/releases?per_page=10` draft-filtered pre-release discovery, and separate `htmlUrl` vs `.apk` asset preservation.
+  - Added streamed in-app APK downloading (`<cache>/domora_updates/`) with total deadline timeout, ZIP/APK `PK` magic-byte & `contentLength` validation, temp cleanup on failure, and Android package installer handoff via `open_filex` (`application/vnd.android.package-archive`).
+  - Wired live determinate/indeterminate progress bars (`apk_download_progress_bar`) and compact **View Release** (`htmlUrl`) + **Copy Link** fallbacks (with `Clipboard` error handling and inline modal copy feedback) into both `SettingsProfileScreen` and `SettingsSheet`.
+- **Android Manifest, `FLAG_SECURE` & Android 12–16 Notification Hardening (`AndroidManifest.xml`, `data_extraction_rules.xml`, `MainActivity.kt`, `LocalNotificationService`)**:
+  - Hardened `AndroidManifest.xml` with `android:label="Domora"`, `android:allowBackup="false"`, `android:fullBackupContent="false"`, Android 12+ `android:dataExtractionRules="@xml/data_extraction_rules"` (blocking both cloud backup and Device-to-Device transfer to prevent Keystore/preferences desync), `POST_NOTIFICATIONS`, `RECEIVE_BOOT_COMPLETED`, `SCHEDULE_EXACT_ALARM`, `REQUEST_INSTALL_PACKAGES`, `application/vnd.android.package-archive` `<queries>`, and `flutter_local_notifications` v18 `ScheduledNotificationReceiver` / `ScheduledNotificationBootReceiver`.
+  - Enabled `WindowManager.LayoutParams.FLAG_SECURE` in `MainActivity.kt` to block screenshots and OS recents previews while preserving `FlutterFragmentActivity`.
+  - Upgraded `LocalNotificationService` with lazy single-flight Android 13+ notification permission requests (safe after `runApp()`), local wall-clock time conversion for daily digests, and automatic `exactAllowWhileIdle` → `inexactAllowWhileIdle` fallback when exact alarms are not permitted.
+- **Unified Activity & Transaction History (`ActivityHistoryScreen`, `TodayScreen`, `SpendingBreakdownSheet`)**:
+  - Added `ActivityHistoryScreen` combining all workspace transactions (standalone expenses, bill payments, and asset/maintenance logs), bills, tasks, assets, and documents into a chronological date-grouped feed (`Today`, `Yesterday`, `This Week`, `Month Year`) with search, live filter chips, per-currency transaction totals (`transactions_summary_card`), and tap-to-open detail sheets.
+  - Wired **See all** on `Recent Records Activity` (`TodayScreen`) and **View All Transactions** inside `SpendingBreakdownSheet` to launch `ActivityHistoryScreen` on `All` and `Transactions` filters respectively.
+- **Factory Erase Hygiene, Documentation & Automated Tests**:
+  - Hardened `_performEraseAllData()` to delete `fieldValues`, `fieldDefinitions`, `SecureKeyStore` secrets, in-memory/persisted PIN lockout state, and active Google Sign-In sessions.
+  - Removed the dead `docs/product/Domora_Product_Blueprint.md` link from `README.md`.
+  - All **413 tests passed** for build 15, including coverage for encrypted file export, legacy import, onboarding restore/PIN, neutral profile defaults, monotonic vehicle PMS backfill guards, the APK updater, Android reminders, recurring bill payments, and activity history.
+
+### Changed
+- Replaced the default Flutter icons with the Domora logo for the Android launcher, web app, and browser favicon.
+
+### Fixed
+- New households now start as **My Household** with no pre-filled address (Settings prompts for an address and the Emergency Household Dossier shows **Not set** until configured).
+- Historical vehicle maintenance expenses no longer regress the vehicle odometer or Next PMS targets backwards or create outdated PMS reminders.
+- Updated the under-construction dialog to use the active theme's colors in dark mode.
+- **Recurring Bill Manual Payment Anchoring (`BillRepositoryImpl`, `BillDetailSheet`)**:
+  - Fixed `markBillAsPaid()` unconditionally auto-incrementing `dueDate` / billing periods and overwriting `paidAt` / `linkedExpenseRecordId` on every manually recorded payment.
+  - Every manual payment still atomically logs a linked expense transaction, while `bills.paidAt` and `bills.linkedExpenseRecordId` stay pinned to the most latest non-deleted linked payment (`transactionDate DESC, createdAt DESC`).
+  - Backfilled/historical or same-day repeat payments no longer shift `dueDate` forward; overdue recurring payments catch up to the next upcoming cycle after the latest payment while preserving the billing day-of-month, and `_ConfirmBillPaymentDialog` / SnackBar copy honestly reflect historical vs cycle-advancing logs.
+
 ## [0.1.0-alpha.14] - 2026-11-25
 
 ### Added

@@ -360,6 +360,101 @@ void main() {
         await flush(tester);
       },
     );
+
+    testWidgets(
+      'shows honest historical backfill copy in Confirm Payment dialog and logs expense without shifting dueDate',
+      (tester) async {
+        tester.view.physicalSize = const Size(430, 932);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() => tester.view.resetPhysicalSize());
+
+        final now = DateTime.now();
+        final nextDue = DateTime.utc(now.year, now.month, now.day).add(const Duration(days: 5));
+        final historicalDate = DateTime(nextDue.year, nextDue.month - 2, 10);
+        final historicalUsDate =
+            '${historicalDate.month.toString().padLeft(2, '0')}/${historicalDate.day.toString().padLeft(2, '0')}/${historicalDate.year}';
+        final historicalIso = isoDate(historicalDate);
+        final nextDueIso = isoDate(nextDue);
+
+        final seeded = await seedBill(
+          id: 'bill-backfill-ui-1',
+          title: 'Water Monthly',
+          utilityType: 'water',
+          providerName: 'Maynilad',
+          dueDate: nextDue,
+          amountDueMinor: 169900,
+          recurrenceCycle: 'monthly',
+          autoLogPayment: false,
+        );
+
+        await tester.pumpWidget(
+          buildApp(
+            Scaffold(
+              body: BillDetailSheet(item: seeded),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Open confirm payment dialog
+        await tester.ensureVisible(find.byKey(const Key('bill_log_payment_button')));
+        await tester.tap(find.byKey(const Key('bill_log_payment_button')));
+        await tester.pumpAndSettle();
+
+        // Initially defaults to today (current cycle) -> mentions advancing to next cycle
+        expect(find.textContaining('advance to the next cycle'), findsOneWidget);
+
+        // Pick a historical date 2 months prior via date picker input mode
+        await tester.tap(find.byKey(const Key('bill_paid_date_picker')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byIcon(Icons.edit_outlined));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextFormField).last, historicalUsDate);
+        await tester.tap(find.text('OK'));
+        await tester.pumpAndSettle();
+
+        // Honest backfill copy shown; does NOT claim to advance to the next cycle
+        expect(
+          find.text(
+            'Log PHP 1,699.00 historical payment for "Water Monthly"? This will record the expense without shifting your next due date ($nextDueIso).',
+          ),
+          findsOneWidget,
+        );
+        expect(find.textContaining('advance to the next cycle'), findsNothing);
+        expect(find.byKey(const Key('bill_late_payment_warning')), findsNothing);
+
+        // Confirm historical payment
+        await tester.tap(find.text('Mark Paid & Log Expense'));
+        await tester.pumpAndSettle();
+
+        // SnackBar confirms backfill without shifting due date
+        expect(
+          find.text('Logged historical payment for "Water Monthly" without shifting next due date.'),
+          findsOneWidget,
+        );
+
+        // Persisted bill keeps dueDate unchanged and logs the historical expense
+        final refreshed = await billRepo.getBillById('bill-backfill-ui-1');
+        expect(refreshed!.bill.dueDate, equals(nextDue));
+        expect(
+          refreshed.bill.paidAt,
+          equals(DateTime.utc(historicalDate.year, historicalDate.month, historicalDate.day)),
+        );
+        final linkedExpenses = await (db.select(db.expenses)
+              ..where((e) => e.linkedBillRecordId.equals('bill-backfill-ui-1')))
+            .get();
+        expect(linkedExpenses, hasLength(1));
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('bill_payment_history_section')),
+            matching: find.text(historicalIso),
+          ),
+          findsOneWidget,
+        );
+
+        await flush(tester);
+      },
+    );
   });
 
   group('AddBillSheet Immediate Auto-Log Catch-Up', () {

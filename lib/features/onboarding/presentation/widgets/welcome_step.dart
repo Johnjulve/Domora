@@ -332,9 +332,11 @@ class _WelcomeStepState extends ConsumerState<WelcomeStep> {
             children: [
               Icon(Icons.lock, size: 12, color: context.textTertiary),
               const SizedBox(width: 4),
-              Text(
-                'Private and encrypted. Only you can see your data.',
-                style: AppTypography.caption.copyWith(color: context.textTertiary),
+              Flexible(
+                child: Text(
+                  'Private and encrypted. Only you can see your data.',
+                  style: AppTypography.caption.copyWith(color: context.textTertiary),
+                ),
               ),
             ],
           ),
@@ -364,11 +366,13 @@ class _FeatureBadge extends StatelessWidget {
         children: [
           Icon(icon, size: 14, color: context.brandAccent),
           const SizedBox(width: 6),
-          Text(
-            label,
-            style: AppTypography.caption.copyWith(
-              fontWeight: FontWeight.w600,
-              color: context.brandAccent,
+          Flexible(
+            child: Text(
+              label,
+              style: AppTypography.caption.copyWith(
+                fontWeight: FontWeight.w600,
+                color: context.brandAccent,
+              ),
             ),
           ),
         ],

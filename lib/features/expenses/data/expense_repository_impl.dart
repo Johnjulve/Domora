@@ -1,7 +1,11 @@
 import 'package:drift/drift.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../../core/database/app_database.dart';
+import '../../records/data/record_repository_impl.dart';
 import '../../records/domain/record.dart';
+import '../../tasks/data/task_repository_impl.dart';
+import '../../tasks/domain/task_item.dart';
 import '../domain/expense_item.dart';
 import '../domain/expense_repository.dart';
 
@@ -42,6 +46,64 @@ class ExpenseRepositoryImpl implements ExpenseRepository {
               ));
         }
       }
+    });
+  }
+
+  @override
+  Future<bool> scheduleNextPms(String expenseRecordId, PmsSchedule confirmed) {
+    return _db.transaction(() async {
+      // The vehicle may have changed while the confirmation dialog was open.
+      final expense = await (_db.select(_db.expenses)
+            ..where((e) => e.recordId.equals(expenseRecordId)))
+          .getSingle();
+      final assetId = expense.linkedAssetRecordId;
+      final mileage = expense.odometerReading;
+      if (assetId == null || mileage == null ||
+          expense.expenseCategory != ExpenseCategory.maintenance.value) {
+        throw StateError('A maintenance expense with a vehicle and mileage is required.');
+      }
+      final vehicle = await RecordRepositoryImpl(_db).getRecordWithAsset(assetId);
+      if (vehicle == null || vehicle.asset == null) {
+        throw StateError('The vehicle is no longer available.');
+      }
+      final asset = vehicle.asset!;
+      final proposal = nextPmsForService(asset, mileage, expense.transactionDate.toLocal());
+      if (proposal == null ||
+          proposal.targetMileage != confirmed.targetMileage ||
+          !proposal.dueDate.isAtSameMomentAs(confirmed.dueDate)) {
+        return false;
+      }
+
+      final now = DateTime.now().toUtc();
+      final taskId = const Uuid().v4();
+      await TaskRepositoryImpl(_db).createTaskRecord(
+        record: Record(
+          id: taskId,
+          workspaceId: vehicle.record.workspaceId,
+          recordType: 'task',
+          title: 'Next PMS (${confirmed.targetMileage} km) - ${vehicle.record.title}',
+          description: 'Auto-scheduled from maintenance log recorded at $mileage km.',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        task: TaskItem(recordId: taskId, dueDate: confirmed.dueDate, assetRecordId: assetId),
+      );
+      await linkTaskToExpense(expenseRecordId: expenseRecordId, taskRecordId: taskId);
+
+      // createExpenseRecord already advanced the odometer. Only write new targets.
+      await (_db.update(_db.assets)..where((a) => a.recordId.equals(assetId))).write(
+        AssetsCompanion(
+          nextPmsOdometerTarget: asset.nextPmsOdometerTarget == confirmed.targetMileage
+              ? const Value.absent()
+              : Value(confirmed.targetMileage),
+          nextPmsDueDate: asset.nextPmsDueDate?.isAtSameMomentAs(confirmed.dueDate) == true
+              ? const Value.absent()
+              : Value(confirmed.dueDate.toUtc()),
+        ),
+      );
+      await (_db.update(_db.records)..where((r) => r.id.equals(assetId)))
+          .write(RecordsCompanion(updatedAt: Value(now)));
+      return true;
     });
   }
 

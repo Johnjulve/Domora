@@ -1,7 +1,19 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:timezone/data/latest_all.dart' as tz;
 import 'package:timezone/timezone.dart' as tz;
+
+/// Signature for scheduling a timezone-aware notification via the platform plugin.
+typedef ZonedScheduleInvoker = Future<void> Function({
+  required int id,
+  required String title,
+  required String body,
+  required tz.TZDateTime scheduledDate,
+  required NotificationDetails notificationDetails,
+  required AndroidScheduleMode androidScheduleMode,
+  DateTimeComponents? matchDateTimeComponents,
+});
 
 /// In-memory representation of a notification dispatched or scheduled.
 class ScheduledNotification {
@@ -25,6 +37,8 @@ class ScheduledNotification {
 /// Abstract contract for Domora on-device notification management.
 abstract class NotificationService {
   Future<void> initialize();
+
+  Future<bool> requestPermissions();
 
   Future<void> scheduleDailyHouseholdDigest({
     required int hour,
@@ -53,26 +67,56 @@ abstract class NotificationService {
 
 /// Robust cross-platform implementation wrapping [FlutterLocalNotificationsPlugin].
 class LocalNotificationService implements NotificationService {
+  static bool _timeZonesInitialized = false;
+
   final FlutterLocalNotificationsPlugin _plugin;
+  final Future<bool?> Function()? _requestAndroidNotificationPermissionOverride;
+  final Future<bool?> Function()? _canScheduleExactAlarmsOverride;
+  final ZonedScheduleInvoker? _zonedScheduleInvokerOverride;
   bool _isInitialized = false;
+  bool _hasRequestedPermissions = false;
+  Future<bool>? _pendingPermissionRequest;
+  AndroidScheduleMode? _lastUsedScheduleMode;
 
   final Map<int, ScheduledNotification> _scheduledDigests = {};
   final Map<int, ScheduledNotification> _scheduledTasks = {};
   final Map<int, ScheduledNotification> _immediateNotices = {};
 
   LocalNotificationService([FlutterLocalNotificationsPlugin? plugin])
-      : _plugin = plugin ?? FlutterLocalNotificationsPlugin();
+      : _plugin = plugin ?? FlutterLocalNotificationsPlugin(),
+        _requestAndroidNotificationPermissionOverride = null,
+        _canScheduleExactAlarmsOverride = null,
+        _zonedScheduleInvokerOverride = null;
+
+  LocalNotificationService.withCallbacks({
+    FlutterLocalNotificationsPlugin? plugin,
+    Future<bool?> Function()? requestAndroidNotificationPermission,
+    Future<bool?> Function()? canScheduleExactAlarms,
+    ZonedScheduleInvoker? zonedScheduleInvoker,
+  })  : _plugin = plugin ?? FlutterLocalNotificationsPlugin(),
+        _requestAndroidNotificationPermissionOverride =
+            requestAndroidNotificationPermission,
+        _canScheduleExactAlarmsOverride = canScheduleExactAlarms,
+        _zonedScheduleInvokerOverride = zonedScheduleInvoker;
 
   bool get isInitialized => _isInitialized;
+  bool get hasRequestedPermissions => _hasRequestedPermissions;
+  AndroidScheduleMode? get lastUsedScheduleMode => _lastUsedScheduleMode;
   Map<int, ScheduledNotification> get scheduledDigests => Map.unmodifiable(_scheduledDigests);
   Map<int, ScheduledNotification> get scheduledTasks => Map.unmodifiable(_scheduledTasks);
   Map<int, ScheduledNotification> get immediateNotices => Map.unmodifiable(_immediateNotices);
 
-  @override
-  Future<void> initialize() async {
+  void _ensureTimeZonesInitialized() {
+    if (_timeZonesInitialized) return;
     try {
       tz.initializeTimeZones();
+      _timeZonesInitialized = true;
     } catch (_) {}
+  }
+
+  @override
+  Future<void> initialize() async {
+    _ensureTimeZonesInitialized();
 
     try {
       const androidSettings = AndroidInitializationSettings('@mipmap/ic_launcher');
@@ -95,6 +139,132 @@ class LocalNotificationService implements NotificationService {
     } catch (_) {
       // In-memory fallback for test harnesses and platforms without native channel bindings
       _isInitialized = true;
+    }
+  }
+
+  @override
+  Future<bool> requestPermissions() {
+    final inFlight = _pendingPermissionRequest;
+    if (inFlight != null) return inFlight;
+
+    late final Future<bool> request;
+    request = _performPermissionRequest().whenComplete(() {
+      if (identical(_pendingPermissionRequest, request)) {
+        _pendingPermissionRequest = null;
+      }
+    });
+    _pendingPermissionRequest = request;
+    return request;
+  }
+
+  Future<bool> _performPermissionRequest() async {
+    try {
+      final Future<bool?>? requestFuture =
+          _requestAndroidNotificationPermissionOverride != null
+              ? _requestAndroidNotificationPermissionOverride()
+              : _plugin
+                  .resolvePlatformSpecificImplementation<
+                      AndroidFlutterLocalNotificationsPlugin>()
+                  ?.requestNotificationsPermission();
+      final granted = requestFuture == null ? null : await requestFuture;
+      _hasRequestedPermissions = true;
+      return granted ?? true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _ensurePermissionsRequested() async {
+    if (_hasRequestedPermissions) return;
+    await requestPermissions();
+  }
+
+  Future<bool?> _checkCanScheduleExactAlarms() async {
+    try {
+      if (_canScheduleExactAlarmsOverride != null) {
+        return await _canScheduleExactAlarmsOverride();
+      }
+      return await _plugin
+          .resolvePlatformSpecificImplementation<
+              AndroidFlutterLocalNotificationsPlugin>()
+          ?.canScheduleExactNotifications();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _invokeZonedSchedule({
+    required int id,
+    required String title,
+    required String body,
+    required tz.TZDateTime scheduledDate,
+    required NotificationDetails notificationDetails,
+    required AndroidScheduleMode androidScheduleMode,
+    DateTimeComponents? matchDateTimeComponents,
+  }) {
+    if (_zonedScheduleInvokerOverride != null) {
+      return _zonedScheduleInvokerOverride(
+        id: id,
+        title: title,
+        body: body,
+        scheduledDate: scheduledDate,
+        notificationDetails: notificationDetails,
+        androidScheduleMode: androidScheduleMode,
+        matchDateTimeComponents: matchDateTimeComponents,
+      );
+    }
+    return _plugin.zonedSchedule(
+      id,
+      title,
+      body,
+      scheduledDate,
+      notificationDetails,
+      androidScheduleMode: androidScheduleMode,
+      uiLocalNotificationDateInterpretation:
+          UILocalNotificationDateInterpretation.absoluteTime,
+      matchDateTimeComponents: matchDateTimeComponents,
+    );
+  }
+
+  bool _isExactAlarmPermissionError(PlatformException error) {
+    final code = error.code.toLowerCase();
+    final message = (error.message ?? '').toLowerCase();
+    return code == 'exact_alarms_not_permitted' ||
+        message.contains('exact_alarms_not_permitted');
+  }
+
+  Future<void> _scheduleZonedWithFallback({
+    required int id,
+    required String title,
+    required String body,
+    required tz.TZDateTime scheduledDate,
+    required NotificationDetails notificationDetails,
+    DateTimeComponents? matchDateTimeComponents,
+  }) async {
+    Future<void> scheduleWith(AndroidScheduleMode mode) async {
+      await _invokeZonedSchedule(
+        id: id,
+        title: title,
+        body: body,
+        scheduledDate: scheduledDate,
+        notificationDetails: notificationDetails,
+        androidScheduleMode: mode,
+        matchDateTimeComponents: matchDateTimeComponents,
+      );
+      _lastUsedScheduleMode = mode;
+    }
+
+    final exactAllowed = await _checkCanScheduleExactAlarms();
+    if (exactAllowed == false) {
+      await scheduleWith(AndroidScheduleMode.inexactAllowWhileIdle);
+      return;
+    }
+
+    try {
+      await scheduleWith(AndroidScheduleMode.exactAllowWhileIdle);
+    } on PlatformException catch (error) {
+      if (!_isExactAlarmPermissionError(error)) rethrow;
+      await scheduleWith(AndroidScheduleMode.inexactAllowWhileIdle);
     }
   }
 
@@ -138,22 +308,29 @@ class LocalNotificationService implements NotificationService {
       minute: minute,
     );
 
-    try {
-      final now = tz.TZDateTime.now(tz.local);
-      var scheduledDate = tz.TZDateTime(tz.local, now.year, now.month, now.day, hour, minute);
-      if (scheduledDate.isBefore(now)) {
-        scheduledDate = scheduledDate.add(const Duration(days: 1));
-      }
+    await _ensurePermissionsRequested();
 
-      await _plugin.zonedSchedule(
-        digestId,
-        title,
-        body,
-        scheduledDate,
-        _buildNotificationDetails(),
-        androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
-        uiLocalNotificationDateInterpretation:
-            UILocalNotificationDateInterpretation.absoluteTime,
+    try {
+      _ensureTimeZonesInitialized();
+      final nowLocal = DateTime.now();
+      var scheduledLocal = DateTime(
+        nowLocal.year,
+        nowLocal.month,
+        nowLocal.day,
+        hour,
+        minute,
+      );
+      if (!scheduledLocal.isAfter(nowLocal)) {
+        scheduledLocal = scheduledLocal.add(const Duration(days: 1));
+      }
+      final scheduledDate = tz.TZDateTime.from(scheduledLocal, tz.local);
+
+      await _scheduleZonedWithFallback(
+        id: digestId,
+        title: title,
+        body: body,
+        scheduledDate: scheduledDate,
+        notificationDetails: _buildNotificationDetails(),
         matchDateTimeComponents: DateTimeComponents.time,
       );
     } catch (_) {}
@@ -173,17 +350,17 @@ class LocalNotificationService implements NotificationService {
       scheduledDate: scheduledDate,
     );
 
+    await _ensurePermissionsRequested();
+
     try {
+      _ensureTimeZonesInitialized();
       final tzDate = tz.TZDateTime.from(scheduledDate, tz.local);
-      await _plugin.zonedSchedule(
-        id,
-        title,
-        body,
-        tzDate,
-        _buildNotificationDetails(),
-        androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
-        uiLocalNotificationDateInterpretation:
-            UILocalNotificationDateInterpretation.absoluteTime,
+      await _scheduleZonedWithFallback(
+        id: id,
+        title: title,
+        body: body,
+        scheduledDate: tzDate,
+        notificationDetails: _buildNotificationDetails(),
       );
     } catch (_) {}
   }
@@ -221,6 +398,8 @@ class LocalNotificationService implements NotificationService {
       title: title,
       body: body,
     );
+
+    await _ensurePermissionsRequested();
 
     try {
       await _plugin.show(

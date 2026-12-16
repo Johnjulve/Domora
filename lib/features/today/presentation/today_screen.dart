@@ -20,6 +20,7 @@ import '../../settings/presentation/settings_profile_screen.dart';
 import '../../tasks/domain/task_item.dart';
 import '../../tasks/presentation/tasks_screen.dart';
 import '../../vault/presentation/vault_screen.dart';
+import 'activity_history_screen.dart';
 
 const List<String> _daysOfWeek = [
   'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday',
@@ -1728,16 +1729,46 @@ class _RecentActivitySection extends ConsumerWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          'Recent Records Activity',
-          style: TextStyle(
-            fontSize: 16,
-            height: 22 / 16,
-            fontWeight: FontWeight.w700,
-            color: context.textPrimary,
-          ),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Recent Records Activity',
+                style: TextStyle(
+                  fontSize: 16,
+                  height: 22 / 16,
+                  fontWeight: FontWeight.w700,
+                  color: context.textPrimary,
+                ),
+              ),
+            ),
+            TextButton(
+              key: const Key('recent_activity_see_all_button'),
+              style: TextButton.styleFrom(
+                foregroundColor: context.brandAccent,
+                minimumSize: const Size(44, 44),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
+              onPressed: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const ActivityHistoryScreen(
+                      initialFilter: ActivityHistoryFilter.all,
+                    ),
+                  ),
+                );
+              },
+              child: const Text(
+                'See all',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 8),
         if (recentDisplay.isEmpty)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 8.0),

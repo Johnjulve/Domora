@@ -1,32 +1,48 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/constants/app_constants.dart';
 import '../../../core/providers/database_providers.dart';
+import '../../../core/services/backup_crypto_service.dart';
+import '../../../core/services/recovery_key_service.dart';
 import '../../../core/theme/app_colors.dart';
+import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/app_typography.dart';
+import '../data/local_archive_files.dart';
 import '../domain/backup_manifest.dart';
 
 /// Modal bottom sheet for exporting, validating, and restoring Domora offline vaults.
 class BackupSheet extends ConsumerStatefulWidget {
-  const BackupSheet({super.key});
+  const BackupSheet({super.key, this.forOnboarding = false});
+
+  /// Start on Restore Vault, retain the verified key and return true on success.
+  final bool forOnboarding;
 
   @override
   ConsumerState<BackupSheet> createState() => _BackupSheetState();
 }
 
 class _BackupSheetState extends ConsumerState<BackupSheet> {
-  int _selectedTab = 0; // 0: Export Vault, 1: Restore Vault
+  late int _selectedTab = widget.forOnboarding ? 1 : 0;
 
   // Export State
   bool _isExporting = false;
-  String? _exportedJson;
-  BackupPayload? _exportedPayload;
-  bool _showRawJson = false;
+  String? _exportStatus;
 
   // Restore State
+  bool _legacy = false;
+  bool _isPicking = false;
+  String? _archive;
+  String? _fileError;
+  bool get _busy => _isPicking || _isValidating || _isRestoring || _isExporting || _retryKeySave;
+  bool _retryKeySave = false;
+  String? _restoreError;
+  List<String>? _verifiedWords;
   final _restoreController = TextEditingController();
+  final _recoveryKeyController = TextEditingController();
+  bool _isEncryptedInput = false;
   bool _isValidating = false;
   bool _isRestoring = false;
   BackupValidationResult? _validationResult;
@@ -35,75 +51,122 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
   @override
   void dispose() {
     _restoreController.dispose();
+    _recoveryKeyController.dispose();
     super.dispose();
+  }
+
+  void _resetInput() {
+    _recoveryKeyController.clear();
+    _restoreController.clear();
+    _archive = null;
+    _fileError = null;
+    _isEncryptedInput = false;
+    _resetValidation();
+  }
+
+  void _resetValidation() {
+    _validationResult = null;
+    _restoreError = null;
+    _verifiedWords = null;
   }
 
   Future<void> _handleExport() async {
     setState(() {
       _isExporting = true;
+      _exportStatus = null;
     });
-
     try {
       final repo = ref.read(backupRepositoryProvider);
-      final payload = await repo.createBackup(AppConstants.defaultWorkspaceId);
-      final json = await repo.exportBackupToJson(AppConstants.defaultWorkspaceId);
+      final keyService = ref.read(recoveryKeyServiceProvider);
+      final crypto = ref.read(backupCryptoServiceProvider);
+      final files = ref.read(localArchiveFilesProvider);
+      final words = await keyService.getOrCreateRecoveryKey();
+      final encrypted = await crypto.encryptJson(
+        plaintextJson: await repo.exportBackupToJson(AppConstants.defaultWorkspaceId),
+        recoveryPassphrase: words.join(' '),
+      );
+      if (!mounted) return;
+      final saved = await files.save(
+        'Domora-${DateTime.now().millisecondsSinceEpoch}.domora',
+        utf8.encode(encrypted),
+      );
+      if (mounted) {
+        _exportStatus = saved ? 'Encrypted backup saved.' : 'Save canceled.';
+      }
+    } catch (_) {
+      _exportStatus = 'Could not encrypt or save the backup. Please try again.';
+    } finally {
+      if (mounted) setState(() => _isExporting = false);
+    }
+  }
 
-      if (mounted) {
-        setState(() {
-          _exportedPayload = payload;
-          _exportedJson = json;
-          _isExporting = false;
-        });
+  Future<void> _pickArchive() async {
+    setState(() {
+      _resetInput();
+      _isPicking = true;
+    });
+    try {
+      final bytes = await ref.read(localArchiveFilesProvider).open();
+      if (!mounted || bytes == null) return;
+      final text = utf8.decode(bytes);
+      if (!BackupCryptoService.isEncryptedEnvelope(text)) {
+        throw const FormatException();
       }
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _isExporting = false;
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Failed to generate backup: $e'),
-            backgroundColor: AppColors.statusDangerStroke,
-          ),
-        );
-      }
+      _archive = text;
+      _isEncryptedInput = true;
+    } on FormatException {
+      _fileError = 'Choose an encrypted .domora backup. For older JSON, use legacy import.';
+    } catch (_) {
+      _fileError = 'Could not read the backup file. Please try again.';
+    } finally {
+      if (mounted) setState(() => _isPicking = false);
     }
   }
 
   Future<void> _handleValidate() async {
-    final text = _restoreController.text.trim();
-    if (text.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please paste a backup archive JSON payload first.')),
-      );
-      return;
-    }
-
+    final text = _legacy ? _restoreController.text.trim() : _archive;
+    if (text == null || text.isEmpty) return;
     setState(() {
       _isValidating = true;
-      _validationResult = null;
+      _resetValidation();
     });
 
     try {
       final repo = ref.read(backupRepositoryProvider);
-      final result = await repo.validateBackup(text);
-
-      if (mounted) {
-        setState(() {
-          _validationResult = result;
-          _isValidating = false;
-        });
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _validationResult = BackupValidationResult.invalid(
+      var payloadJson = text;
+      // File imports always pass through authenticated decryption.
+      if (!_legacy || BackupCryptoService.isEncryptedEnvelope(text)) {
+        final passphrase = _recoveryKeyController.text.trim();
+        if (passphrase.isEmpty) {
+          _validationResult = const BackupValidationResult.invalid(
             status: BackupValidationStatus.corrupted,
-            errorMessage: 'Validation exception: $e',
+            errorMessage: 'Enter your 12-word recovery key to decrypt this backup.',
           );
-          _isValidating = false;
-        });
+          return;
+        }
+        payloadJson = await ref.read(backupCryptoServiceProvider).decryptJson(
+          envelopeJson: text,
+          recoveryPassphrase: passphrase,
+        );
+        if (!mounted) return;
+        // Older encrypted JSON may use a passphrase other than a BIP-39 key.
+        if (widget.forOnboarding) {
+          final keys = ref.read(recoveryKeyServiceProvider);
+          if (keys.isValidMnemonic(passphrase)) {
+            _verifiedWords = keys.normalizeWords(passphrase);
+          }
+        }
       }
+      if (mounted) _validationResult = await repo.validateBackup(payloadJson);
+    } catch (error) {
+      _validationResult = BackupValidationResult.invalid(
+        status: BackupValidationStatus.corrupted,
+        errorMessage: error is BackupCryptoException
+            ? error.message
+            : 'Could not validate the backup.',
+      );
+    } finally {
+      if (mounted) setState(() => _isValidating = false);
     }
   }
 
@@ -116,9 +179,11 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
       context: context,
       builder: (dialogCtx) => AlertDialog(
         title: const Text('Confirm Vault Restore'),
+        scrollable: true,
         content: Text(
           'This will atomically restore ${manifest.counts.totalItems} items into your workspace.\n\n'
           '${_clearExistingOnRestore ? "Existing workspace records will be cleared and replaced with this archive." : "Existing records will be updated with archive data."}\n\n'
+          '${_verifiedWords != null ? "Your verified recovery key will be saved on this device.\n\n" : ""}'
           'Are you sure you want to proceed?',
         ),
         actions: [
@@ -141,35 +206,32 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
     );
 
     if (confirmed != true || !mounted) return;
+    await _restoreVault();
+  }
+
+  Future<void> _restoreVault() async {
+    final payload = _validationResult!.payload!;
+    final manifest = _validationResult!.manifest!;
 
     setState(() {
       _isRestoring = true;
+      _restoreError = null;
     });
 
     try {
-      final repo = ref.read(backupRepositoryProvider);
-      await repo.restoreBackup(payload, clearExisting: _clearExistingOnRestore);
-
-      // Invalidate all reactive streams across all features to refresh UI immediately
-      ref.invalidate(defaultWorkspaceProvider);
-      ref.invalidate(defaultCategoriesStreamProvider);
-      ref.invalidate(activeRecordsStreamProvider);
-      ref.invalidate(dashboardRecordsStreamProvider);
-      ref.invalidate(activeTasksStreamProvider);
-      ref.invalidate(dashboardTasksStreamProvider);
-      ref.invalidate(activeDocumentsStreamProvider);
-      ref.invalidate(dashboardDocumentsStreamProvider);
-      ref.invalidate(activeAssetsStreamProvider);
-      ref.invalidate(activeExpensesStreamProvider);
-      ref.invalidate(dashboardExpensesStreamProvider);
-      ref.invalidate(workspaceTotalExpensesProvider);
-      ref.invalidate(activeBillsStreamProvider);
-      ref.invalidate(dashboardBillsStreamProvider);
-      ref.invalidate(upcomingBillsStreamProvider);
-      ref.invalidate(workspaceTotalUnpaidBillsProvider);
+      if (!_retryKeySave) {
+        final repo = ref.read(backupRepositoryProvider);
+        await repo.restoreBackup(payload, clearExisting: _clearExistingOnRestore);
+        if (!mounted) return;
+        invalidateWorkspaceProviders(ref);
+      }
+      if (_verifiedWords != null) {
+        _retryKeySave = true;
+        await ref.read(recoveryKeyServiceProvider).saveRecoveryKey(_verifiedWords!);
+      }
 
       if (mounted) {
-        Navigator.of(context).pop();
+        Navigator.of(context).pop(widget.forOnboarding ? true : null);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
@@ -179,27 +241,35 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
           ),
         );
       }
-    } catch (e) {
+    } catch (_) {
       if (mounted) {
         setState(() {
           _isRestoring = false;
+          _restoreError = _retryKeySave
+              ? 'Records restored, but the recovery key could not be saved. Keep your 12 words and retry.'
+              : 'Could not restore the backup. Please try again.';
         });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Failed to restore archive: $e'),
-            backgroundColor: AppColors.statusDangerStroke,
-          ),
-        );
       }
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    return PopScope(
+      canPop: !_isRestoring,
+      child: _buildSheet(context),
+    );
+  }
+
+  Widget _buildSheet(BuildContext context) {
+    final isDark = context.isDarkMode;
+    final accentFill = isDark ? AppTheme.darkSurfaceContainerLow : AppColors.brandAccentSage;
+    final accentBorder = isDark ? AppTheme.darkBorderSubtle : AppColors.brandAccentBorder;
+
     return Container(
-      decoration: const BoxDecoration(
-        color: AppColors.surfaceCanvas,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      decoration: BoxDecoration(
+        color: context.surfaceCanvas,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
       ),
       padding: EdgeInsets.only(
         left: 20,
@@ -219,7 +289,7 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
                 height: 4,
                 margin: const EdgeInsets.only(bottom: 16),
                 decoration: BoxDecoration(
-                  color: AppColors.surfaceContainerSubtle,
+                  color: context.borderSubtle,
                   borderRadius: BorderRadius.circular(2),
                 ),
               ),
@@ -231,36 +301,36 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
                 Container(
                   padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
-                    color: AppColors.brandAccentSage,
+                    color: accentFill,
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: AppColors.brandAccentBorder),
+                    border: Border.all(color: accentBorder),
                   ),
-                  child: const Icon(
+                  child: Icon(
                     Icons.shield_outlined,
-                    color: AppColors.brandPrimary,
+                    color: context.brandAccent,
                     size: 22,
                   ),
                 ),
                 const SizedBox(width: 12),
-                const Expanded(
+                Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
                         'Sanctuary Archival',
-                        style: AppTypography.cardTitle,
+                        style: AppTypography.cardTitle.copyWith(color: context.textPrimary),
                       ),
-                      SizedBox(height: 2),
+                      const SizedBox(height: 2),
                       Text(
                         'Portable offline vault & cryptographic backup engine',
-                        style: AppTypography.caption,
+                        style: AppTypography.caption.copyWith(color: context.textSecondary),
                       ),
                     ],
                   ),
                 ),
                 IconButton(
-                  icon: const Icon(Icons.close),
-                  onPressed: () => Navigator.of(context).pop(),
+                  icon: Icon(Icons.close, color: context.textSecondary),
+                  onPressed: _isRestoring ? null : () => Navigator.of(context).pop(),
                 ),
               ],
             ),
@@ -274,7 +344,7 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
                     title: 'Export Vault',
                     icon: Icons.upload_file_outlined,
                     isSelected: _selectedTab == 0,
-                    onTap: () => setState(() => _selectedTab = 0),
+                    onTap: () => _busy ? null : setState(() => _selectedTab = 0),
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -283,7 +353,7 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
                     title: 'Restore Vault',
                     icon: Icons.download_outlined,
                     isSelected: _selectedTab == 1,
-                    onTap: () => setState(() => _selectedTab = 1),
+                    onTap: () => _busy ? null : setState(() => _selectedTab = 1),
                   ),
                 ),
               ],
@@ -299,6 +369,8 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
   }
 
   Widget _buildExportSection() {
+    final isDark = context.isDarkMode;
+    final primaryBtnBg = isDark ? AppTheme.darkBrandPrimary : AppColors.brandPrimary;
     final recordsAsync = ref.watch(dashboardRecordsStreamProvider);
     final tasksAsync = ref.watch(dashboardTasksStreamProvider);
     final docsAsync = ref.watch(dashboardDocumentsStreamProvider);
@@ -338,14 +410,14 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
         Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
-            color: AppColors.surfaceCard,
+            color: context.surfaceCard,
             borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: AppColors.borderSubtle),
+            border: Border.all(color: context.borderSubtle),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Row(
+              Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text(
@@ -353,10 +425,10 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
                     style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
-                      color: AppColors.textPrimary,
+                      color: context.textPrimary,
                     ),
                   ),
-                  _SanctuaryStatusTag(label: 'Verified SQLite'),
+                  const _SanctuaryStatusTag(label: 'Verified SQLite'),
                 ],
               ),
               const SizedBox(height: 12),
@@ -373,176 +445,46 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
             ],
           ),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 12),
 
-        // Generate Backup Button
-        ElevatedButton.icon(
-          onPressed: _isExporting ? null : _handleExport,
-          style: ElevatedButton.styleFrom(
-            backgroundColor: AppColors.brandPrimary,
-            foregroundColor: AppColors.brandOnPrimary,
-            padding: const EdgeInsets.symmetric(vertical: 14),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          ),
-          icon: _isExporting
-              ? const SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: Colors.white,
-                  ),
-                )
-              : const Icon(Icons.cloud_download_outlined, size: 20),
-          label: Text(
-            _isExporting ? 'Generating Archive...' : 'Create Backup Archive',
-            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
-          ),
+        Text(
+          'Each .domora backup is encrypted with your 12-word recovery key. '
+          'Keep a separate copy of the key from Settings. Without it, you cannot restore the file. '
+          'Vault attachments stay on this device.',
+          style: AppTypography.caption.copyWith(color: context.textSecondary),
         ),
-
-        // Export Results Card
-        if (_exportedPayload != null && _exportedJson != null) ...[
-          const SizedBox(height: 16),
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: AppColors.statusSuccessFill,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: AppColors.statusSuccessStroke.withValues(alpha: 0.3)),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const Icon(
-                      Icons.check_circle_outline,
-                      color: AppColors.statusSuccessStroke,
-                      size: 20,
-                    ),
-                    const SizedBox(width: 8),
-                    const Text(
-                      'Archive Generated & Verified',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w600,
-                        fontSize: 14,
-                        color: AppColors.statusSuccessText,
-                      ),
-                    ),
-                    const Spacer(),
-                    Text(
-                      'Format v${_exportedPayload!.manifest.version}',
-                      style: AppTypography.caption.copyWith(fontWeight: FontWeight.w600),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Text(
-                  'Contains ${_exportedPayload!.manifest.counts.totalItems} total entities from ${_exportedPayload!.manifest.workspaceName}.',
-                  style: AppTypography.caption.copyWith(color: AppColors.textSecondary),
-                ),
-                const SizedBox(height: 8),
-
-                // Checksum Box
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: AppColors.borderSubtle),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.fingerprint, size: 16, color: AppColors.brandPrimary),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          'SHA-256: ${_exportedPayload!.manifest.payloadChecksum}',
-                          style: const TextStyle(
-                            fontFamily: 'monospace',
-                            fontSize: 11,
-                            color: AppColors.textPrimary,
-                          ),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 12),
-
-                // Action Buttons
-                Row(
-                  children: [
-                    Expanded(
-                      child: ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: AppColors.brandPrimary,
-                          foregroundColor: Colors.white,
-                          minimumSize: Size.zero,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                          padding: const EdgeInsets.symmetric(vertical: 10),
-                        ),
-                        onPressed: () {
-                          Clipboard.setData(ClipboardData(text: _exportedJson!));
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Backup archive JSON copied to clipboard.'),
-                            ),
-                          );
-                        },
-                        icon: const Icon(Icons.copy, size: 16),
-                        label: const Text('Copy JSON'),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: AppColors.textPrimary,
-                        minimumSize: Size.zero,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
-                      ),
-                      onPressed: () => setState(() => _showRawJson = !_showRawJson),
-                      icon: Icon(
-                        _showRawJson ? Icons.visibility_off : Icons.visibility,
-                        size: 16,
-                      ),
-                      label: Text(_showRawJson ? 'Hide' : 'Preview'),
-                    ),
-                  ],
-                ),
-
-                if (_showRawJson) ...[
-                  const SizedBox(height: 10),
-                  Container(
-                    height: 120,
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: AppColors.surfaceContainerLow,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: SingleChildScrollView(
-                      child: SelectableText(
-                        _exportedJson!,
-                        style: const TextStyle(
-                          fontFamily: 'monospace',
-                          fontSize: 11,
-                          color: AppColors.textSecondary,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ],
-            ),
+        const SizedBox(height: 12),
+        ElevatedButton.icon(
+          onPressed: _busy ? null : _handleExport,
+          icon: const Icon(Icons.lock_outline),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: primaryBtnBg,
+            foregroundColor: isDark ? Colors.black : Colors.white,
           ),
-        ],
+          label: Text(_isExporting ? 'Exporting...' : 'Save encrypted backup'),
+        ),
+        if (_exportStatus != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: Text(_exportStatus!, style: TextStyle(color: context.textPrimary)),
+          ),
       ],
     );
   }
 
   Widget _buildRestoreSection() {
+    final isDark = context.isDarkMode;
+    final advisoryFill = isDark ? AppTheme.darkSurfaceContainerLow : AppColors.brandAccentSage;
+    final advisoryBorder = isDark ? AppTheme.darkBorderSubtle : AppColors.brandAccentBorder;
+    final successFill = isDark
+        ? AppTheme.darkBrandPrimary.withValues(alpha: 0.16)
+        : AppColors.statusSuccessFill;
+    final successText = isDark ? AppTheme.darkBrandSecondary : AppColors.statusSuccessText;
+    final dangerFill = isDark
+        ? AppColors.statusDangerStroke.withValues(alpha: 0.14)
+        : AppColors.statusDangerFill;
+    final dangerText = isDark ? AppColors.statusDangerStroke : AppColors.statusDangerText;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -550,22 +492,22 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
         Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-            color: AppColors.brandAccentSage,
+            color: advisoryFill,
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: AppColors.brandAccentBorder),
+            border: Border.all(color: advisoryBorder),
           ),
-          child: const Row(
+          child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(Icons.verified_user_outlined, color: AppColors.brandPrimary, size: 20),
-              SizedBox(width: 10),
+              Icon(Icons.verified_user_outlined, color: context.brandAccent, size: 20),
+              const SizedBox(width: 10),
               Expanded(
                 child: Text(
                   'Restore operations verify format versions, JSON schema, and SHA-256 cryptographic checksums before touching the database. Unverified or altered archives are rolled back cleanly.',
                   style: TextStyle(
                     fontSize: 12,
                     height: 1.4,
-                    color: AppColors.textPrimary,
+                    color: context.textPrimary,
                   ),
                 ),
               ),
@@ -574,53 +516,113 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
         ),
         const SizedBox(height: 14),
 
-        // Paste JSON Text Area
-        TextField(
-          controller: _restoreController,
-          maxLines: 5,
-          minLines: 3,
-          style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
-          decoration: InputDecoration(
-            labelText: 'Backup Archive JSON *',
-            hintText: 'Paste the contents of your Domora backup archive here...',
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-            alignLabelWithHint: true,
+        if (!_legacy) ...[
+          OutlinedButton.icon(
+            onPressed: _busy ? null : _pickArchive,
+            icon: const Icon(Icons.folder_open),
+            label: Text(_isPicking ? 'Opening...' : 'Open .domora backup'),
           ),
+          if (_fileError != null)
+            Text(_fileError!, style: TextStyle(color: context.textPrimary)),
+        ] else ...[
+          Text(
+            'Only paste older JSON from a trusted source. An unencrypted backup can be modified by anyone.',
+            style: AppTypography.caption.copyWith(color: context.textSecondary),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            key: const Key('restore_archive_json_field'),
+            controller: _restoreController,
+            enabled: !_busy,
+            onChanged: (value) => setState(() {
+              _resetValidation();
+              _recoveryKeyController.clear();
+              _isEncryptedInput = BackupCryptoService.isEncryptedEnvelope(value.trim());
+            }),
+            maxLines: 5,
+            minLines: 3,
+            autocorrect: false,
+            enableSuggestions: false,
+            decoration: const InputDecoration(
+              labelText: 'Backup Archive JSON *',
+              border: OutlineInputBorder(),
+            ),
+          ),
+        ],
+        TextButton(
+          onPressed: _busy ? null : () => setState(() {
+            _resetInput();
+            _legacy = !_legacy;
+          }),
+          child: Text(_legacy ? 'Use .domora file' : 'Import legacy JSON'),
         ),
-        const SizedBox(height: 8),
 
-        // Helper Buttons
-        Row(
-          mainAxisAlignment: MainAxisAlignment.end,
-          children: [
-            TextButton.icon(
-              onPressed: () async {
-                final data = await Clipboard.getData(Clipboard.kTextPlain);
-                if (data != null && data.text != null) {
-                  _restoreController.text = data.text!;
-                  setState(() => _validationResult = null);
-                }
-              },
-              icon: const Icon(Icons.paste, size: 16),
-              label: const Text('Paste'),
+        // Encrypted Envelope Recovery Key Input
+        if (_isEncryptedInput) ...[
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: context.surfaceCard,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: context.borderSubtle),
             ),
-            const SizedBox(width: 8),
-            TextButton.icon(
-              onPressed: () {
-                _restoreController.clear();
-                setState(() => _validationResult = null);
-              },
-              icon: const Icon(Icons.clear, size: 16),
-              label: const Text('Clear'),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.lock_outline, size: 16, color: context.brandAccent),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'Encrypted archive detected (AES-256-GCM)',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: context.brandAccent,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  key: const Key('restore_recovery_key_field'),
+                  controller: _recoveryKeyController,
+                  enabled: !_busy,
+                  onChanged: (_) => setState(_resetValidation),
+                  maxLines: 3,
+                  minLines: 2,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  style: TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 13,
+                    color: context.textPrimary,
+                  ),
+                  decoration: InputDecoration(
+                    labelText: '12-Word Recovery Key *',
+                    hintText: 'Enter your 12 recovery words separated by spaces...',
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                    alignLabelWithHint: true,
+                  ),
+                ),
+              ],
             ),
-          ],
-        ),
-        const SizedBox(height: 8),
+          ),
+        ],
+        const SizedBox(height: 10),
 
         // Validate Button
         OutlinedButton.icon(
-          onPressed: _isValidating ? null : _handleValidate,
+          key: const Key('validate_archive_button'),
+          onPressed: _busy || (_legacy ? _restoreController.text.trim().isEmpty : _archive == null)
+              ? null
+              : _handleValidate,
           style: OutlinedButton.styleFrom(
+            foregroundColor: context.textPrimary,
+            side: BorderSide(color: context.borderSubtle, width: 1.5),
             padding: const EdgeInsets.symmetric(vertical: 12),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
           ),
@@ -631,7 +633,13 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
               : const Icon(Icons.rule_outlined, size: 18),
-          label: Text(_isValidating ? 'Validating Payload...' : 'Validate Archive Integrity'),
+          label: Text(
+            _isValidating
+                ? (_isEncryptedInput ? 'Decrypting & Validating...' : 'Validating Payload...')
+                : (_isEncryptedInput
+                    ? 'Decrypt & Validate Archive'
+                    : 'Validate Archive Integrity'),
+          ),
         ),
 
         // Validation Results Card
@@ -641,7 +649,7 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
             Container(
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
-                color: AppColors.statusSuccessFill,
+                color: successFill,
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(color: AppColors.statusSuccessStroke.withValues(alpha: 0.4)),
               ),
@@ -656,25 +664,33 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
                         size: 20,
                       ),
                       const SizedBox(width: 8),
-                      const Text(
-                        'Archive Integrity Verified',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w600,
-                          fontSize: 14,
-                          color: AppColors.statusSuccessText,
+                      Expanded(
+                        child: Text(
+                          'Archive Integrity Verified',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w600,
+                            fontSize: 14,
+                            color: successText,
+                          ),
                         ),
                       ),
-                      const Spacer(),
                       Text(
                         'Format v${_validationResult!.manifest!.version}',
-                        style: AppTypography.caption.copyWith(fontWeight: FontWeight.w600),
+                        style: AppTypography.caption.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: context.textSecondary,
+                        ),
                       ),
                     ],
                   ),
                   const SizedBox(height: 8),
                   Text(
                     'Workspace: ${_validationResult!.manifest!.workspaceName}',
-                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 13,
+                      color: context.textPrimary,
+                    ),
                   ),
                   const SizedBox(height: 4),
                   Text(
@@ -683,7 +699,7 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
                     '${_validationResult!.manifest!.counts.tasks} tasks, '
                     '${_validationResult!.manifest!.counts.bills} bills, '
                     '${_validationResult!.manifest!.counts.expenses} expenses)',
-                    style: AppTypography.caption,
+                    style: AppTypography.caption.copyWith(color: context.textSecondary),
                   ),
                   const SizedBox(height: 12),
                   // Clear existing checkbox
@@ -692,23 +708,27 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
                       Checkbox(
                         value: _clearExistingOnRestore,
                         activeColor: AppColors.brandPrimary,
-                        onChanged: (val) {
+                        onChanged: _busy ? null : (val) {
                           setState(() {
                             _clearExistingOnRestore = val ?? true;
                           });
                         },
                       ),
-                      const Expanded(
+                      Expanded(
                         child: Text(
                           'Replace existing workspace data completely',
-                          style: TextStyle(fontSize: 13),
+                          style: TextStyle(fontSize: 13, color: context.textPrimary),
                         ),
                       ),
                     ],
                   ),
                   const SizedBox(height: 12),
+                  if (_restoreError != null)
+                    Text(_restoreError!, style: TextStyle(color: dangerText)),
                   ElevatedButton.icon(
-                    onPressed: _isRestoring ? null : _confirmAndRestore,
+                    onPressed: _retryKeySave && !_isRestoring
+                        ? _restoreVault
+                        : _busy ? null : _confirmAndRestore,
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppColors.statusDangerStroke,
                       foregroundColor: Colors.white,
@@ -726,7 +746,7 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
                           )
                         : const Icon(Icons.restore, size: 20),
                     label: Text(
-                      _isRestoring ? 'Restoring...' : 'Restore Vault Now',
+                      _isRestoring ? 'Restoring...' : _retryKeySave ? 'Retry saving key' : 'Restore Vault Now',
                       style: const TextStyle(fontWeight: FontWeight.w600),
                     ),
                   ),
@@ -737,7 +757,7 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
             Container(
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
-                color: AppColors.statusDangerFill,
+                color: dangerFill,
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(color: AppColors.statusDangerStroke.withValues(alpha: 0.4)),
               ),
@@ -756,18 +776,18 @@ class _BackupSheetState extends ConsumerState<BackupSheet> {
                       children: [
                         Text(
                           'Archive Rejected: ${_validationResult!.status.name.toUpperCase()}',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontWeight: FontWeight.w700,
                             fontSize: 13,
-                            color: AppColors.statusDangerText,
+                            color: dangerText,
                           ),
                         ),
                         const SizedBox(height: 4),
                         Text(
                           _validationResult!.errorMessage ?? 'Unknown validation failure.',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 12,
-                            color: AppColors.statusDangerText,
+                            color: dangerText,
                           ),
                         ),
                       ],
@@ -798,6 +818,8 @@ class _TabButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final selectedBg = context.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary;
+
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(12),
@@ -805,10 +827,10 @@ class _TabButton extends StatelessWidget {
         duration: const Duration(milliseconds: 150),
         padding: const EdgeInsets.symmetric(vertical: 10),
         decoration: BoxDecoration(
-          color: isSelected ? AppColors.brandPrimary : AppColors.surfaceCard,
+          color: isSelected ? selectedBg : context.surfaceCard,
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
-            color: isSelected ? AppColors.brandPrimary : AppColors.borderSubtle,
+            color: isSelected ? selectedBg : context.borderSubtle,
           ),
         ),
         child: Row(
@@ -817,15 +839,18 @@ class _TabButton extends StatelessWidget {
             Icon(
               icon,
               size: 16,
-              color: isSelected ? Colors.white : AppColors.textSecondary,
+              color: isSelected ? Colors.white : context.textSecondary,
             ),
             const SizedBox(width: 6),
-            Text(
-              title,
-              style: TextStyle(
-                fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
-                fontSize: 13,
-                color: isSelected ? Colors.white : AppColors.textSecondary,
+            Flexible(
+              child: Text(
+                title,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+                  fontSize: 13,
+                  color: isSelected ? Colors.white : context.textSecondary,
+                ),
               ),
             ),
           ],
@@ -847,16 +872,16 @@ class _MetricPill extends StatelessWidget {
       children: [
         Text(
           value,
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 18,
             fontWeight: FontWeight.w700,
-            color: AppColors.brandPrimary,
+            color: context.brandAccent,
           ),
         ),
         const SizedBox(height: 2),
         Text(
           label,
-          style: AppTypography.caption.copyWith(color: AppColors.textTertiary),
+          style: AppTypography.caption.copyWith(color: context.textTertiary),
         ),
       ],
     );
@@ -870,19 +895,22 @@ class _SanctuaryStatusTag extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = context.isDarkMode;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
-        color: AppColors.brandAccentSage,
+        color: isDark ? AppTheme.darkSurfaceContainerLow : AppColors.brandAccentSage,
         borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: AppColors.brandAccentBorder),
+        border: Border.all(
+          color: isDark ? AppTheme.darkBorderSubtle : AppColors.brandAccentBorder,
+        ),
       ),
       child: Text(
         label,
-        style: const TextStyle(
+        style: TextStyle(
           fontSize: 11,
           fontWeight: FontWeight.w600,
-          color: AppColors.brandPrimary,
+          color: context.brandAccent,
         ),
       ),
     );

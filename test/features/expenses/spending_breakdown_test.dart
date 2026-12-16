@@ -13,6 +13,7 @@ import 'package:domora/features/expenses/presentation/spending_breakdown_sheet.d
 import 'package:domora/features/records/data/record_repository_impl.dart';
 import 'package:domora/features/records/domain/record.dart';
 import 'package:domora/features/tasks/data/task_repository_impl.dart';
+import 'package:domora/features/today/presentation/activity_history_screen.dart';
 import 'package:domora/features/today/presentation/today_screen.dart';
 import 'package:domora/features/vault/data/document_repository_impl.dart';
 import 'package:domora/features/workspaces/data/workspace_repository_impl.dart';
@@ -706,6 +707,81 @@ void main() {
 
         expect(find.byKey(const Key('spending_breakdown_error')), findsOneWidget);
         expect(find.text('Retry'), findsOneWidget);
+
+        await flush(tester);
+      },
+    );
+
+    testWidgets(
+      'tapping View All Transactions dismisses SpendingBreakdownSheet and opens ActivityHistoryScreen on Transactions filter',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final now = DateTime.now();
+        final todayUtc = DateTime.utc(now.year, now.month, now.day);
+
+        await expenseRepo.createExpenseRecord(
+          record: Record(
+            id: 'exp-groceries-1',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            categoryId: 'cat-sub-bill',
+            recordType: 'expense',
+            title: 'Weekly Groceries',
+            createdAt: todayUtc,
+            updatedAt: todayUtc,
+          ),
+          expense: ExpenseItem(
+            recordId: 'exp-groceries-1',
+            amountMinor: 245000,
+            transactionDate: todayUtc,
+            expenseCategory: 'utility',
+          ),
+        );
+
+        await tester.pumpWidget(
+          buildApp(
+            Scaffold(
+              body: Builder(
+                builder: (context) => Center(
+                  child: ElevatedButton(
+                    key: const Key('open_spending_sheet_button'),
+                    onPressed: () {
+                      showModalBottomSheet<void>(
+                        context: context,
+                        isScrollControlled: true,
+                        backgroundColor: Colors.transparent,
+                        builder: (_) => const SpendingBreakdownSheet(),
+                      );
+                    },
+                    child: const Text('Open Breakdown'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('open_spending_sheet_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('spending_breakdown_sheet')), findsOneWidget);
+        final viewAllButton = find.byKey(const Key('spending_view_all_transactions_button'));
+        expect(viewAllButton, findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        await tester.tap(viewAllButton);
+        await tester.pumpAndSettle();
+
+        // Modal sheet is dismissed and ActivityHistoryScreen opens on Transactions filter
+        expect(find.byKey(const Key('spending_breakdown_sheet')), findsNothing);
+        expect(find.byType(ActivityHistoryScreen), findsOneWidget);
+        expect(find.text('Transaction History'), findsOneWidget);
+        expect(find.byKey(const Key('transactions_summary_card')), findsOneWidget);
+        expect(find.text('Weekly Groceries'), findsOneWidget);
+        expect(tester.takeException(), isNull);
 
         await flush(tester);
       },

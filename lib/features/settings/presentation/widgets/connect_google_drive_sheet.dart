@@ -21,7 +21,11 @@ class ConnectGoogleDriveConfirmationSheet extends ConsumerStatefulWidget {
   const ConnectGoogleDriveConfirmationSheet({
     super.key,
     this.webSignInButtonBuilder,
+    this.forRestore = false,
   });
+
+  /// Authenticate for a download without enrolling the user in cloud backups.
+  final bool forRestore;
 
   /// Optional builder override for the Web Google Sign-In button (used in tests).
   final WidgetBuilder? webSignInButtonBuilder;
@@ -137,9 +141,11 @@ class _ConnectGoogleDriveConfirmationSheetState
 
     try {
       ref.read(googleAuthServiceProvider).recordSignedInAccount(account);
-      final prefs = ref.read(appPreferencesProvider);
-      await prefs.setGoogleAccountEmail(account.email);
-      await prefs.setGoogleDriveBackupEnabled(true);
+      if (!widget.forRestore) {
+        final prefs = ref.read(appPreferencesProvider);
+        await prefs.setGoogleAccountEmail(account.email);
+        await prefs.setGoogleDriveBackupEnabled(true);
+      }
       if (mounted) {
         Navigator.pop(context, true);
       }
@@ -164,6 +170,7 @@ class _ConnectGoogleDriveConfirmationSheetState
     final authService = ref.read(googleAuthServiceProvider);
 
     final account = await authService.signIn();
+    if (!mounted) return;
     if (account != null) {
       await _completeSignIn(account);
       return;
@@ -394,12 +401,14 @@ class _ConnectGoogleDriveConfirmationSheetState
 
               // Headline & Subtext
               Text(
-                'Back up to Google Drive?',
+                widget.forRestore ? 'Connect to Google Drive' : 'Back up to Google Drive?',
                 style: AppTypography.pageHeader.copyWith(color: context.textPrimary),
               ),
               const SizedBox(height: 6),
               Text(
-                'Keep household records safely synced across devices while preserving full end-to-end privacy.',
+                widget.forRestore
+                    ? 'Choose the account used for your backup. Restoring won’t turn on new backups.'
+                    : 'Keep household records safely synced across devices while preserving full end-to-end privacy.',
                 style: AppTypography.bodySecondary.copyWith(color: context.textSecondary),
               ),
               const SizedBox(height: 18),
