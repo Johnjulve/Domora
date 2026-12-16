@@ -455,6 +455,125 @@ void main() {
         await flush(tester);
       },
     );
+
+    testWidgets(
+      'deleting a payment log from Payment History removes it and updates Last Paid On and Next Renewal',
+      (tester) async {
+        tester.view.physicalSize = const Size(430, 932);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() => tester.view.resetPhysicalSize());
+
+        final now = DateTime.now();
+        final dueDate = DateTime.utc(now.year, now.month, now.day);
+        await seedBill(
+          id: 'bill-del-history-ui',
+          title: 'Fiber Broadband',
+          utilityType: 'internet',
+          dueDate: dueDate,
+          amountDueMinor: 169900,
+          recurrenceCycle: 'monthly',
+          autoLogPayment: false,
+        );
+
+        final paid = await billRepo.markBillAsPaid(
+          billRecordId: 'bill-del-history-ui',
+          paidAt: dueDate,
+        );
+        final expectedAdvancedDue = BillRecurrenceCycle.monthly.advanceDate(dueDate);
+        expect(paid.bill.dueDate, equals(expectedAdvancedDue));
+
+        await tester.pumpWidget(
+          buildApp(
+            Scaffold(
+              body: BillDetailSheet(item: paid),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.textContaining(isoDate(expectedAdvancedDue)), findsOneWidget);
+        expect(find.text('Last Paid On'), findsOneWidget);
+        final deleteBtnKey = Key('delete_payment_log_${paid.bill.linkedExpenseRecordId}');
+        expect(find.byKey(deleteBtnKey), findsOneWidget);
+
+        await tester.ensureVisible(find.byKey(deleteBtnKey));
+        await tester.tap(find.byKey(deleteBtnKey));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Delete Payment Log?'), findsOneWidget);
+        await tester.tap(find.widgetWithText(ElevatedButton, 'Delete'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('No payments logged yet.'), findsOneWidget);
+        expect(find.text('Last Paid On'), findsNothing);
+        expect(find.text('${isoDate(dueDate)} (Due today)'), findsOneWidget);
+
+        final refreshed = await billRepo.getBillById('bill-del-history-ui');
+        expect(refreshed!.bill.dueDate, equals(dueDate));
+        expect(refreshed.bill.paidAt, isNull);
+
+        await flush(tester);
+      },
+    );
+
+    testWidgets(
+      'Confirm Payment dialog shows already-logged cycle warning and does not advance Next Renewal',
+      (tester) async {
+        tester.view.physicalSize = const Size(430, 932);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() => tester.view.resetPhysicalSize());
+
+        final now = DateTime.now();
+        final yesterday = DateTime.utc(now.year, now.month, now.day).subtract(
+          const Duration(days: 1),
+        );
+        await seedBill(
+          id: 'bill-already-paid-ui',
+          title: 'Home Fiber',
+          utilityType: 'internet',
+          dueDate: yesterday,
+          amountDueMinor: 169900,
+          recurrenceCycle: 'monthly',
+          autoLogPayment: false,
+        );
+        final paidYesterday = await billRepo.markBillAsPaid(
+          billRecordId: 'bill-already-paid-ui',
+          paidAt: yesterday,
+        );
+        final nextDue = paidYesterday.bill.dueDate!;
+
+        await tester.pumpWidget(
+          buildApp(
+            Scaffold(
+              body: BillDetailSheet(item: paidYesterday),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.ensureVisible(find.byKey(const Key('bill_log_payment_button')));
+        await tester.tap(find.byKey(const Key('bill_log_payment_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('bill_already_paid_cycle_warning')), findsOneWidget);
+        expect(
+          find.textContaining('A payment on ${isoDate(yesterday)} is already logged for this cycle.'),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.text('Mark Paid & Log Expense'));
+        await tester.pumpAndSettle();
+
+        final refreshed = await billRepo.getBillById('bill-already-paid-ui');
+        expect(refreshed!.bill.dueDate, equals(nextDue));
+        final linkedExpenses = await (db.select(db.expenses)
+              ..where((e) => e.linkedBillRecordId.equals('bill-already-paid-ui')))
+            .get();
+        expect(linkedExpenses, hasLength(2));
+
+        await flush(tester);
+      },
+    );
   });
 
   group('AddBillSheet Immediate Auto-Log Catch-Up', () {

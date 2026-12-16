@@ -310,9 +310,15 @@ class BillRepositoryImpl implements BillRepository {
 
     if (bill.dueDate != null) {
       final dueDay = _calendarDate(bill.dueDate!);
+      final prevDueDay = _calendarDate(cycle.previousDate(dueDay));
       final isPriorCycleBackfill = !cycle.advanceDate(paidDay).isAfter(dueDay);
+      final isCurrentCycleAlreadyPaid = priorLatestPaidAtUtc != null &&
+          !_calendarDate(priorLatestPaidAtUtc).isBefore(prevDueDay) &&
+          paidDay.isBefore(dueDay);
 
-      if (!isSameOrOlderThanPriorPayment && !isPriorCycleBackfill) {
+      if (!isSameOrOlderThanPriorPayment &&
+          !isPriorCycleBackfill &&
+          !isCurrentCycleAlreadyPaid) {
         var cyclesAdvanced = 0;
         do {
           nextDue = cycle.advanceDate(nextDue!);
@@ -398,10 +404,10 @@ class BillRepositoryImpl implements BillRepository {
           ..where(_db.records.deletedAt.isNull()))
         .get();
 
-    final loggedDateKeys = {
+    final loggedExpenseDays = [
       for (final r in existingExpenses)
-        _formatIsoDate(r.readTable(_db.expenses).transactionDate.toUtc()),
-    };
+        _calendarDate(r.readTable(_db.expenses).transactionDate.toUtc()),
+    ];
 
     var periodStart = _normalizeCalendarDate(billEntity.billingPeriodStart?.toUtc());
     var periodEnd = _normalizeCalendarDate(billEntity.billingPeriodEnd?.toUtc());
@@ -413,7 +419,11 @@ class BillRepositoryImpl implements BillRepository {
 
     while (!cycleDueDate.isAfter(referenceDay) && cyclesProcessed < maxAutoLogCyclesPerRun) {
       final dateKey = _formatIsoDate(cycleDueDate);
-      if (!loggedDateKeys.contains(dateKey)) {
+      final prevCycleDay = _calendarDate(cycle.previousDate(cycleDueDate));
+      final alreadyPaidInCycle = loggedExpenseDays.any(
+        (expDay) => expDay.isAfter(prevCycleDay) && !expDay.isAfter(cycleDueDate),
+      );
+      if (!alreadyPaidInCycle) {
         final expenseId = await _insertLinkedBillExpense(
           _BillPaymentExpense(
             workspaceId: rec.workspaceId,
@@ -429,7 +439,7 @@ class BillRepositoryImpl implements BillRepository {
             linkedAssetRecordId: billEntity.linkedAssetRecordId,
           ),
         );
-        loggedDateKeys.add(dateKey);
+        loggedExpenseDays.add(cycleDueDate);
         lastExpenseId = expenseId;
         lastLoggedDueDate = cycleDueDate;
         newlyLogged++;
@@ -591,6 +601,89 @@ class BillRepositoryImpl implements BillRepository {
           ),
         );
       }).toList();
+    });
+  }
+
+  @override
+  Future<RecordWithBill?> deleteBillPaymentLog({
+    required String billRecordId,
+    required String expenseRecordId,
+  }) async {
+    return _db.transaction(() async {
+      final existing = await getBillById(billRecordId);
+      if (existing == null) return null;
+
+      final targetRow = await (_db.select(_db.records).join([
+        innerJoin(_db.expenses, _db.expenses.recordId.equalsExp(_db.records.id)),
+      ])
+            ..where(_db.records.id.equals(expenseRecordId))
+            ..where(_db.records.recordType.equals('expense'))
+            ..where(_db.records.deletedAt.isNull())
+            ..where(_db.expenses.linkedBillRecordId.equals(billRecordId))
+            ..limit(1))
+          .getSingleOrNull();
+
+      if (targetRow == null) return existing;
+
+      final deletedExpense = targetRow.readTable(_db.expenses);
+      final nowUtc = DateTime.now().toUtc();
+
+      await (_db.update(_db.records)..where((r) => r.id.equals(expenseRecordId))).write(
+        RecordsCompanion(
+          deletedAt: Value(nowUtc),
+          updatedAt: Value(nowUtc),
+        ),
+      );
+
+      final remainingLatest = await _getLatestLinkedExpense(billRecordId);
+      final bill = existing.bill;
+
+      DateTime? updatedDueDate = bill.dueDate;
+      DateTime? updatedPeriodStart = bill.billingPeriodStart;
+      DateTime? updatedPeriodEnd = bill.billingPeriodEnd;
+
+      if (bill.isRecurring && bill.dueDate != null) {
+        final cycle = bill.recurrenceCycleEnum;
+        final deletedDay = _calendarDate(deletedExpense.transactionDate.toUtc());
+        final dueDay = _calendarDate(bill.dueDate!);
+        final prevDueDay = _calendarDate(cycle.previousDate(dueDay));
+        final prevPrevDueDay = _calendarDate(cycle.previousDate(prevDueDay));
+
+        final shouldRollbackCycle = remainingLatest == null
+            ? deletedDay.isAfter(prevPrevDueDay)
+            : () {
+                final remainingDay = _calendarDate(remainingLatest.transactionDate.toUtc());
+                return deletedDay.isAfter(remainingDay) && !remainingDay.isAfter(prevPrevDueDay);
+              }();
+
+        if (shouldRollbackCycle) {
+          updatedDueDate = cycle.previousDate(bill.dueDate!);
+          updatedPeriodStart = bill.billingPeriodStart != null
+              ? cycle.previousDate(bill.billingPeriodStart!)
+              : null;
+          updatedPeriodEnd = bill.billingPeriodEnd != null
+              ? cycle.previousDate(bill.billingPeriodEnd!)
+              : null;
+        }
+      }
+
+      await (_db.update(_db.bills)..where((b) => b.recordId.equals(billRecordId))).write(
+        BillsCompanion(
+          paymentStatus: (!bill.isRecurring && remainingLatest == null)
+              ? const Value('unpaid')
+              : const Value.absent(),
+          dueDate: Value(updatedDueDate),
+          billingPeriodStart: Value(updatedPeriodStart),
+          billingPeriodEnd: Value(updatedPeriodEnd),
+          paidAt: Value(remainingLatest?.transactionDate.toUtc()),
+          linkedExpenseRecordId: Value(remainingLatest?.recordId),
+        ),
+      );
+      await (_db.update(_db.records)..where((r) => r.id.equals(billRecordId))).write(
+        RecordsCompanion(updatedAt: Value(nowUtc)),
+      );
+
+      return getBillById(billRecordId);
     });
   }
 

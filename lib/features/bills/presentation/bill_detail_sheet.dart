@@ -14,6 +14,14 @@ String _formatIsoDate(DateTime date) =>
 
 DateTime _calendarDate(DateTime dt) => DateTime.utc(dt.year, dt.month, dt.day);
 
+bool _isCurrentCycleAlreadyPaid(BillItem bill, DateTime paidDate) {
+  if (!bill.isRecurring || bill.dueDate == null || bill.paidAt == null) return false;
+  final paidDay = _calendarDate(paidDate);
+  final dueDay = _calendarDate(bill.dueDate!);
+  final prevDueDay = _calendarDate(bill.recurrenceCycleEnum.previousDate(dueDay));
+  return !_calendarDate(bill.paidAt!).isBefore(prevDueDay) && paidDay.isBefore(dueDay);
+}
+
 bool _isBackfillPayment(BillItem bill, DateTime paidDate) {
   if (!bill.isRecurring) return false;
   final paidDay = _calendarDate(paidDate);
@@ -22,7 +30,7 @@ bool _isBackfillPayment(BillItem bill, DateTime paidDate) {
       !bill.recurrenceCycleEnum.advanceDate(paidDay).isAfter(_calendarDate(dueDate));
   final isSameOrOlderThanLastPaid =
       bill.paidAt != null && !paidDay.isAfter(_calendarDate(bill.paidAt!));
-  return isPriorCycle || isSameOrOlderThanLastPaid;
+  return isPriorCycle || isSameOrOlderThanLastPaid || _isCurrentCycleAlreadyPaid(bill, paidDate);
 }
 
 class BillDetailSheet extends ConsumerStatefulWidget {
@@ -175,6 +183,33 @@ class _BillDetailSheetState extends ConsumerState<BillDetailSheet> {
     );
   }
 
+  Future<void> _handleDeletePaymentLog(
+    RecordWithBill currentItem,
+    RecordWithExpense entry,
+  ) async {
+    final confirmed = await _showConfirmDialog(
+      title: 'Delete Payment Log?',
+      message:
+          'Delete the ${entry.expense.formattedAmount} payment logged on ${_formatIsoDate(entry.expense.transactionDate)}? '
+          'It will be moved to trash and this bill\'s payment history will be updated.',
+      confirmLabel: 'Delete',
+      confirmColor: AppColors.statusDangerStroke,
+    );
+    if (confirmed != true || !mounted) return;
+
+    await _runBillMutation(
+      billRecordId: currentItem.record.id,
+      action: () => ref.read(billRepositoryProvider).deleteBillPaymentLog(
+            billRecordId: currentItem.record.id,
+            expenseRecordId: entry.record.id,
+          ),
+      successMessage:
+          'Deleted payment log (${_formatIsoDate(entry.expense.transactionDate)}) for "${currentItem.record.title}".',
+      errorPrefix: 'Failed to delete payment log',
+      usePrimarySnackBar: false,
+    );
+  }
+
   Future<void> _confirmDelete(RecordWithBill currentItem) async {
     final confirmed = await _showConfirmDialog(
       title: 'Delete Bill',
@@ -272,7 +307,12 @@ class _BillDetailSheetState extends ConsumerState<BillDetailSheet> {
               const SizedBox(height: 16),
               _buildDetailsCard(context, currentItem, statusStyle, relativeDueLabel),
               const SizedBox(height: 16),
-              _BillPaymentHistorySection(billRecordId: record.id),
+              _BillPaymentHistorySection(
+                billRecordId: record.id,
+                onDeleteEntry: _isActionInProgress
+                    ? null
+                    : (entry) => _handleDeletePaymentLog(currentItem, entry),
+              ),
               const SizedBox(height: 20),
               if (!isPaid && !bill.isPaused && !bill.isCancelled) ...[
                 ElevatedButton.icon(
@@ -657,8 +697,12 @@ class _StatusBadgeStyle {
 
 class _BillPaymentHistorySection extends ConsumerWidget {
   final String billRecordId;
+  final ValueChanged<RecordWithExpense>? onDeleteEntry;
 
-  const _BillPaymentHistorySection({required this.billRecordId});
+  const _BillPaymentHistorySection({
+    required this.billRecordId,
+    this.onDeleteEntry,
+  });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -712,7 +756,12 @@ class _BillPaymentHistorySection extends ConsumerWidget {
                 children: [
                   for (var i = 0; i < entries.length; i++) ...[
                     if (i > 0) Divider(height: 14, color: context.borderSubtle),
-                    _PaymentHistoryRow(entry: entries[i]),
+                    _PaymentHistoryRow(
+                      entry: entries[i],
+                      onDelete: onDeleteEntry == null
+                          ? null
+                          : () => onDeleteEntry!(entries[i]),
+                    ),
                   ],
                 ],
               );
@@ -726,8 +775,12 @@ class _BillPaymentHistorySection extends ConsumerWidget {
 
 class _PaymentHistoryRow extends StatelessWidget {
   final RecordWithExpense entry;
+  final VoidCallback? onDelete;
 
-  const _PaymentHistoryRow({required this.entry});
+  const _PaymentHistoryRow({
+    required this.entry,
+    this.onDelete,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -794,6 +847,22 @@ class _PaymentHistoryRow extends StatelessWidget {
           expense.formattedAmount,
           style: AppTypography.cardTitle.copyWith(fontSize: 14, color: context.brandAccent),
         ),
+        const SizedBox(width: 4),
+        IconButton(
+          key: Key('delete_payment_log_${entry.record.id}'),
+          tooltip: 'Delete payment log',
+          visualDensity: VisualDensity.compact,
+          padding: EdgeInsets.zero,
+          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+          icon: Icon(
+            Icons.delete_outline,
+            size: 18,
+            color: context.isDarkMode
+                ? AppColors.statusDangerStroke
+                : AppColors.statusDangerText,
+          ),
+          onPressed: onDelete,
+        ),
       ],
     );
   }
@@ -840,6 +909,7 @@ class _ConfirmBillPaymentDialogState extends State<_ConfirmBillPaymentDialog> {
     final dueDate = bill.dueDate;
     final isLate = dueDate != null &&
         _calendarDate(_selectedPaidDate).isAfter(_calendarDate(dueDate));
+    final isAlreadyPaidThisCycle = _isCurrentCycleAlreadyPaid(bill, _selectedPaidDate);
     final isBackfill = _isBackfillPayment(bill, _selectedPaidDate);
 
     return AlertDialog(
@@ -899,6 +969,28 @@ class _ConfirmBillPaymentDialogState extends State<_ConfirmBillPaymentDialog> {
                 ),
               ),
             ),
+            if (isAlreadyPaidThisCycle && dueDate != null && bill.paidAt != null) ...[
+              const SizedBox(height: 10),
+              Container(
+                key: const Key('bill_already_paid_cycle_warning'),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: context.isDarkMode
+                      ? AppColors.statusWarningStroke.withValues(alpha: 0.18)
+                      : AppColors.statusWarningFill,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  'A payment on ${_formatIsoDate(bill.paidAt!)} is already logged for this cycle. '
+                  'Logging another payment before ${_formatIsoDate(dueDate)} will save it to history without advancing the next due date.',
+                  style: AppTypography.caption.copyWith(
+                    color: context.isDarkMode
+                        ? AppColors.statusWarningStroke
+                        : AppColors.statusWarningText,
+                  ),
+                ),
+              ),
+            ],
             if (isLate) ...[
               const SizedBox(height: 10),
               Container(

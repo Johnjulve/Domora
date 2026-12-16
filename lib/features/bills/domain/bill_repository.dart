@@ -45,6 +45,14 @@ abstract class BillRepository {
   /// Watches active linked payment expenses for [billRecordId], newest first.
   Stream<List<RecordWithExpense>> watchPaymentHistoryForBill(String billRecordId);
 
+  /// Atomically soft-deletes a linked payment expense for [billRecordId],
+  /// restores `paidAt` / `linkedExpenseRecordId` to the remaining latest payment,
+  /// and rolls back the bill's status or recurring cycle when appropriate.
+  Future<RecordWithBill?> deleteBillPaymentLog({
+    required String billRecordId,
+    required String expenseRecordId,
+  });
+
   /// Fetches a single bill record by universal record ID.
   Future<RecordWithBill?> getBillById(String recordId);
 
