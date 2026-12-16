@@ -2,19 +2,46 @@ import '../../records/domain/record.dart';
 import 'expense_item.dart';
 
 typedef PmsSchedule = ({int targetMileage, DateTime dueDate});
+typedef PmsMaintenanceAnchor = ({int odometerReading, DateTime serviceDate});
 
-/// Keep the reminder and vehicle targets together. A historical service or
-/// a proposal that moves either target backwards cannot replace the schedule.
-PmsSchedule? nextPmsForService(Asset asset, int mileage, DateTime serviceDate) {
-  if (asset.odometerReading != null && mileage < asset.odometerReading!) return null;
-
+/// Keep the reminder and vehicle targets together.
+/// When no prior maintenance log exists yet ([latestMaintenanceLog] is null),
+/// the first recorded service establishes the schedule even if it is below the
+/// vehicle's initial unlogged odometer or baseline targets.
+/// Once at least one maintenance log exists, an older/lower-mileage log or a
+/// proposal that moves either target backwards cannot replace the schedule.
+PmsSchedule? nextPmsForService(
+  Asset asset,
+  int mileage,
+  DateTime serviceDate, {
+  PmsMaintenanceAnchor? latestMaintenanceLog,
+}) {
   final targetMileage = mileage + (asset.pmsDistanceIntervalKm ?? 5000);
   final dueDate = _addCalendarMonths(serviceDate, asset.pmsTimeIntervalMonths ?? 6);
+
+  if (latestMaintenanceLog == null) {
+    return (targetMileage: targetMileage, dueDate: dueDate);
+  }
+
+  final localService = serviceDate.toLocal();
+  final localLatest = latestMaintenanceLog.serviceDate.toLocal();
+  final serviceDay = DateTime(localService.year, localService.month, localService.day);
+  final latestDay = DateTime(localLatest.year, localLatest.month, localLatest.day);
+  if (mileage < latestMaintenanceLog.odometerReading || serviceDay.isBefore(latestDay)) {
+    return null;
+  }
+
   final previousMileage = asset.nextPmsOdometerTarget;
   final previousDate = asset.nextPmsDueDate;
+  final localDue = dueDate.toLocal();
+  final dueDay = DateTime(localDue.year, localDue.month, localDue.day);
+  final localPrev = previousDate?.toLocal();
+  final prevDay = localPrev == null
+      ? null
+      : DateTime(localPrev.year, localPrev.month, localPrev.day);
   if ((previousMileage != null && targetMileage < previousMileage) ||
-      (previousDate != null && dueDate.isBefore(previousDate)) ||
-      (previousMileage == targetMileage && previousDate?.isAtSameMomentAs(dueDate) == true)) {
+      (prevDay != null && dueDay.isBefore(prevDay)) ||
+      (previousMileage == targetMileage && prevDay == dueDay)) {
     return null;
   }
   return (targetMileage: targetMileage, dueDate: dueDate);
@@ -36,9 +63,22 @@ abstract class ExpenseRepository {
     required ExpenseItem expense,
   });
 
+  /// Returns the latest active maintenance log with an odometer reading for [assetRecordId],
+  /// optionally excluding [excludeExpenseRecordId].
+  Future<PmsMaintenanceAnchor?> getLatestMaintenanceAnchor(
+    String assetRecordId, {
+    String? excludeExpenseRecordId,
+  });
+
   /// Creates and links a reminder and advances the vehicle targets atomically.
   /// Returns false if the confirmed schedule is stale or already applied.
-  Future<bool> scheduleNextPms(String expenseRecordId, PmsSchedule confirmed);
+  Future<bool> scheduleNextPms(
+    String expenseRecordId,
+    PmsSchedule confirmed, {
+    int? expectedAssetNextPmsOdometerTarget,
+    DateTime? expectedAssetNextPmsDueDate,
+    bool checkConcurrentAssetTargetChange = false,
+  });
 
   /// Links an existing active task record to an active expense record atomically.
   Future<void> linkTaskToExpense({

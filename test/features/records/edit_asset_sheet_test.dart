@@ -5,6 +5,7 @@ import 'package:domora/core/theme/app_theme.dart';
 import 'package:domora/features/bills/data/bill_repository_impl.dart';
 import 'package:domora/features/categories/data/category_repository_impl.dart';
 import 'package:domora/features/expenses/data/expense_repository_impl.dart';
+import 'package:domora/features/expenses/domain/expense_item.dart';
 import 'package:domora/features/records/data/record_repository_impl.dart';
 import 'package:domora/features/records/domain/record.dart';
 import 'package:domora/features/records/presentation/records_screen.dart';
@@ -413,6 +414,248 @@ void main() {
         expect(refreshed?.asset?.odometerReading, 0);
         expect(refreshed?.asset?.nextPmsOdometerTarget, 1000);
         expect(find.textContaining('1,000 km'), findsWidgets);
+
+        await flush(tester);
+      },
+    );
+
+    testWidgets(
+      'editing current vehicle odometer preserves log-based Next PMS targets when a maintenance log exists',
+      (tester) async {
+        tester.view.physicalSize = const Size(430, 932);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() => tester.view.resetPhysicalSize());
+
+        final createdAt = DateTime.utc(2025, 12, 1);
+        final logDate = DateTime(2025, 10, 8);
+        final nextDue = DateTime.utc(2026, 4, 8);
+        final created = await recordRepo.createAssetRecord(
+          record: Record(
+            id: 'veh-logged-pms',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            categoryId: 'cat-vehicles',
+            recordType: 'asset',
+            title: 'Honda ADV 160',
+            createdAt: createdAt,
+            updatedAt: createdAt,
+          ),
+          asset: Asset(
+            recordId: 'veh-logged-pms',
+            brand: 'Honda',
+            model: 'ADV 160',
+            condition: 'Good',
+            odometerReading: 1345,
+            pmsDistanceIntervalKm: 1000,
+            pmsTimeIntervalMonths: 6,
+            nextPmsOdometerTarget: 1729,
+            nextPmsDueDate: nextDue,
+          ),
+        );
+        await expenseRepo.createExpenseRecord(
+          record: Record(
+            id: 'exp-logged-pms-1',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'expense',
+            title: '1st PMS',
+            createdAt: logDate.toUtc(),
+            updatedAt: logDate.toUtc(),
+          ),
+          expense: ExpenseItem(
+            recordId: 'exp-logged-pms-1',
+            amountMinor: 85000,
+            transactionDate: logDate,
+            expenseCategory: ExpenseCategory.maintenance.value,
+            linkedAssetRecordId: 'veh-logged-pms',
+            odometerReading: 729,
+          ),
+        );
+
+        await tester.pumpWidget(
+          buildApp(Scaffold(body: AssetDetailSheet(item: created))),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('edit_asset_button')));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('edit_asset_odometer_field')),
+          '1500',
+        );
+        await tester.ensureVisible(find.byKey(const Key('edit_asset_save_button')));
+        await tester.tap(find.byKey(const Key('edit_asset_save_button')));
+        await tester.pumpAndSettle();
+
+        final refreshed = await recordRepo.getRecordWithAsset('veh-logged-pms');
+        expect(refreshed?.asset?.odometerReading, 1500);
+        expect(refreshed?.asset?.nextPmsOdometerTarget, 1729);
+        expect(refreshed?.asset?.nextPmsDueDate, nextDue);
+
+        await flush(tester);
+      },
+    );
+
+    testWidgets(
+      'changing PMS distance/time intervals recalculates Next PMS from latest maintenance log when a maintenance log exists',
+      (tester) async {
+        tester.view.physicalSize = const Size(430, 932);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() => tester.view.resetPhysicalSize());
+
+        final createdAt = DateTime.utc(2025, 12, 1);
+        final logDate = DateTime(2025, 10, 8);
+        final created = await recordRepo.createAssetRecord(
+          record: Record(
+            id: 'veh-logged-recalc',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            categoryId: 'cat-vehicles',
+            recordType: 'asset',
+            title: 'Honda ADV 160',
+            createdAt: createdAt,
+            updatedAt: createdAt,
+          ),
+          asset: Asset(
+            recordId: 'veh-logged-recalc',
+            brand: 'Honda',
+            model: 'ADV 160',
+            condition: 'Good',
+            odometerReading: 1500,
+            pmsDistanceIntervalKm: 1000,
+            pmsTimeIntervalMonths: 6,
+            nextPmsOdometerTarget: 1729,
+            nextPmsDueDate: DateTime.utc(2026, 4, 8),
+          ),
+        );
+        await expenseRepo.createExpenseRecord(
+          record: Record(
+            id: 'exp-logged-recalc-1',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'expense',
+            title: '1st PMS',
+            createdAt: logDate.toUtc(),
+            updatedAt: logDate.toUtc(),
+          ),
+          expense: ExpenseItem(
+            recordId: 'exp-logged-recalc-1',
+            amountMinor: 85000,
+            transactionDate: logDate,
+            expenseCategory: ExpenseCategory.maintenance.value,
+            linkedAssetRecordId: 'veh-logged-recalc',
+            odometerReading: 729,
+          ),
+        );
+
+        await tester.pumpWidget(
+          buildApp(Scaffold(body: AssetDetailSheet(item: created))),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('edit_asset_button')));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('edit_asset_pms_distance_field')),
+          '1500',
+        );
+        await tester.ensureVisible(find.byKey(const Key('edit_asset_pms_time_dropdown')));
+        await tester.tap(find.byKey(const Key('edit_asset_pms_time_dropdown')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('3 months').last);
+        await tester.pumpAndSettle();
+
+        await tester.ensureVisible(find.byKey(const Key('edit_asset_save_button')));
+        await tester.tap(find.byKey(const Key('edit_asset_save_button')));
+        await tester.pumpAndSettle();
+
+        final refreshed = await recordRepo.getRecordWithAsset('veh-logged-recalc');
+        expect(refreshed?.asset?.odometerReading, 1500);
+        expect(refreshed?.asset?.pmsDistanceIntervalKm, 1500);
+        expect(refreshed?.asset?.pmsTimeIntervalMonths, 3);
+        expect(refreshed?.asset?.nextPmsOdometerTarget, 2229);
+        expect(refreshed?.asset?.nextPmsDueDate?.toLocal(), DateTime(2026, 1, 8));
+
+        await flush(tester);
+      },
+    );
+
+    testWidgets(
+      'clearing PMS distance and time intervals clears Next PMS targets even when a maintenance log exists',
+      (tester) async {
+        tester.view.physicalSize = const Size(430, 932);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() => tester.view.resetPhysicalSize());
+
+        final createdAt = DateTime.utc(2025, 12, 1);
+        final logDate = DateTime(2025, 10, 8);
+        final created = await recordRepo.createAssetRecord(
+          record: Record(
+            id: 'veh-logged-clear',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            categoryId: 'cat-vehicles',
+            recordType: 'asset',
+            title: 'Honda ADV 160',
+            createdAt: createdAt,
+            updatedAt: createdAt,
+          ),
+          asset: Asset(
+            recordId: 'veh-logged-clear',
+            brand: 'Honda',
+            model: 'ADV 160',
+            condition: 'Good',
+            odometerReading: 1500,
+            pmsDistanceIntervalKm: 1000,
+            pmsTimeIntervalMonths: 6,
+            nextPmsOdometerTarget: 1729,
+            nextPmsDueDate: DateTime(2026, 4, 8).toUtc(),
+          ),
+        );
+        await expenseRepo.createExpenseRecord(
+          record: Record(
+            id: 'exp-logged-clear-1',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'expense',
+            title: '1st PMS',
+            createdAt: logDate.toUtc(),
+            updatedAt: logDate.toUtc(),
+          ),
+          expense: ExpenseItem(
+            recordId: 'exp-logged-clear-1',
+            amountMinor: 85000,
+            transactionDate: logDate,
+            expenseCategory: ExpenseCategory.maintenance.value,
+            linkedAssetRecordId: 'veh-logged-clear',
+            odometerReading: 729,
+          ),
+        );
+
+        await tester.pumpWidget(
+          buildApp(Scaffold(body: AssetDetailSheet(item: created))),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('edit_asset_button')));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('edit_asset_pms_distance_field')),
+          '',
+        );
+        await tester.ensureVisible(find.byKey(const Key('edit_asset_pms_time_dropdown')));
+        await tester.tap(find.byKey(const Key('edit_asset_pms_time_dropdown')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('None').last);
+        await tester.pumpAndSettle();
+
+        await tester.ensureVisible(find.byKey(const Key('edit_asset_save_button')));
+        await tester.tap(find.byKey(const Key('edit_asset_save_button')));
+        await tester.pumpAndSettle();
+
+        final refreshed = await recordRepo.getRecordWithAsset('veh-logged-clear');
+        expect(refreshed?.asset?.odometerReading, 1500);
+        expect(refreshed?.asset?.pmsDistanceIntervalKm, isNull);
+        expect(refreshed?.asset?.pmsTimeIntervalMonths, isNull);
+        expect(refreshed?.asset?.nextPmsOdometerTarget, isNull);
+        expect(refreshed?.asset?.nextPmsDueDate, isNull);
 
         await flush(tester);
       },

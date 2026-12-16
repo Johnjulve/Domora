@@ -8,6 +8,7 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/theme/app_typography.dart';
 import '../../../../core/utils/currency_formatter.dart';
+import '../../../expenses/domain/expense_repository.dart';
 import '../../domain/record.dart';
 import 'record_section_card.dart';
 
@@ -190,12 +191,12 @@ class _EditAssetSheetState extends ConsumerState<EditAssetSheet> {
   String _formatIsoDate(DateTime d) =>
       '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
-  DateTime _addCalendarMonths(DateTime fromUtc, int months) {
-    final targetYear = fromUtc.year + (fromUtc.month + months - 1) ~/ 12;
-    final targetMonth = (fromUtc.month + months - 1) % 12 + 1;
-    final maxDays = DateTime.utc(targetYear, targetMonth + 1, 0).day;
-    final targetDay = fromUtc.day > maxDays ? maxDays : fromUtc.day;
-    return DateTime.utc(targetYear, targetMonth, targetDay);
+  DateTime _addCalendarMonths(DateTime fromLocal, int months) {
+    final targetYear = fromLocal.year + (fromLocal.month + months - 1) ~/ 12;
+    final targetMonth = (fromLocal.month + months - 1) % 12 + 1;
+    final maxDays = DateTime(targetYear, targetMonth + 1, 0).day;
+    final targetDay = fromLocal.day > maxDays ? maxDays : fromLocal.day;
+    return DateTime(targetYear, targetMonth, targetDay);
   }
 
   Future<void> _pickCalendarDate({
@@ -255,17 +256,53 @@ class _EditAssetSheetState extends ConsumerState<EditAssetSheet> {
     return map;
   }
 
-  DateTime? _computeNextPmsDueDate(Asset? existingAsset) {
+  int? _computeNextPmsOdometerTarget(
+    Asset? existingAsset,
+    int? parsedOdometer,
+    int? parsedPmsDistance,
+    PmsMaintenanceAnchor? latestMaintenanceLog,
+  ) {
+    if (!_isVehicle || parsedPmsDistance == null || parsedPmsDistance <= 0) {
+      return null;
+    }
+    if (latestMaintenanceLog != null) {
+      final distanceChanged = parsedPmsDistance != existingAsset?.pmsDistanceIntervalKm;
+      if (distanceChanged || existingAsset?.nextPmsOdometerTarget == null) {
+        return latestMaintenanceLog.odometerReading + parsedPmsDistance;
+      }
+      return existingAsset!.nextPmsOdometerTarget;
+    }
+    return (parsedOdometer != null && parsedOdometer >= 0)
+        ? parsedOdometer + parsedPmsDistance
+        : null;
+  }
+
+  DateTime? _computeNextPmsDueDate(
+    Asset? existingAsset,
+    PmsMaintenanceAnchor? latestMaintenanceLog,
+  ) {
     if (!_isVehicle || _pmsTimeMonths == null) return null;
     final monthsChanged = _pmsTimeMonths != existingAsset?.pmsTimeIntervalMonths;
+    if (latestMaintenanceLog != null) {
+      if (monthsChanged || existingAsset?.nextPmsDueDate == null) {
+        final anchorDate = latestMaintenanceLog.serviceDate.toLocal();
+        return _addCalendarMonths(
+          DateTime(anchorDate.year, anchorDate.month, anchorDate.day),
+          _pmsTimeMonths!,
+        );
+      }
+      return existingAsset!.nextPmsDueDate;
+    }
     if (monthsChanged || existingAsset?.nextPmsDueDate == null) {
       final now = DateTime.now();
-      return _addCalendarMonths(DateTime.utc(now.year, now.month, now.day), _pmsTimeMonths!);
+      return _addCalendarMonths(DateTime(now.year, now.month, now.day), _pmsTimeMonths!);
     }
     return existingAsset!.nextPmsDueDate;
   }
 
-  ({Record record, Asset asset}) _buildUpdatedRecordAndAsset() {
+  ({Record record, Asset asset}) _buildUpdatedRecordAndAsset({
+    PmsMaintenanceAnchor? latestMaintenanceLog,
+  }) {
     final existingRecord = widget.item.record;
     final existingAsset = widget.item.asset;
     final description = _isFamily
@@ -280,13 +317,12 @@ class _EditAssetSheetState extends ConsumerState<EditAssetSheet> {
 
     final parsedOdometer = _isVehicle ? int.tryParse(_odometerController.text.trim()) : null;
     final parsedPmsDistance = _isVehicle ? int.tryParse(_pmsDistanceController.text.trim()) : null;
-    final nextOdoTarget = (_isVehicle &&
-            parsedOdometer != null &&
-            parsedPmsDistance != null &&
-            parsedOdometer >= 0 &&
-            parsedPmsDistance > 0)
-        ? parsedOdometer + parsedPmsDistance
-        : null;
+    final nextOdoTarget = _computeNextPmsOdometerTarget(
+      existingAsset,
+      parsedOdometer,
+      parsedPmsDistance,
+      latestMaintenanceLog,
+    );
 
     final updatedRecord = Record(
       id: existingRecord.id,
@@ -318,8 +354,8 @@ class _EditAssetSheetState extends ConsumerState<EditAssetSheet> {
       odometerReading: _isVehicle ? parsedOdometer : null,
       pmsDistanceIntervalKm: _isVehicle ? parsedPmsDistance : null,
       pmsTimeIntervalMonths: _isVehicle ? _pmsTimeMonths : null,
-      nextPmsOdometerTarget: _isVehicle ? nextOdoTarget : null,
-      nextPmsDueDate: _computeNextPmsDueDate(existingAsset),
+      nextPmsOdometerTarget: nextOdoTarget,
+      nextPmsDueDate: _computeNextPmsDueDate(existingAsset, latestMaintenanceLog),
     );
 
     return (record: updatedRecord, asset: updatedAsset);
@@ -341,7 +377,14 @@ class _EditAssetSheetState extends ConsumerState<EditAssetSheet> {
     });
 
     try {
-      final updated = _buildUpdatedRecordAndAsset();
+      final latestMaintenanceLog = _isVehicle
+          ? await ref
+              .read(expenseRepositoryProvider)
+              .getLatestMaintenanceAnchor(widget.item.record.id)
+          : null;
+      final updated = _buildUpdatedRecordAndAsset(
+        latestMaintenanceLog: latestMaintenanceLog,
+      );
       await ref.read(recordRepositoryProvider).updateAssetRecord(
             record: updated.record,
             asset: updated.asset,

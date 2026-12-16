@@ -50,12 +50,88 @@ class ExpenseRepositoryImpl implements ExpenseRepository {
   }
 
   @override
-  Future<bool> scheduleNextPms(String expenseRecordId, PmsSchedule confirmed) {
+  Future<PmsMaintenanceAnchor?> getLatestMaintenanceAnchor(
+    String assetRecordId, {
+    String? excludeExpenseRecordId,
+  }) async {
+    final expenseRecords = _db.records;
+    final expensesTable = _db.expenses;
+
+    final query = _db.select(expensesTable).join([
+      innerJoin(expenseRecords, expenseRecords.id.equalsExp(expensesTable.recordId)),
+    ]);
+
+    Expression<bool> predicate = expenseRecords.deletedAt.isNull() &
+        expenseRecords.recordType.equals('expense') &
+        expensesTable.linkedAssetRecordId.equals(assetRecordId) &
+        expensesTable.expenseCategory.equals(ExpenseCategory.maintenance.value) &
+        expensesTable.odometerReading.isNotNull();
+
+    if (excludeExpenseRecordId != null) {
+      predicate = predicate & expenseRecords.id.isNotValue(excludeExpenseRecordId);
+    }
+
+    query.where(predicate);
+
+    final rows = await query.get();
+    if (rows.isEmpty) return null;
+
+    TypedResult latestRow = rows.first;
+    DateTime latestDay = _localCalendarDay(latestRow.readTable(expensesTable).transactionDate);
+    int latestOdometer = latestRow.readTable(expensesTable).odometerReading!;
+    DateTime latestCreatedAt = latestRow.readTable(expenseRecords).createdAt;
+
+    for (var i = 1; i < rows.length; i++) {
+      final candidate = rows[i];
+      final candidateExpense = candidate.readTable(expensesTable);
+      final candidateRecord = candidate.readTable(expenseRecords);
+      final candidateDay = _localCalendarDay(candidateExpense.transactionDate);
+      final candidateOdometer = candidateExpense.odometerReading!;
+      final candidateCreatedAt = candidateRecord.createdAt;
+
+      final dayComparison = candidateDay.compareTo(latestDay);
+      final isNewer = dayComparison > 0 ||
+          (dayComparison == 0 && candidateOdometer > latestOdometer) ||
+          (dayComparison == 0 &&
+              candidateOdometer == latestOdometer &&
+              candidateCreatedAt.isAfter(latestCreatedAt));
+
+      if (isNewer) {
+        latestRow = candidate;
+        latestDay = candidateDay;
+        latestOdometer = candidateOdometer;
+        latestCreatedAt = candidateCreatedAt;
+      }
+    }
+
+    final expenseEntity = latestRow.readTable(expensesTable);
+    return (
+      odometerReading: expenseEntity.odometerReading!,
+      serviceDate: expenseEntity.transactionDate.toLocal(),
+    );
+  }
+
+  DateTime _localCalendarDay(DateTime value) {
+    final local = value.toLocal();
+    return DateTime(local.year, local.month, local.day);
+  }
+
+  @override
+  Future<bool> scheduleNextPms(
+    String expenseRecordId,
+    PmsSchedule confirmed, {
+    int? expectedAssetNextPmsOdometerTarget,
+    DateTime? expectedAssetNextPmsDueDate,
+    bool checkConcurrentAssetTargetChange = false,
+  }) {
     return _db.transaction(() async {
       // The vehicle may have changed while the confirmation dialog was open.
       final expense = await (_db.select(_db.expenses)
             ..where((e) => e.recordId.equals(expenseRecordId)))
           .getSingle();
+      if (expense.linkedTaskRecordId != null) {
+        return false;
+      }
       final assetId = expense.linkedAssetRecordId;
       final mileage = expense.odometerReading;
       if (assetId == null || mileage == null ||
@@ -67,7 +143,34 @@ class ExpenseRepositoryImpl implements ExpenseRepository {
         throw StateError('The vehicle is no longer available.');
       }
       final asset = vehicle.asset!;
-      final proposal = nextPmsForService(asset, mileage, expense.transactionDate.toLocal());
+      if (checkConcurrentAssetTargetChange) {
+        final odoChangedAhead =
+            asset.nextPmsOdometerTarget != expectedAssetNextPmsOdometerTarget &&
+            asset.nextPmsOdometerTarget != null &&
+            asset.nextPmsOdometerTarget! > confirmed.targetMileage;
+        final dateChanged = expectedAssetNextPmsDueDate == null
+            ? asset.nextPmsDueDate != null
+            : (asset.nextPmsDueDate == null ||
+                !asset.nextPmsDueDate!.isAtSameMomentAs(expectedAssetNextPmsDueDate));
+        final dateChangedAhead =
+            dateChanged &&
+            asset.nextPmsDueDate != null &&
+            asset.nextPmsDueDate!.isAfter(confirmed.dueDate);
+        if (odoChangedAhead || dateChangedAhead) {
+          return false;
+        }
+      }
+
+      final latestLog = await getLatestMaintenanceAnchor(
+        assetId,
+        excludeExpenseRecordId: expenseRecordId,
+      );
+      final proposal = nextPmsForService(
+        asset,
+        mileage,
+        expense.transactionDate.toLocal(),
+        latestMaintenanceLog: latestLog,
+      );
       if (proposal == null ||
           proposal.targetMileage != confirmed.targetMileage ||
           !proposal.dueDate.isAtSameMomentAs(confirmed.dueDate)) {

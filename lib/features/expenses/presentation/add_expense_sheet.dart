@@ -275,17 +275,33 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
     if (mounted &&
         asset != null &&
         parsedOdometer != null &&
+        widget.initialTaskRecordId == null &&
         _expenseCategory == ExpenseCategory.maintenance.value) {
-      final schedule = nextPmsForService(asset, parsedOdometer, _transactionDate);
-      if (schedule == null) {
-        skippedPms = true;
-      } else if (await _confirmPms(parsedOdometer, schedule) == true && mounted) {
-        try {
-          scheduledPms = await repo.scheduleNextPms(recordId, schedule);
+      try {
+        final latestLog = await repo.getLatestMaintenanceAnchor(
+          selectedAsset!.record.id,
+          excludeExpenseRecordId: recordId,
+        );
+        final schedule = nextPmsForService(
+          asset,
+          parsedOdometer,
+          _transactionDate,
+          latestMaintenanceLog: latestLog,
+        );
+        if (schedule == null) {
+          skippedPms = true;
+        } else if (mounted && await _confirmPms(parsedOdometer, schedule) == true && mounted) {
+          scheduledPms = await repo.scheduleNextPms(
+            recordId,
+            schedule,
+            expectedAssetNextPmsOdometerTarget: asset.nextPmsOdometerTarget,
+            expectedAssetNextPmsDueDate: asset.nextPmsDueDate,
+            checkConcurrentAssetTargetChange: true,
+          );
           skippedPms = !scheduledPms;
-        } catch (e) {
-          pmsScheduleError = '$e';
         }
+      } catch (e) {
+        pmsScheduleError = '$e';
       }
     }
 
