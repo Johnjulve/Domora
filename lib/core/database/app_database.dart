@@ -74,6 +74,29 @@ class AppDatabase extends _$AppDatabase {
           await m.addColumn(bills, bills.recurrenceCycle);
           await m.addColumn(bills, bills.autoLogPayment);
         }
+        if (from < 11 && from >= 3) {
+          await m.addColumn(tasks, tasks.taskKind);
+          final taskColumns = await customSelect('PRAGMA table_info(tasks)').get();
+          final hasAssetRecordId = taskColumns.any(
+            (row) => row.read<String>('name') == 'asset_record_id',
+          );
+          if (hasAssetRecordId) {
+            await customStatement(
+              "UPDATE tasks SET task_kind = 'pms' "
+              "WHERE asset_record_id IS NOT NULL "
+              "AND record_id IN ("
+              "SELECT id FROM records WHERE record_type = 'task' AND title LIKE 'Next PMS%'"
+              ")",
+            );
+          } else {
+            await customStatement(
+              "UPDATE tasks SET task_kind = 'pms' "
+              "WHERE record_id IN ("
+              "SELECT id FROM records WHERE record_type = 'task' AND title LIKE 'Next PMS%'"
+              ")",
+            );
+          }
+        }
       },
       beforeOpen: (details) async {
         // Enforce SQLite Foreign Key constraints and enable WAL mode for concurrent reliability

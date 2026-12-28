@@ -4,6 +4,7 @@ import 'package:drift/drift.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/database/app_database.dart';
 import '../../bills/domain/bill_item.dart';
+import '../../tasks/domain/task_item.dart';
 import '../domain/backup_manifest.dart';
 import '../domain/backup_repository.dart';
 
@@ -33,49 +34,35 @@ class BackupRepositoryImpl implements BackupRepository {
           ..where((r) => r.workspaceId.equals(workspaceId)))
         .get();
 
-    final recordIds = recordRows.map((r) => r.id).toSet();
-
     // 4. Fetch specialized entities linked to these records
-    final assetRows = recordIds.isEmpty
-        ? <AssetEntity>[]
-        : await (_db.select(_db.assets)
-              ..where((a) => a.recordId.isIn(recordIds)))
-            .get();
+    final assetRows = await (_db.select(_db.assets)
+          ..where((a) => a.recordId.isInQuery(_workspaceRecordIdsSubquery(workspaceId))))
+        .get();
 
-    final taskRows = recordIds.isEmpty
-        ? <TaskEntity>[]
-        : await (_db.select(_db.tasks)
-              ..where((t) => t.recordId.isIn(recordIds)))
-            .get();
+    final taskRows = await (_db.select(_db.tasks)
+          ..where((t) => t.recordId.isInQuery(_workspaceRecordIdsSubquery(workspaceId))))
+        .get();
 
-    final documentRows = recordIds.isEmpty
-        ? <DocumentEntity>[]
-        : await (_db.select(_db.documents)
-              ..where((d) => d.recordId.isIn(recordIds)))
-            .get();
+    final documentRows = await (_db.select(_db.documents)
+          ..where((d) => d.recordId.isInQuery(_workspaceRecordIdsSubquery(workspaceId))))
+        .get();
 
-    final expenseRows = recordIds.isEmpty
-        ? <ExpenseEntity>[]
-        : await (_db.select(_db.expenses)
-              ..where((e) => e.recordId.isIn(recordIds)))
-            .get();
+    final expenseRows = await (_db.select(_db.expenses)
+          ..where((e) => e.recordId.isInQuery(_workspaceRecordIdsSubquery(workspaceId))))
+        .get();
 
-    final billRows = recordIds.isEmpty
-        ? <BillEntity>[]
-        : await (_db.select(_db.bills)
-              ..where((b) => b.recordId.isIn(recordIds)))
-            .get();
+    final billRows = await (_db.select(_db.bills)
+          ..where((b) => b.recordId.isInQuery(_workspaceRecordIdsSubquery(workspaceId))))
+        .get();
 
     // 5. Fetch custom field definitions and values
     final fieldDefRows = await (_db.select(_db.fieldDefinitions)
           ..where((f) => f.workspaceId.equals(workspaceId)))
         .get();
 
-    final fieldValueRows = recordIds.isEmpty
-        ? <FieldValueEntity>[]
-        : await (_db.select(_db.fieldValues)
-              ..where((v) => v.recordId.isIn(recordIds)))
-            .get();
+    final fieldValueRows = await (_db.select(_db.fieldValues)
+          ..where((v) => v.recordId.isInQuery(_workspaceRecordIdsSubquery(workspaceId))))
+        .get();
 
     // 6. Serialize into normalized Map representations
     final workspacesJson = workspaceRows.map((w) => {
@@ -141,6 +128,7 @@ class BackupRepositoryImpl implements BackupRepository {
           'dueDate': t.dueDate?.toIso8601String(),
           'completedAt': t.completedAt?.toIso8601String(),
           'recurrenceRule': t.recurrenceRule,
+          'taskKind': t.taskKind,
           'assetRecordId': t.assetRecordId,
         }).toList();
 
@@ -364,32 +352,26 @@ class BackupRepositoryImpl implements BackupRepository {
       final workspaceId = payload.manifest.workspaceId;
 
       if (clearExisting) {
-        // Find existing records belonging strictly to this workspace
-        final existingRecords = await (_db.select(_db.records)
-              ..where((r) => r.workspaceId.equals(workspaceId)))
-            .get();
-        final existingRecordIds = existingRecords.map((r) => r.id).toSet();
-
-        if (existingRecordIds.isNotEmpty) {
-          await (_db.delete(_db.fieldValues)
-                ..where((v) => v.recordId.isIn(existingRecordIds)))
-              .go();
-          await (_db.delete(_db.bills)
-                ..where((b) => b.recordId.isIn(existingRecordIds)))
-              .go();
-          await (_db.delete(_db.expenses)
-                ..where((e) => e.recordId.isIn(existingRecordIds)))
-              .go();
-          await (_db.delete(_db.documents)
-                ..where((d) => d.recordId.isIn(existingRecordIds)))
-              .go();
-          await (_db.delete(_db.tasks)
-                ..where((t) => t.recordId.isIn(existingRecordIds)))
-              .go();
-          await (_db.delete(_db.assets)
-                ..where((a) => a.recordId.isIn(existingRecordIds)))
-              .go();
-        }
+        // Delete child rows belonging strictly to this workspace via subquery
+        // to avoid SQLite bind-parameter limits on large datasets.
+        await (_db.delete(_db.fieldValues)
+              ..where((v) => v.recordId.isInQuery(_workspaceRecordIdsSubquery(workspaceId))))
+            .go();
+        await (_db.delete(_db.bills)
+              ..where((b) => b.recordId.isInQuery(_workspaceRecordIdsSubquery(workspaceId))))
+            .go();
+        await (_db.delete(_db.expenses)
+              ..where((e) => e.recordId.isInQuery(_workspaceRecordIdsSubquery(workspaceId))))
+            .go();
+        await (_db.delete(_db.documents)
+              ..where((d) => d.recordId.isInQuery(_workspaceRecordIdsSubquery(workspaceId))))
+            .go();
+        await (_db.delete(_db.tasks)
+              ..where((t) => t.recordId.isInQuery(_workspaceRecordIdsSubquery(workspaceId))))
+            .go();
+        await (_db.delete(_db.assets)
+              ..where((a) => a.recordId.isInQuery(_workspaceRecordIdsSubquery(workspaceId))))
+            .go();
 
         await (_db.delete(_db.fieldDefinitions)
               ..where((f) => f.workspaceId.equals(workspaceId)))
@@ -498,7 +480,21 @@ class BackupRepositoryImpl implements BackupRepository {
       }
 
       // 5. Insert Tasks
+      final recordsById = <String, Map<String, dynamic>>{
+        for (final r in payload.records) r['id'] as String: r,
+      };
       for (final t in payload.tasks) {
+        final String? taskKind;
+        if (t.containsKey('taskKind')) {
+          taskKind = t['taskKind'] as String?;
+        } else {
+          final record = recordsById[t['recordId'] as String];
+          final isLegacyPms = t['assetRecordId'] != null &&
+              record != null &&
+              record['recordType'] == 'task' &&
+              (record['title'] as String? ?? '').startsWith('Next PMS');
+          taskKind = isLegacyPms ? TaskItem.pmsKind : null;
+        }
         await _db.into(_db.tasks).insertOnConflictUpdate(
               TasksCompanion(
                 recordId: Value(t['recordId'] as String),
@@ -511,6 +507,7 @@ class BackupRepositoryImpl implements BackupRepository {
                     ? DateTime.parse(t['completedAt'] as String).toUtc()
                     : null),
                 recurrenceRule: Value(t['recurrenceRule'] as String?),
+                taskKind: Value(taskKind),
                 assetRecordId: Value(t['assetRecordId'] as String?),
               ),
             );
@@ -616,6 +613,14 @@ class BackupRepositoryImpl implements BackupRepository {
             );
       }
     });
+  }
+
+  JoinedSelectStatement<HasResultSet, dynamic> _workspaceRecordIdsSubquery(
+    String workspaceId,
+  ) {
+    return _db.selectOnly(_db.records)
+      ..addColumns([_db.records.id])
+      ..where(_db.records.workspaceId.equals(workspaceId));
   }
 
   List<Map<String, dynamic>> _orderCategoriesParentsFirst(

@@ -421,6 +421,15 @@ void main() {
           archived_at INTEGER,
           deleted_at INTEGER
         );
+        CREATE TABLE tasks (
+          record_id TEXT NOT NULL PRIMARY KEY REFERENCES records (id) ON DELETE CASCADE,
+          due_date INTEGER,
+          priority TEXT NOT NULL DEFAULT 'medium',
+          status TEXT NOT NULL DEFAULT 'pending',
+          completed_at INTEGER,
+          recurrence_rule TEXT,
+          asset_record_id TEXT REFERENCES records (id) ON DELETE SET NULL
+        );
         CREATE TABLE bills (
           record_id TEXT NOT NULL PRIMARY KEY REFERENCES records (id) ON DELETE CASCADE,
           utility_type TEXT NOT NULL DEFAULT 'utility',

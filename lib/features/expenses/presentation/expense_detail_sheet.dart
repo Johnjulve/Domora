@@ -33,8 +33,7 @@ class _ExpenseDetailSheetState extends ConsumerState<ExpenseDetailSheet> {
         statusFilter: 'pending',
       );
       for (final t in pendingTasks) {
-        if (t.record.id == expense.linkedTaskRecordId &&
-            t.record.title.startsWith('Next PMS')) {
+        if (t.record.id == expense.linkedTaskRecordId && t.task.isPmsTask) {
           byId[t.record.id] = t;
         }
       }
@@ -58,7 +57,7 @@ class _ExpenseDetailSheetState extends ConsumerState<ExpenseDetailSheet> {
             e.expense.linkedTaskRecordId!,
       };
       for (final t in assetPendingTasks) {
-        if (t.record.title.startsWith('Next PMS') && !claimedTaskIds.contains(t.record.id)) {
+        if (t.task.isPmsTask && !claimedTaskIds.contains(t.record.id)) {
           byId[t.record.id] = t;
         }
       }

@@ -97,6 +97,7 @@ class Tasks extends Table {
   TextColumn get status => text().withDefault(const Constant('pending'))(); // 'pending', 'in_progress', 'completed', 'cancelled'
   DateTimeColumn get completedAt => dateTime().nullable()();
   TextColumn get recurrenceRule => text().nullable()(); // 'none', 'daily', 'weekly', 'monthly', 'yearly'
+  TextColumn get taskKind => text().nullable()(); // e.g. 'pms' for auto-scheduled PMS reminders
   @ReferenceName('tasksForAsset')
   TextColumn get assetRecordId => text().nullable().references(Records, #id, onDelete: KeyAction.setNull)();
 

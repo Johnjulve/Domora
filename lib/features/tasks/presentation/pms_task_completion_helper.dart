@@ -9,7 +9,7 @@ import '../../expenses/presentation/add_expense_sheet.dart';
 import '../domain/task_item.dart';
 
 bool isNextPmsTask(RecordWithTask item) =>
-    item.task.assetRecordId != null && item.record.title.startsWith('Next PMS');
+    item.task.assetRecordId != null && item.task.isPmsTask;
 
 Future<bool> completeTaskWithPmsGuard({
   required BuildContext context,

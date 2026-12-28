@@ -217,7 +217,12 @@ class ExpenseRepositoryImpl implements ExpenseRepository {
           createdAt: now,
           updatedAt: now,
         ),
-        task: TaskItem(recordId: taskId, dueDate: confirmed.dueDate, assetRecordId: assetId),
+        task: TaskItem(
+          recordId: taskId,
+          dueDate: confirmed.dueDate,
+          taskKind: TaskItem.pmsKind,
+          assetRecordId: assetId,
+        ),
       );
       await linkTaskToExpense(expenseRecordId: expenseRecordId, taskRecordId: taskId);
 
@@ -344,7 +349,7 @@ class ExpenseRepositoryImpl implements ExpenseRepository {
             _db.records.deletedAt.isNull() &
             _db.tasks.assetRecordId.equals(assetRecordId) &
             _db.tasks.status.equals('pending') &
-            _db.records.title.like('Next PMS%'),
+            _db.tasks.taskKind.equals(TaskItem.pmsKind),
       );
 
     final remaining = await remainingPmsQuery.get();

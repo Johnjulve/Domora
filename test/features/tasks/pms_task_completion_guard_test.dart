@@ -122,6 +122,7 @@ void main() {
         recordId: taskId,
         dueDate: taskDue,
         status: 'pending',
+        taskKind: TaskItem.pmsKind,
         assetRecordId: vehicleId,
       ),
     );

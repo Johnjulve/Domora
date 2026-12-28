@@ -13,6 +13,7 @@ import 'package:domora/features/records/data/record_repository_impl.dart';
 import 'package:domora/features/records/domain/record.dart';
 import 'package:domora/features/tasks/data/task_repository_impl.dart';
 import 'package:domora/features/tasks/domain/task_item.dart';
+import 'package:domora/features/tasks/presentation/pms_task_completion_helper.dart';
 import 'package:domora/features/vault/data/document_repository_impl.dart';
 import 'package:domora/features/workspaces/data/workspace_repository_impl.dart';
 import 'package:drift/drift.dart' hide isNotNull, isNull;
@@ -267,6 +268,7 @@ void main() {
               ..where((r) => r.id.equals(tasks.single.recordId)))
             .getSingle();
         expect(taskRecord.title, 'Next PMS (1729 km) - Honda V4');
+        expect(tasks.single.taskKind, TaskItem.pmsKind);
         expect(asset.nextPmsDueDate, tasks.single.dueDate);
 
         final expense = await db.select(db.expenses).getSingle();
@@ -631,6 +633,7 @@ void main() {
             recordId: 'task-pms-1',
             dueDate: DateTime.utc(2026, 11, 1),
             status: 'pending',
+            taskKind: TaskItem.pmsKind,
             assetRecordId: 'veh-honda-v4',
           ),
         );
@@ -718,6 +721,7 @@ void main() {
             recordId: 'task-pms-keep',
             dueDate: nextDue,
             status: 'pending',
+            taskKind: TaskItem.pmsKind,
             assetRecordId: 'veh-honda-v4',
           ),
         );
@@ -805,6 +809,7 @@ void main() {
             recordId: 'task-pms-legacy',
             dueDate: DateTime.utc(2026, 11, 1),
             status: 'pending',
+            taskKind: TaskItem.pmsKind,
             assetRecordId: 'veh-honda-v4',
           ),
         );
@@ -902,6 +907,7 @@ void main() {
             recordId: 'task-pms-old',
             dueDate: DateTime.utc(2026, 11, 1),
             status: 'pending',
+            taskKind: TaskItem.pmsKind,
             assetRecordId: 'veh-honda-v4',
           ),
         );
@@ -918,6 +924,7 @@ void main() {
             recordId: 'task-pms-newer',
             dueDate: laterDue,
             status: 'pending',
+            taskKind: TaskItem.pmsKind,
             assetRecordId: 'veh-honda-v4',
           ),
         );
@@ -986,6 +993,7 @@ void main() {
             recordId: 'task-pms-owned-by-b',
             dueDate: nextDue,
             status: 'pending',
+            taskKind: TaskItem.pmsKind,
             assetRecordId: 'veh-honda-v4',
           ),
         );
@@ -1074,6 +1082,7 @@ void main() {
             recordId: 'task-pms-safe',
             dueDate: nextDue,
             status: 'pending',
+            taskKind: TaskItem.pmsKind,
             assetRecordId: 'veh-honda-v4',
           ),
         );
@@ -1119,6 +1128,84 @@ void main() {
         final vehicle = await recordRepo.getRecordWithAsset('veh-honda-v4');
         expect(vehicle?.asset?.nextPmsOdometerTarget, 1729);
         expect(vehicle?.asset?.nextPmsDueDate, nextDue);
+      },
+    );
+
+    test(
+      'renamed PMS task retains taskKind guard for isNextPmsTask and softDeleteExpense',
+      () async {
+        final now = DateTime.utc(2026, 5, 1);
+        final laterDue = DateTime.utc(2027, 2, 1);
+        await seedVehicle(nextPmsOdo: 3000, nextPmsDue: laterDue);
+
+        await taskRepo.createTaskRecord(
+          record: Record(
+            id: 'task-pms-renamed-old',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'task',
+            title: '2k Service Reminder',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          task: TaskItem(
+            recordId: 'task-pms-renamed-old',
+            dueDate: DateTime.utc(2026, 11, 1),
+            status: 'pending',
+            taskKind: TaskItem.pmsKind,
+            assetRecordId: 'veh-honda-v4',
+          ),
+        );
+        await taskRepo.createTaskRecord(
+          record: Record(
+            id: 'task-pms-renamed-active',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'task',
+            title: 'Custom Renamed Motorcycle Checkup',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          task: TaskItem(
+            recordId: 'task-pms-renamed-active',
+            dueDate: laterDue,
+            status: 'pending',
+            taskKind: TaskItem.pmsKind,
+            assetRecordId: 'veh-honda-v4',
+          ),
+        );
+        await expenseRepo.createExpenseRecord(
+          record: Record(
+            id: 'exp-renamed-1',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'expense',
+            title: 'Earlier Oil Change',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          expense: ExpenseItem(
+            recordId: 'exp-renamed-1',
+            amountMinor: 85000,
+            transactionDate: now,
+            expenseCategory: 'maintenance',
+            linkedAssetRecordId: 'veh-honda-v4',
+            linkedTaskRecordId: 'task-pms-renamed-old',
+          ),
+        );
+
+        final tasks = await taskRepo.getTasksByWorkspace(AppConstants.defaultWorkspaceId);
+        final renamedActive = tasks.firstWhere((t) => t.record.id == 'task-pms-renamed-active');
+        expect(isNextPmsTask(renamedActive), isTrue);
+
+        await expenseRepo.softDeleteExpense(
+          'exp-renamed-1',
+          linkedTaskRecordIdsToDelete: const ['task-pms-renamed-old'],
+          clearAssetNextPmsTarget: true,
+        );
+
+        // Even though the remaining PMS task was renamed (no 'Next PMS' prefix),
+        // taskKind == 'pms' keeps the guard active so vehicle targets are preserved.
+        final vehicle = await recordRepo.getRecordWithAsset('veh-honda-v4');
+        expect(vehicle?.asset?.nextPmsOdometerTarget, 3000);
+        expect(vehicle?.asset?.nextPmsDueDate, laterDue);
       },
     );
   });

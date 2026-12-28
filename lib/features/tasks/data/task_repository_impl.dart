@@ -209,6 +209,7 @@ class TaskRepositoryImpl implements TaskRepository {
       status: entity.status,
       completedAt: entity.completedAt,
       recurrenceRule: entity.recurrenceRule,
+      taskKind: entity.taskKind,
       assetRecordId: entity.assetRecordId,
     );
   }
@@ -237,6 +238,7 @@ class TaskRepositoryImpl implements TaskRepository {
       status: Value(task.status),
       completedAt: Value(task.completedAt),
       recurrenceRule: Value(task.recurrenceRule),
+      taskKind: Value(task.taskKind),
       assetRecordId: Value(task.assetRecordId),
     );
   }

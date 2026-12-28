@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -795,5 +796,244 @@ void main() {
       expect(normalizedBill!.bill.recurrenceCycle, isNull);
       expect(normalizedBill.bill.autoLogPayment, isFalse);
     });
+
+    test(
+      'createBackup and restoreBackup handle >1,000 records without SQLite bind limits and preserve workspace isolation',
+      () async {
+        final now = DateTime.utc(2026, 12, 1, 10, 0);
+        const totalAssets = 1050;
+        const otherWorkspaceId = 'ws-other';
+        const otherRecordId = 'other-ws-asset';
+
+        // Seed a second workspace with one asset to verify multi-workspace isolation
+        await db.into(db.workspaces).insert(
+              WorkspacesCompanion(
+                id: const Value(otherWorkspaceId),
+                name: const Value('Other Workspace'),
+                workspaceType: const Value('personal'),
+                createdAt: Value(now),
+                updatedAt: Value(now),
+              ),
+            );
+        await db.into(db.records).insert(
+              RecordsCompanion(
+                id: const Value(otherRecordId),
+                workspaceId: const Value(otherWorkspaceId),
+                recordType: const Value('asset'),
+                title: const Value('Other Workspace Asset'),
+                createdAt: Value(now),
+                updatedAt: Value(now),
+              ),
+            );
+        await db.into(db.assets).insert(
+              const AssetsCompanion(
+                recordId: Value(otherRecordId),
+                brand: Value('OtherBrand'),
+              ),
+            );
+
+        // Batch-insert 1,050 assets in the default workspace
+        await db.batch((batch) {
+          batch.insertAll(
+            db.records,
+            List.generate(
+              totalAssets,
+              (i) => RecordsCompanion(
+                id: Value('bulk-asset-$i'),
+                workspaceId: const Value(AppConstants.defaultWorkspaceId),
+                recordType: const Value('asset'),
+                title: Value('Bulk Asset $i'),
+                createdAt: Value(now),
+                updatedAt: Value(now),
+              ),
+            ),
+          );
+          batch.insertAll(
+            db.assets,
+            List.generate(
+              totalAssets,
+              (i) => AssetsCompanion(
+                recordId: Value('bulk-asset-$i'),
+                brand: Value('Brand $i'),
+              ),
+            ),
+          );
+        });
+
+        // Export backup for default workspace only
+        final payload = await backupRepo.createBackup(AppConstants.defaultWorkspaceId);
+        expect(payload.manifest.counts.records, equals(totalAssets));
+        expect(payload.manifest.counts.assets, equals(totalAssets));
+        expect(
+          payload.records.every((r) => r['workspaceId'] == AppConstants.defaultWorkspaceId),
+          isTrue,
+        );
+        final rawDataMap = payload.toJson()['data'] as Map<String, dynamic>;
+        expect(
+          payload.manifest.payloadChecksum,
+          equals(BackupPayload.computeChecksum(rawDataMap)),
+        );
+
+        // 1. Restore into a fresh database with clearExisting: true
+        final freshDb = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(freshDb.close);
+        final freshBackupRepo = BackupRepositoryImpl(freshDb);
+
+        await freshBackupRepo.restoreBackup(payload, clearExisting: true);
+
+        final freshRecords = await (freshDb.select(freshDb.records)
+              ..where((r) => r.workspaceId.equals(AppConstants.defaultWorkspaceId)))
+            .get();
+        final freshAssets = await freshDb.select(freshDb.assets).get();
+        expect(freshRecords.length, equals(totalAssets));
+        expect(freshAssets.length, equals(totalAssets));
+
+        // 2. Restore with clearExisting: true into the already-populated DB (>1,000 existing rows)
+        await backupRepo.restoreBackup(payload, clearExisting: true);
+
+        final defaultRecordsAfter = await (db.select(db.records)
+              ..where((r) => r.workspaceId.equals(AppConstants.defaultWorkspaceId)))
+            .get();
+        final otherRecordsAfter = await (db.select(db.records)
+              ..where((r) => r.workspaceId.equals(otherWorkspaceId)))
+            .get();
+        final allAssetsAfter = await db.select(db.assets).get();
+
+        expect(defaultRecordsAfter.length, equals(totalAssets));
+        expect(otherRecordsAfter.length, equals(1));
+        expect(otherRecordsAfter.first.id, equals(otherRecordId));
+        expect(allAssetsAfter.length, equals(totalAssets + 1));
+      },
+    );
+
+    test(
+      'restoreBackup round-trips taskKind and backfills legacy pre-v11 backups missing taskKind key',
+      () async {
+        final now = DateTime.utc(2026, 12, 10, 9, 0);
+
+        await recordRepo.createAssetRecord(
+          record: Record(
+            id: 'asset-veh-1',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'asset',
+            title: 'Honda ADV 160',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          asset: const Asset(recordId: 'asset-veh-1', brand: 'Honda'),
+        );
+
+        await taskRepo.createTaskRecord(
+          record: Record(
+            id: 'task-pms-typed',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'task',
+            title: 'Renamed Service Reminder',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          task: TaskItem(
+            recordId: 'task-pms-typed',
+            dueDate: now.add(const Duration(days: 90)),
+            taskKind: TaskItem.pmsKind,
+            assetRecordId: 'asset-veh-1',
+          ),
+        );
+
+        await taskRepo.createTaskRecord(
+          record: Record(
+            id: 'task-pms-legacy-title',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'task',
+            title: 'Next PMS (5000 km) - Honda ADV 160',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          task: TaskItem(
+            recordId: 'task-pms-legacy-title',
+            dueDate: now.add(const Duration(days: 120)),
+            taskKind: TaskItem.pmsKind,
+            assetRecordId: 'asset-veh-1',
+          ),
+        );
+
+        await taskRepo.createTaskRecord(
+          record: Record(
+            id: 'task-general',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'task',
+            title: 'Wash Car',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          task: const TaskItem(
+            recordId: 'task-general',
+            assetRecordId: 'asset-veh-1',
+          ),
+        );
+
+        await taskRepo.createTaskRecord(
+          record: Record(
+            id: 'task-unlinked-note',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'task',
+            title: 'Next PMS manual note',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          task: const TaskItem(
+            recordId: 'task-unlinked-note',
+          ),
+        );
+
+        final exportedJson = await backupRepo.exportBackupToJson(AppConstants.defaultWorkspaceId);
+        final validation = await backupRepo.validateBackup(exportedJson);
+        expect(validation.isValid, isTrue);
+
+        // 1. Round-trip v11 backup preserves taskKind even when title does not start with 'Next PMS'
+        final dbTarget = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(dbTarget.close);
+        final targetBackupRepo = BackupRepositoryImpl(dbTarget);
+        final targetTaskRepo = TaskRepositoryImpl(dbTarget);
+
+        await targetBackupRepo.restoreBackup(validation.payload!, clearExisting: true);
+        final restoredTasks = await targetTaskRepo.getTasksByWorkspace(
+          AppConstants.defaultWorkspaceId,
+        );
+        final restoredById = {for (final t in restoredTasks) t.record.id: t.task};
+        expect(restoredById['task-pms-typed']!.taskKind, equals(TaskItem.pmsKind));
+        expect(restoredById['task-pms-legacy-title']!.taskKind, equals(TaskItem.pmsKind));
+        expect(restoredById['task-general']!.taskKind, isNull);
+        expect(restoredById['task-unlinked-note']!.taskKind, isNull);
+
+        // 2. Legacy pre-v11 backup missing taskKind key backfills only linked 'Next PMS%' tasks
+        final decoded = jsonDecode(exportedJson) as Map<String, dynamic>;
+        final data = decoded['data'] as Map<String, dynamic>;
+        final tasksList = (data['tasks'] as List<dynamic>).cast<Map<String, dynamic>>();
+        for (final t in tasksList) {
+          t.remove('taskKind');
+        }
+        (decoded['manifest'] as Map<String, dynamic>)['payloadChecksum'] =
+            BackupPayload.computeChecksum(data);
+
+        final dbLegacy = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(dbLegacy.close);
+        final legacyBackupRepo = BackupRepositoryImpl(dbLegacy);
+        final legacyTaskRepo = TaskRepositoryImpl(dbLegacy);
+
+        final legacyVal = await legacyBackupRepo.validateBackup(jsonEncode(decoded));
+        expect(legacyVal.isValid, isTrue);
+
+        await legacyBackupRepo.restoreBackup(legacyVal.payload!, clearExisting: true);
+        final legacyTasks = await legacyTaskRepo.getTasksByWorkspace(
+          AppConstants.defaultWorkspaceId,
+        );
+        final legacyById = {for (final t in legacyTasks) t.record.id: t.task};
+        expect(legacyById['task-pms-legacy-title']!.taskKind, equals(TaskItem.pmsKind));
+        expect(legacyById['task-pms-typed']!.taskKind, isNull);
+        expect(legacyById['task-general']!.taskKind, isNull);
+        expect(legacyById['task-unlinked-note']!.taskKind, isNull);
+      },
+    );
   });
 }

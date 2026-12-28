@@ -72,12 +72,15 @@ enum TaskStatus {
 
 /// Pure domain entity representing specialized Task & Responsibility metadata.
 class TaskItem {
+  static const String pmsKind = 'pms';
+
   final String recordId;
   final DateTime? dueDate;
   final String priority; // 'low', 'medium', 'high', 'urgent'
   final String status; // 'pending', 'in_progress', 'completed', 'cancelled'
   final DateTime? completedAt;
   final String? recurrenceRule;
+  final String? taskKind;
   final String? assetRecordId;
 
   const TaskItem({
@@ -87,11 +90,13 @@ class TaskItem {
     this.status = 'pending',
     this.completedAt,
     this.recurrenceRule,
+    this.taskKind,
     this.assetRecordId,
   });
 
   bool get isCompleted => status == 'completed';
   bool get isPending => status == 'pending' || status == 'in_progress';
+  bool get isPmsTask => taskKind == pmsKind;
 
   bool isDueToday([DateTime? referenceDate]) {
     if (dueDate == null || isCompleted) return false;
@@ -116,6 +121,7 @@ class TaskItem {
     String? status,
     DateTime? completedAt,
     String? recurrenceRule,
+    String? taskKind,
     String? assetRecordId,
   }) {
     return TaskItem(
@@ -125,6 +131,7 @@ class TaskItem {
       status: status ?? this.status,
       completedAt: completedAt ?? this.completedAt,
       recurrenceRule: recurrenceRule ?? this.recurrenceRule,
+      taskKind: taskKind ?? this.taskKind,
       assetRecordId: assetRecordId ?? this.assetRecordId,
     );
   }
@@ -140,6 +147,7 @@ class TaskItem {
           status == other.status &&
           completedAt == other.completedAt &&
           recurrenceRule == other.recurrenceRule &&
+          taskKind == other.taskKind &&
           assetRecordId == other.assetRecordId;
 
   @override
@@ -150,6 +158,7 @@ class TaskItem {
         status,
         completedAt,
         recurrenceRule,
+        taskKind,
         assetRecordId,
       );
 }

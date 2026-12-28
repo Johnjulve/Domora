@@ -472,5 +472,166 @@ void main() {
 
       await migratedDb.close();
     });
+
+    test('Drift migration onUpgrade from v10 to v11 adds task_kind and backfills only linked Next PMS tasks', () async {
+      final rawDb = sqlite3.openInMemory();
+      rawDb.execute('''
+        CREATE TABLE workspaces (
+          id TEXT NOT NULL PRIMARY KEY,
+          name TEXT NOT NULL,
+          workspace_type TEXT NOT NULL DEFAULT 'personal',
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          archived_at INTEGER,
+          deleted_at INTEGER
+        );
+        CREATE TABLE categories (
+          id TEXT NOT NULL PRIMARY KEY,
+          workspace_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          icon_key TEXT,
+          color_hex TEXT,
+          is_system INTEGER NOT NULL DEFAULT 1,
+          parent_category_id TEXT,
+          created_at INTEGER NOT NULL,
+          archived_at INTEGER
+        );
+        CREATE TABLE records (
+          id TEXT NOT NULL PRIMARY KEY,
+          workspace_id TEXT NOT NULL,
+          category_id TEXT,
+          record_type TEXT NOT NULL,
+          title TEXT NOT NULL,
+          description TEXT,
+          status TEXT NOT NULL DEFAULT 'active',
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          archived_at INTEGER,
+          deleted_at INTEGER
+        );
+        CREATE TABLE assets (
+          record_id TEXT NOT NULL PRIMARY KEY,
+          purchase_date INTEGER,
+          purchase_amount_minor INTEGER,
+          purchase_currency TEXT DEFAULT 'PHP',
+          brand TEXT,
+          model TEXT,
+          serial_number TEXT,
+          condition TEXT,
+          location_description TEXT,
+          acquired_from TEXT,
+          disposed_at INTEGER,
+          odometer_reading INTEGER,
+          pms_distance_interval_km INTEGER,
+          pms_time_interval_months INTEGER,
+          next_pms_due_date INTEGER,
+          next_pms_odometer_target INTEGER,
+          warranty_expiry_date INTEGER
+        );
+        CREATE TABLE tasks (
+          record_id TEXT NOT NULL PRIMARY KEY,
+          due_date INTEGER,
+          priority TEXT NOT NULL DEFAULT 'medium',
+          status TEXT NOT NULL DEFAULT 'pending',
+          completed_at INTEGER,
+          recurrence_rule TEXT,
+          asset_record_id TEXT
+        );
+        CREATE TABLE documents (
+          record_id TEXT NOT NULL PRIMARY KEY,
+          file_name TEXT NOT NULL,
+          file_path TEXT,
+          document_type TEXT NOT NULL DEFAULT 'general',
+          file_size_bytes INTEGER,
+          mime_type TEXT,
+          linked_asset_record_id TEXT
+        );
+        CREATE TABLE expenses (
+          record_id TEXT NOT NULL PRIMARY KEY,
+          amount_minor INTEGER NOT NULL,
+          currency_code TEXT NOT NULL DEFAULT 'PHP',
+          transaction_date INTEGER NOT NULL,
+          payment_method TEXT,
+          expense_category TEXT NOT NULL DEFAULT 'maintenance',
+          linked_asset_record_id TEXT,
+          linked_task_record_id TEXT,
+          linked_bill_record_id TEXT,
+          odometer_reading INTEGER
+        );
+        CREATE TABLE bills (
+          record_id TEXT NOT NULL PRIMARY KEY,
+          utility_type TEXT NOT NULL DEFAULT 'utility',
+          provider_name TEXT,
+          account_number TEXT,
+          billing_period_start INTEGER,
+          billing_period_end INTEGER,
+          due_date INTEGER,
+          amount_due_minor INTEGER NOT NULL,
+          currency_code TEXT NOT NULL DEFAULT 'PHP',
+          payment_status TEXT NOT NULL DEFAULT 'unpaid',
+          paid_at INTEGER,
+          recurrence_cycle TEXT,
+          auto_log_payment INTEGER NOT NULL DEFAULT 0,
+          linked_asset_record_id TEXT,
+          linked_expense_record_id TEXT
+        );
+        CREATE TABLE field_definitions (
+          id TEXT NOT NULL PRIMARY KEY,
+          workspace_id TEXT NOT NULL,
+          category_id TEXT,
+          field_key TEXT NOT NULL,
+          label TEXT NOT NULL,
+          data_type TEXT NOT NULL DEFAULT 'text',
+          display_order INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL
+        );
+        CREATE TABLE field_values (
+          id TEXT NOT NULL PRIMARY KEY,
+          record_id TEXT NOT NULL,
+          field_definition_id TEXT NOT NULL,
+          value_text TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        PRAGMA user_version = 10;
+      ''');
+
+      final epochMillis = DateTime.utc(2026, 12, 1).millisecondsSinceEpoch;
+      rawDb.execute('''
+        INSERT INTO workspaces (id, name, created_at, updated_at)
+        VALUES ('ws-v10', 'V10 Workspace', $epochMillis, $epochMillis);
+
+        INSERT INTO records (id, workspace_id, record_type, title, created_at, updated_at)
+        VALUES
+          ('asset-honda', 'ws-v10', 'asset', 'Honda', $epochMillis, $epochMillis),
+          ('task-pms-linked', 'ws-v10', 'task', 'Next PMS (5000 km) - Honda', $epochMillis, $epochMillis),
+          ('task-general', 'ws-v10', 'task', 'Wash Car', $epochMillis, $epochMillis),
+          ('task-pms-unlinked', 'ws-v10', 'task', 'Next PMS manual note', $epochMillis, $epochMillis);
+
+        INSERT INTO assets (record_id, brand, model)
+        VALUES ('asset-honda', 'Honda', 'Civic');
+
+        INSERT INTO tasks (record_id, priority, status, asset_record_id)
+        VALUES
+          ('task-pms-linked', 'medium', 'pending', 'asset-honda'),
+          ('task-general', 'low', 'pending', 'asset-honda'),
+          ('task-pms-unlinked', 'medium', 'pending', NULL);
+      ''');
+
+      final migratedDb = AppDatabase.forTesting(NativeDatabase.opened(rawDb));
+      addTearDown(migratedDb.close);
+
+      final allTasks = await migratedDb.select(migratedDb.tasks).get();
+      expect(allTasks, hasLength(3));
+
+      final byId = {for (final t in allTasks) t.recordId: t};
+      expect(byId['task-pms-linked']!.taskKind, 'pms');
+      expect(byId['task-pms-linked']!.assetRecordId, 'asset-honda');
+      expect(byId['task-general']!.taskKind, isNull);
+      expect(byId['task-pms-unlinked']!.taskKind, isNull);
+
+      final versionRow = await migratedDb.customSelect('PRAGMA user_version').getSingle();
+      expect(versionRow.read<int>('user_version'), 11);
+    });
   });
 }
