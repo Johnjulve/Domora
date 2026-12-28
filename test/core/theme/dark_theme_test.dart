@@ -911,7 +911,7 @@ void main() {
           appDatabaseProvider.overrideWithValue(db),
           dashboardTasksStreamProvider.overrideWith((ref) => Stream.value([])),
           dashboardRecordsStreamProvider.overrideWith((ref) => Stream.value([])),
-          workspaceTotalExpensesProvider.overrideWith((ref) => Stream.value(0)),
+          workspaceTotalExpensesByCurrencyProvider.overrideWith((ref) => Stream.value(const <String, int>{})),
           upcomingBillsStreamProvider.overrideWith((ref) => Stream.value([])),
           dashboardBillsStreamProvider.overrideWith((ref) => Stream.value([])),
           dashboardExpensesStreamProvider.overrideWith((ref) => Stream.value([])),

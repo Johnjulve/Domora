@@ -2,6 +2,7 @@ import 'package:drift/drift.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../../core/database/app_database.dart';
+import '../../../core/utils/currency_formatter.dart';
 import '../../categories/domain/category.dart';
 import '../../expenses/domain/expense_item.dart';
 import '../../records/domain/record.dart';
@@ -818,6 +819,38 @@ class BillRepositoryImpl implements BillRepository {
       if (row == null) return 0;
       return row.read(sumAmount) ?? 0;
     });
+  }
+
+  @override
+  Stream<Map<String, int>> watchTotalUnpaidBillsByCurrency(String workspaceId) {
+    final billsTable = _db.bills;
+    final recordsTable = _db.records;
+
+    final query = _db.selectOnly(billsTable).join([
+      innerJoin(recordsTable, recordsTable.id.equalsExp(billsTable.recordId)),
+    ]);
+
+    final sumAmount = billsTable.amountDueMinor.sum();
+    query
+      ..addColumns([billsTable.currencyCode, sumAmount])
+      ..where(
+        recordsTable.workspaceId.equals(workspaceId) &
+            recordsTable.recordType.equals('bill') &
+            recordsTable.deletedAt.isNull() &
+            billsTable.paymentStatus.isIn(['unpaid', 'overdue']),
+      )
+      ..groupBy([billsTable.currencyCode]);
+
+    return query.watch().map(
+          (rows) => CurrencyFormatter.sumByCurrency(
+            rows.map(
+              (row) => (
+                currencyCode: row.read(billsTable.currencyCode),
+                amountMinor: row.read(sumAmount) ?? 0,
+              ),
+            ),
+          ),
+        );
   }
 
   @override

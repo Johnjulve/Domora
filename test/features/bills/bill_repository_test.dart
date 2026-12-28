@@ -1437,5 +1437,49 @@ void main() {
         equals(firstEarly.bill.linkedExpenseRecordId),
       );
     });
+
+    test('watchTotalUnpaidBillsByCurrency groups unpaid and overdue PHP and USD bills and excludes paid, paused, cancelled, and deleted', () async {
+      final now = DateTime.now().toUtc();
+
+      Future<void> seedBill({
+        required String id,
+        required int amountMinor,
+        required String currencyCode,
+        required String status,
+      }) {
+        return billRepo.createBillRecord(
+          record: Record(
+            id: id,
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'bill',
+            title: id,
+            createdAt: now,
+            updatedAt: now,
+          ),
+          bill: BillItem(
+            recordId: id,
+            amountDueMinor: amountMinor,
+            currencyCode: currencyCode,
+            paymentStatus: status,
+          ),
+        );
+      }
+
+      await seedBill(id: 'unpaid-php', amountMinor: 100000, currencyCode: 'PHP', status: 'unpaid');
+      await seedBill(id: 'overdue-php-lower', amountMinor: 50000, currencyCode: 'php', status: 'overdue');
+      await seedBill(id: 'unpaid-usd', amountMinor: 1500, currencyCode: 'USD', status: 'unpaid');
+      await seedBill(id: 'overdue-usd', amountMinor: 2500, currencyCode: 'USD', status: 'overdue');
+      await seedBill(id: 'paid-usd', amountMinor: 9999, currencyCode: 'USD', status: 'paid');
+      await seedBill(id: 'paused-php', amountMinor: 88888, currencyCode: 'PHP', status: 'paused');
+      await seedBill(id: 'cancelled-php', amountMinor: 77777, currencyCode: 'PHP', status: 'cancelled');
+      await seedBill(id: 'deleted-usd', amountMinor: 6666, currencyCode: 'USD', status: 'unpaid');
+      await billRepo.softDeleteBillRecord('deleted-usd');
+
+      final totals = await billRepo
+          .watchTotalUnpaidBillsByCurrency(AppConstants.defaultWorkspaceId)
+          .first;
+      expect(totals.keys.toList(), ['PHP', 'USD']);
+      expect(totals, {'PHP': 150000, 'USD': 4000});
+    });
   });
 }

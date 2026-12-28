@@ -70,7 +70,14 @@ abstract class BillRepository {
   });
 
   /// Reactive stream calculating total unpaid obligations in minor units.
+  ///
+  /// Warning: sums minor units directly across currencies if mixed; prefer
+  /// [watchTotalUnpaidBillsByCurrency] for user-facing totals.
   Stream<int> watchTotalUnpaidBillsAmount(String workspaceId);
+
+  /// Reactive stream calculating total unpaid and overdue obligations grouped by
+  /// normalized currency code.
+  Stream<Map<String, int>> watchTotalUnpaidBillsByCurrency(String workspaceId);
 
   /// Soft-deletes a bill record.
   Future<void> softDeleteBillRecord(String recordId);

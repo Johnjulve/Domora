@@ -123,8 +123,22 @@ abstract class ExpenseRepository {
   });
 
   /// Watches the total accumulated maintenance/expense amount in minor units for a specific asset.
+  ///
+  /// Warning: sums minor units directly across currencies if mixed; prefer
+  /// [watchTotalExpensesByAssetByCurrency] for user-facing totals.
   Stream<int> watchTotalExpensesByAsset(String assetRecordId);
 
+  /// Watches total accumulated maintenance/expense amounts grouped by normalized currency code
+  /// for a specific asset.
+  Stream<Map<String, int>> watchTotalExpensesByAssetByCurrency(String assetRecordId);
+
   /// Watches total accumulated expenses in minor units across the entire workspace.
+  ///
+  /// Warning: sums minor units directly across currencies if mixed; prefer
+  /// [watchTotalWorkspaceExpensesByCurrency] for user-facing totals.
   Stream<int> watchTotalWorkspaceExpenses(String workspaceId);
+
+  /// Watches total accumulated expenses grouped by normalized currency code
+  /// across the entire workspace.
+  Stream<Map<String, int>> watchTotalWorkspaceExpensesByCurrency(String workspaceId);
 }

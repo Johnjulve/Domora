@@ -75,9 +75,11 @@ class _ExpenseDetailSheetState extends ConsumerState<ExpenseDetailSheet> {
     ref.invalidate(activeExpensesStreamProvider);
     ref.invalidate(dashboardExpensesStreamProvider);
     ref.invalidate(workspaceTotalExpensesProvider);
+    ref.invalidate(workspaceTotalExpensesByCurrencyProvider);
     if (linkedAssetRecordId != null) {
       ref.invalidate(assetExpensesStreamProvider(linkedAssetRecordId));
       ref.invalidate(assetTotalExpensesProvider(linkedAssetRecordId));
+      ref.invalidate(assetTotalExpensesByCurrencyProvider(linkedAssetRecordId));
     }
   }
 

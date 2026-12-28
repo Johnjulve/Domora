@@ -68,9 +68,11 @@ class _RecordsScreenState extends ConsumerState<RecordsScreen>
         ref.invalidate(dashboardBillsStreamProvider);
         ref.invalidate(upcomingBillsStreamProvider);
         ref.invalidate(workspaceTotalUnpaidBillsProvider);
+        ref.invalidate(workspaceTotalUnpaidBillsByCurrencyProvider);
         ref.invalidate(activeExpensesStreamProvider);
         ref.invalidate(dashboardExpensesStreamProvider);
         ref.invalidate(workspaceTotalExpensesProvider);
+        ref.invalidate(workspaceTotalExpensesByCurrencyProvider);
       }
     } catch (e) {
       debugPrint('Failed to process due subscriptions: $e');
@@ -2647,15 +2649,20 @@ class AssetDetailSheet extends ConsumerWidget {
         liveRecords?.where((r) => r.record.id == item.record.id).firstOrNull ?? item;
     final record = currentItem.record;
     final asset = currentItem.asset;
-    final totalExpensesAsync = ref.watch(assetTotalExpensesProvider(record.id));
+    final totalExpensesAsync = ref.watch(assetTotalExpensesByCurrencyProvider(record.id));
     final assetExpensesAsync = ref.watch(assetExpensesStreamProvider(record.id));
     final hasExpenseError = totalExpensesAsync.hasError;
-    final maintenanceCostsMinor = totalExpensesAsync.value ?? 0;
+    final maintenanceTotalsByCurrency = totalExpensesAsync.value ?? const <String, int>{};
+    final hasMaintenanceCosts = maintenanceTotalsByCurrency.values.any((v) => v != 0);
     final hasLinkedExpenses = assetExpensesAsync.asData?.value.isNotEmpty ?? false;
     final currency = asset?.purchaseCurrency ?? 'PHP';
     final hasPurchasePrice = asset?.purchaseAmountMinor != null;
     final purchasePriceMinor = asset?.purchaseAmountMinor ?? 0;
-    final totalOwnershipCostMinor = purchasePriceMinor + maintenanceCostsMinor;
+    final ownershipTotalsByCurrency = CurrencyFormatter.sumByCurrency([
+      if (hasPurchasePrice) (currencyCode: currency, amountMinor: purchasePriceMinor),
+      for (final entry in maintenanceTotalsByCurrency.entries)
+        (currencyCode: entry.key, amountMinor: entry.value),
+    ]);
     final theme = Theme.of(context);
     final sheetBg = theme.bottomSheetTheme.backgroundColor ?? theme.cardColor;
 
@@ -2798,22 +2805,22 @@ class AssetDetailSheet extends ConsumerWidget {
                           'Maintenance Costs',
                           'Failed to load',
                         ),
-                      ] else if (maintenanceCostsMinor > 0) ...[
+                      ] else if (hasMaintenanceCosts) ...[
                         const Divider(),
                         _buildDetailRow(
                           'Maintenance Costs',
-                          CurrencyFormatter.formatMinor(
-                            maintenanceCostsMinor,
-                            currencyCode: currency,
+                          CurrencyFormatter.formatTotalsByCurrency(
+                            maintenanceTotalsByCurrency,
+                            fallbackCurrency: currency,
                           ),
                         ),
                         if (hasPurchasePrice) ...[
                           const Divider(),
                           _buildDetailRow(
                             'Total Ownership Cost',
-                            CurrencyFormatter.formatMinor(
-                              totalOwnershipCostMinor,
-                              currencyCode: currency,
+                            CurrencyFormatter.formatTotalsByCurrency(
+                              ownershipTotalsByCurrency,
+                              fallbackCurrency: currency,
                             ),
                           ),
                         ],
@@ -2843,7 +2850,7 @@ class AssetDetailSheet extends ConsumerWidget {
               ),
               if (asset?.odometerReading != null ||
                   asset?.pmsDistanceIntervalKm != null ||
-                  maintenanceCostsMinor > 0 ||
+                  hasMaintenanceCosts ||
                   hasLinkedExpenses) ...[
                 const SizedBox(height: 16),
                 _AssetServiceHistorySection(assetRecordId: record.id, currency: currency),

@@ -2,6 +2,7 @@ import 'package:drift/drift.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../../core/database/app_database.dart';
+import '../../../core/utils/currency_formatter.dart';
 import '../../records/data/record_repository_impl.dart';
 import '../../records/domain/record.dart';
 import '../../tasks/data/task_repository_impl.dart';
@@ -421,6 +422,15 @@ class ExpenseRepositoryImpl implements ExpenseRepository {
   }
 
   @override
+  Stream<Map<String, int>> watchTotalExpensesByAssetByCurrency(String assetRecordId) {
+    return _watchExpensesTotalByCurrency(
+      _db.records.deletedAt.isNull() &
+          _db.records.recordType.equals('expense') &
+          _db.expenses.linkedAssetRecordId.equals(assetRecordId),
+    );
+  }
+
+  @override
   Stream<int> watchTotalWorkspaceExpenses(String workspaceId) {
     final expenseRecords = _db.records;
     final expensesTable = _db.expenses;
@@ -439,6 +449,41 @@ class ExpenseRepositoryImpl implements ExpenseRepository {
     );
 
     return query.watchSingleOrNull().map((row) => row?.read(sumAmount) ?? 0);
+  }
+
+  @override
+  Stream<Map<String, int>> watchTotalWorkspaceExpensesByCurrency(String workspaceId) {
+    return _watchExpensesTotalByCurrency(
+      _db.records.workspaceId.equals(workspaceId) &
+          _db.records.deletedAt.isNull() &
+          _db.records.recordType.equals('expense'),
+    );
+  }
+
+  Stream<Map<String, int>> _watchExpensesTotalByCurrency(Expression<bool> predicate) {
+    final expenseRecords = _db.records;
+    final expensesTable = _db.expenses;
+
+    final query = _db.selectOnly(expensesTable).join([
+      innerJoin(expenseRecords, expenseRecords.id.equalsExp(expensesTable.recordId)),
+    ]);
+
+    final sumAmount = expensesTable.amountMinor.sum();
+    query
+      ..addColumns([expensesTable.currencyCode, sumAmount])
+      ..where(predicate)
+      ..groupBy([expensesTable.currencyCode]);
+
+    return query.watch().map(
+          (rows) => CurrencyFormatter.sumByCurrency(
+            rows.map(
+              (row) => (
+                currencyCode: row.read(expensesTable.currencyCode),
+                amountMinor: row.read(sumAmount) ?? 0,
+              ),
+            ),
+          ),
+        );
   }
 
   JoinedSelectStatement<HasResultSet, dynamic> _buildExpensesQuery(

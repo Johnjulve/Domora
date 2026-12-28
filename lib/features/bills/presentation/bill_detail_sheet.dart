@@ -52,9 +52,11 @@ class _BillDetailSheetState extends ConsumerState<BillDetailSheet> {
     ref.invalidate(dashboardBillsStreamProvider);
     ref.invalidate(upcomingBillsStreamProvider);
     ref.invalidate(workspaceTotalUnpaidBillsProvider);
+    ref.invalidate(workspaceTotalUnpaidBillsByCurrencyProvider);
     ref.invalidate(activeExpensesStreamProvider);
     ref.invalidate(dashboardExpensesStreamProvider);
     ref.invalidate(workspaceTotalExpensesProvider);
+    ref.invalidate(workspaceTotalExpensesByCurrencyProvider);
     ref.invalidate(billPaymentHistoryStreamProvider(billRecordId));
   }
 

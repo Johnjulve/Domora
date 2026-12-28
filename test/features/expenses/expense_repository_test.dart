@@ -402,5 +402,179 @@ void main() {
       expect(linkedExpense.linkedTaskTitle, 'Fix Kitchen Sink');
       expect(linkedExpense.expense.linkedTaskRecordId, 'task-plumb-1');
     });
+
+    test('watchTotalExpensesByAssetByCurrency groups PHP, lowercase php, and USD separately and excludes soft-deleted', () async {
+      final now = DateTime.now().toUtc();
+
+      await recordRepo.createAssetRecord(
+        record: Record(
+          id: 'asset-multi-curr',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'asset',
+          title: 'Travel Laptop',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        asset: const Asset(recordId: 'asset-multi-curr', brand: 'Apple'),
+      );
+
+      await expenseRepo.createExpenseRecord(
+        record: Record(
+          id: 'asset-exp-php-upper',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'expense',
+          title: 'Keyboard Case',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        expense: ExpenseItem(
+          recordId: 'asset-exp-php-upper',
+          amountMinor: 150000,
+          currencyCode: 'PHP',
+          transactionDate: now,
+          linkedAssetRecordId: 'asset-multi-curr',
+        ),
+      );
+
+      await expenseRepo.createExpenseRecord(
+        record: Record(
+          id: 'asset-exp-php-lower',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'expense',
+          title: 'Screen Cleaning',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        expense: ExpenseItem(
+          recordId: 'asset-exp-php-lower',
+          amountMinor: 50000,
+          currencyCode: 'php',
+          transactionDate: now,
+          linkedAssetRecordId: 'asset-multi-curr',
+        ),
+      );
+
+      await expenseRepo.createExpenseRecord(
+        record: Record(
+          id: 'asset-exp-usd',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'expense',
+          title: 'AppleCare Extension',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        expense: ExpenseItem(
+          recordId: 'asset-exp-usd',
+          amountMinor: 9900,
+          currencyCode: 'USD',
+          transactionDate: now,
+          linkedAssetRecordId: 'asset-multi-curr',
+        ),
+      );
+
+      await expenseRepo.createExpenseRecord(
+        record: Record(
+          id: 'asset-exp-deleted',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'expense',
+          title: 'Deleted USD Expense',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        expense: ExpenseItem(
+          recordId: 'asset-exp-deleted',
+          amountMinor: 5000,
+          currencyCode: 'USD',
+          transactionDate: now,
+          linkedAssetRecordId: 'asset-multi-curr',
+        ),
+      );
+      await expenseRepo.softDeleteExpense('asset-exp-deleted');
+
+      final totals = await expenseRepo
+          .watchTotalExpensesByAssetByCurrency('asset-multi-curr')
+          .first;
+      expect(totals.keys.toList(), ['PHP', 'USD']);
+      expect(totals, {'PHP': 200000, 'USD': 9900});
+    });
+
+    test('watchTotalWorkspaceExpensesByCurrency groups PHP, lowercase php, and USD separately and excludes soft-deleted', () async {
+      final now = DateTime.now().toUtc();
+
+      await expenseRepo.createExpenseRecord(
+        record: Record(
+          id: 'ws-curr-php-1',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'expense',
+          title: 'Electricity',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        expense: ExpenseItem(
+          recordId: 'ws-curr-php-1',
+          amountMinor: 420000,
+          currencyCode: 'PHP',
+          transactionDate: now,
+        ),
+      );
+
+      await expenseRepo.createExpenseRecord(
+        record: Record(
+          id: 'ws-curr-php-2',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'expense',
+          title: 'Water',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        expense: ExpenseItem(
+          recordId: 'ws-curr-php-2',
+          amountMinor: 80000,
+          currencyCode: 'php',
+          transactionDate: now,
+        ),
+      );
+
+      await expenseRepo.createExpenseRecord(
+        record: Record(
+          id: 'ws-curr-usd',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'expense',
+          title: 'Cloud Storage',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        expense: ExpenseItem(
+          recordId: 'ws-curr-usd',
+          amountMinor: 1200,
+          currencyCode: 'USD',
+          transactionDate: now,
+        ),
+      );
+
+      await expenseRepo.createExpenseRecord(
+        record: Record(
+          id: 'ws-curr-deleted',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'expense',
+          title: 'Refunded Subscription',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        expense: ExpenseItem(
+          recordId: 'ws-curr-deleted',
+          amountMinor: 2500,
+          currencyCode: 'USD',
+          transactionDate: now,
+        ),
+      );
+      await expenseRepo.softDeleteExpense('ws-curr-deleted');
+
+      final totals = await expenseRepo
+          .watchTotalWorkspaceExpensesByCurrency(AppConstants.defaultWorkspaceId)
+          .first;
+      expect(totals.keys.toList(), ['PHP', 'USD']);
+      expect(totals, {'PHP': 500000, 'USD': 1200});
+    });
   });
 }

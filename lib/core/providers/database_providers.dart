@@ -265,6 +265,13 @@ final assetTotalExpensesProvider = StreamProvider.family<int, String>((ref, asse
   return repository.watchTotalExpensesByAsset(assetId);
 });
 
+/// Reactive stream provider for total maintenance/expense amounts grouped by currency for a specific asset.
+final assetTotalExpensesByCurrencyProvider =
+    StreamProvider.family<Map<String, int>, String>((ref, assetId) {
+  final repository = ref.watch(expenseRepositoryProvider);
+  return repository.watchTotalExpensesByAssetByCurrency(assetId);
+});
+
 /// Reactive stream provider for all expenses and maintenance records linked to a specific asset.
 final assetExpensesStreamProvider = StreamProvider.family<List<RecordWithExpense>, String>((ref, assetId) {
   final repository = ref.watch(expenseRepositoryProvider);
@@ -287,6 +294,12 @@ final assetDocumentsStreamProvider = StreamProvider.family<List<RecordWithDocume
 final workspaceTotalExpensesProvider = StreamProvider<int>((ref) {
   final repository = ref.watch(expenseRepositoryProvider);
   return repository.watchTotalWorkspaceExpenses(AppConstants.defaultWorkspaceId);
+});
+
+/// Reactive stream provider for total workspace expenses grouped by currency.
+final workspaceTotalExpensesByCurrencyProvider = StreamProvider<Map<String, int>>((ref) {
+  final repository = ref.watch(expenseRepositoryProvider);
+  return repository.watchTotalWorkspaceExpensesByCurrency(AppConstants.defaultWorkspaceId);
 });
 
 /// Notifier for bill status filter ('all', 'unpaid', 'paid', 'overdue').
@@ -330,6 +343,12 @@ final workspaceTotalUnpaidBillsProvider = StreamProvider<int>((ref) {
   return repository.watchTotalUnpaidBillsAmount(AppConstants.defaultWorkspaceId);
 });
 
+/// Reactive stream provider for total unpaid bills amounts grouped by currency.
+final workspaceTotalUnpaidBillsByCurrencyProvider = StreamProvider<Map<String, int>>((ref) {
+  final repository = ref.watch(billRepositoryProvider);
+  return repository.watchTotalUnpaidBillsByCurrency(AppConstants.defaultWorkspaceId);
+});
+
 /// Reactive stream provider for linked payment history expenses of a specific bill.
 final billPaymentHistoryStreamProvider =
     StreamProvider.family<List<RecordWithExpense>, String>((ref, billRecordId) {
@@ -356,12 +375,15 @@ void invalidateWorkspaceProviders(WidgetRef ref) {
   ref.invalidate(activeExpensesStreamProvider);
   ref.invalidate(dashboardExpensesStreamProvider);
   ref.invalidate(assetTotalExpensesProvider);
+  ref.invalidate(assetTotalExpensesByCurrencyProvider);
   ref.invalidate(assetExpensesStreamProvider);
   ref.invalidate(assetDocumentsStreamProvider);
   ref.invalidate(workspaceTotalExpensesProvider);
+  ref.invalidate(workspaceTotalExpensesByCurrencyProvider);
   ref.invalidate(activeBillsStreamProvider);
   ref.invalidate(dashboardBillsStreamProvider);
   ref.invalidate(upcomingBillsStreamProvider);
   ref.invalidate(workspaceTotalUnpaidBillsProvider);
+  ref.invalidate(workspaceTotalUnpaidBillsByCurrencyProvider);
   ref.invalidate(billPaymentHistoryStreamProvider);
 }

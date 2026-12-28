@@ -60,10 +60,12 @@ class TodayScreen extends ConsumerWidget {
             ref.invalidate(dashboardTasksStreamProvider);
             ref.invalidate(dashboardExpensesStreamProvider);
             ref.invalidate(workspaceTotalExpensesProvider);
+            ref.invalidate(workspaceTotalExpensesByCurrencyProvider);
             ref.invalidate(activeBillsStreamProvider);
             ref.invalidate(dashboardBillsStreamProvider);
             ref.invalidate(upcomingBillsStreamProvider);
             ref.invalidate(workspaceTotalUnpaidBillsProvider);
+            ref.invalidate(workspaceTotalUnpaidBillsByCurrencyProvider);
             ref.invalidate(dashboardDocumentsStreamProvider);
           },
           child: SingleChildScrollView(
@@ -76,7 +78,7 @@ class TodayScreen extends ConsumerWidget {
                 const SizedBox(height: 20),
                 _HeroStatusAndMetricsCard(now: now),
                 const SizedBox(height: 12),
-                _SummaryCardsSection(now: now),
+                const _SummaryCardsSection(),
                 const SizedBox(height: 28),
                 const _QuickAddSection(),
                 const SizedBox(height: 28),
@@ -455,14 +457,12 @@ class _HeroStatusAndMetricsCard extends ConsumerWidget {
 }
 
 class _SummaryCardsSection extends ConsumerWidget {
-  final DateTime now;
-
-  const _SummaryCardsSection({required this.now});
+  const _SummaryCardsSection();
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final recordsAsync = ref.watch(dashboardRecordsStreamProvider);
-    final expensesTotalAsync = ref.watch(workspaceTotalExpensesProvider);
+    final expensesTotalAsync = ref.watch(workspaceTotalExpensesByCurrencyProvider);
 
     final records = recordsAsync.value ?? const [];
     final activeAssets = records.where((r) => r.record.recordType == 'asset').length;
@@ -476,11 +476,8 @@ class _SummaryCardsSection extends ConsumerWidget {
       formattedExpenses = '...';
       expenseColor = null;
     } else {
-      final totalExpensesMinor = expensesTotalAsync.value ?? 0;
-      formattedExpenses = CurrencyFormatter.formatMinor(
-        totalExpensesMinor,
-        currencyCode: AppConstants.defaultCurrency,
-      );
+      final totalsByCurrency = expensesTotalAsync.value ?? const <String, int>{};
+      formattedExpenses = CurrencyFormatter.formatTotalsByCurrency(totalsByCurrency);
       expenseColor = null;
     }
 
@@ -607,7 +604,7 @@ class _SummaryCardsSection extends ConsumerWidget {
                       ),
                     ),
                     Text(
-                      'Spent in ${_monthsFull[now.month - 1]}',
+                      'Total spent',
                       style: TextStyle(
                         fontSize: 13,
                         height: 18 / 13,
