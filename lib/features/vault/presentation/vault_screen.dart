@@ -19,6 +19,49 @@ import '../../records/presentation/widgets/record_section_card.dart';
 import '../domain/document_item.dart';
 import '../domain/vault_asset_matcher.dart';
 
+const _allowedDocumentExtensions = [
+  'pdf',
+  'png',
+  'jpg',
+  'jpeg',
+  'txt',
+  'doc',
+  'docx',
+  'csv',
+];
+
+/// Checks asynchronously whether a local Vault attachment path still exists on disk.
+final localFileExistsProvider = FutureProvider.autoDispose.family<bool, String>((ref, path) async {
+  if (path.trim().isEmpty) return false;
+  return await File(path).exists();
+});
+
+bool _hasLocalFilePath(String? filePath) => filePath != null && filePath.trim().isNotEmpty;
+
+String _detectDocumentMimeType(String fileName) {
+  final lower = fileName.toLowerCase();
+  if (lower.endsWith('.pdf')) return 'application/pdf';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.txt')) return 'text/plain';
+  if (lower.endsWith('.doc') || lower.endsWith('.docx')) return 'application/msword';
+  if (lower.endsWith('.csv')) return 'text/csv';
+  return 'application/octet-stream';
+}
+
+Future<String> _copyFileToVault(String sourcePath, String fileName) async {
+  final appDocDir = await getApplicationDocumentsDirectory();
+  final vaultDir = Directory(p.join(appDocDir.path, 'vault'));
+  if (!await vaultDir.exists()) {
+    await vaultDir.create(recursive: true);
+  }
+  final timestamp = DateTime.now().millisecondsSinceEpoch;
+  final safeFileName = '${timestamp}_${p.basename(fileName)}';
+  final targetPath = p.join(vaultDir.path, safeFileName);
+  await File(sourcePath).copy(targetPath);
+  return targetPath;
+}
+
 class VaultScreen extends ConsumerStatefulWidget {
   const VaultScreen({super.key});
 
@@ -249,7 +292,7 @@ class _VaultEmptyState extends StatelessWidget {
   }
 }
 
-class _DocumentCard extends StatelessWidget {
+class _DocumentCard extends ConsumerWidget {
   final RecordWithDocument item;
   final VoidCallback onTap;
 
@@ -259,10 +302,18 @@ class _DocumentCard extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final record = item.record;
     final doc = item.document;
     final docType = DocumentType.fromString(doc.documentType);
+    final hasFilePath = _hasLocalFilePath(doc.filePath);
+    final fileExistsAsync = hasFilePath ? ref.watch(localFileExistsProvider(doc.filePath!)) : null;
+    final isFileMissing = hasFilePath && fileExistsAsync?.asData?.value == false;
+    final warningFill = context.isDarkMode
+        ? AppColors.statusWarningStroke.withValues(alpha: 0.22)
+        : AppColors.statusWarningFill;
+    final warningText =
+        context.isDarkMode ? AppColors.statusWarningStroke : AppColors.statusWarningText;
 
     return Card(
       child: InkWell(
@@ -325,6 +376,33 @@ class _DocumentCard extends StatelessWidget {
                             style: AppTypography.badge.copyWith(color: context.textSecondary),
                           ),
                         ),
+
+                        // Missing Local File Badge
+                        if (isFileMissing)
+                          Container(
+                            key: Key('vault_missing_file_badge_${record.id}'),
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: warningFill,
+                              borderRadius: BorderRadius.circular(4),
+                              border: Border.all(color: AppColors.statusWarningStroke),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.warning_amber_rounded,
+                                  size: 12,
+                                  color: warningText,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  'FILE MISSING',
+                                  style: AppTypography.badge.copyWith(color: warningText),
+                                ),
+                              ],
+                            ),
+                          ),
 
                         // Linked Asset Badge
                         if (item.linkedAssetTitle != null)
@@ -499,22 +577,11 @@ class _AddDocumentSheetState extends ConsumerState<AddDocumentSheet> {
     }
   }
 
-  String _detectMimeType(String fileName) {
-    final lower = fileName.toLowerCase();
-    if (lower.endsWith('.pdf')) return 'application/pdf';
-    if (lower.endsWith('.png')) return 'image/png';
-    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
-    if (lower.endsWith('.txt')) return 'text/plain';
-    if (lower.endsWith('.doc') || lower.endsWith('.docx')) return 'application/msword';
-    if (lower.endsWith('.csv')) return 'text/csv';
-    return 'application/octet-stream';
-  }
-
   Future<void> _pickFile() async {
     try {
       final file = await FilePicker.pickFile(
         type: FileType.custom,
-        allowedExtensions: ['pdf', 'png', 'jpg', 'jpeg', 'txt', 'doc', 'docx', 'csv'],
+        allowedExtensions: _allowedDocumentExtensions,
       );
 
       if (file != null) {
@@ -526,7 +593,7 @@ class _AddDocumentSheetState extends ConsumerState<AddDocumentSheet> {
           if (fileSize != null && fileSize > 0) {
             _fileSizeController.text = (fileSize / 1024).round().toString();
           }
-          _pickedMimeType = _detectMimeType(file.name);
+          _pickedMimeType = _detectDocumentMimeType(file.name);
           if (_titleController.text.trim().isEmpty) {
             _titleController.text = file.name.replaceAll(RegExp(r'\.[^.]+$'), '');
           }
@@ -571,20 +638,7 @@ class _AddDocumentSheetState extends ConsumerState<AddDocumentSheet> {
 
       String? savedFilePath;
       if (_pickedFilePath != null) {
-        try {
-          final appDocDir = await getApplicationDocumentsDirectory();
-          final vaultDir = Directory('${appDocDir.path}/vault');
-          if (!await vaultDir.exists()) {
-            await vaultDir.create(recursive: true);
-          }
-          final timestamp = DateTime.now().millisecondsSinceEpoch;
-          final safeFileName = '${timestamp}_${p.basename(fileName)}';
-          final targetPath = '${vaultDir.path}/$safeFileName';
-          await File(_pickedFilePath!).copy(targetPath);
-          savedFilePath = targetPath;
-        } catch (_) {
-          savedFilePath = _pickedFilePath;
-        }
+        savedFilePath = await _copyFileToVault(_pickedFilePath!, fileName);
       }
 
       final parsedSizeKb = int.tryParse(_fileSizeController.text.trim());
@@ -592,7 +646,7 @@ class _AddDocumentSheetState extends ConsumerState<AddDocumentSheet> {
           ? parsedSizeKb * 1024
           : null;
 
-      final mimeType = _pickedMimeType ?? _detectMimeType(fileName);
+      final mimeType = _pickedMimeType ?? _detectDocumentMimeType(fileName);
 
       await repo.createDocumentRecord(
         record: Record(
@@ -968,13 +1022,16 @@ class DocumentDetailSheet extends ConsumerStatefulWidget {
 
 class _DocumentDetailSheetState extends ConsumerState<DocumentDetailSheet> {
   bool _isUpdatingLink = false;
+  bool _isReattaching = false;
+
+  bool get _isBusy => _isUpdatingLink || _isReattaching;
 
   Future<void> _updateLink({
     required RecordWithDocument currentItem,
     required String? targetAssetId,
     required String successMessage,
   }) async {
-    if (_isUpdatingLink) return;
+    if (_isBusy) return;
     setState(() => _isUpdatingLink = true);
 
     final previousAssetId = currentItem.document.linkedAssetRecordId;
@@ -1017,6 +1074,83 @@ class _DocumentDetailSheetState extends ConsumerState<DocumentDetailSheet> {
     }
   }
 
+  Future<void> _reattachFile(RecordWithDocument currentItem) async {
+    if (_isBusy) return;
+    final container = ProviderScope.containerOf(context, listen: false);
+    final colorScheme = Theme.of(context).colorScheme;
+    final doc = currentItem.document;
+    final oldPath = doc.filePath;
+    String? savedFilePath;
+
+    setState(() => _isReattaching = true);
+    try {
+      final file = await FilePicker.pickFile(
+        type: FileType.custom,
+        allowedExtensions: _allowedDocumentExtensions,
+      );
+      if (file == null) {
+        if (mounted) setState(() => _isReattaching = false);
+        return;
+      }
+
+      final sourcePath = file.path;
+      if (!_hasLocalFilePath(sourcePath)) {
+        throw StateError('Selected file has no accessible path.');
+      }
+
+      savedFilePath = await _copyFileToVault(sourcePath!, file.name);
+      final fileSize = file.lengthSync() ?? await file.length();
+      final mimeType = _detectDocumentMimeType(file.name);
+
+      await container.read(documentRepositoryProvider).updateDocumentFileAttachment(
+            documentRecordId: currentItem.record.id,
+            fileName: file.name,
+            filePath: savedFilePath,
+            fileSizeBytes: (fileSize != null && fileSize > 0) ? fileSize : null,
+            mimeType: mimeType,
+          );
+
+      container.invalidate(activeDocumentsStreamProvider);
+      container.invalidate(dashboardDocumentsStreamProvider);
+      if (_hasLocalFilePath(oldPath)) {
+        container.invalidate(localFileExistsProvider(oldPath!));
+      }
+      container.invalidate(localFileExistsProvider(savedFilePath));
+      if (doc.linkedAssetRecordId != null) {
+        container.invalidate(assetDocumentsStreamProvider(doc.linkedAssetRecordId!));
+      }
+
+      if (!mounted) return;
+      setState(() => _isReattaching = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Re-attached "${file.name}".',
+            style: TextStyle(color: colorScheme.onPrimary),
+          ),
+          backgroundColor: colorScheme.primary,
+        ),
+      );
+    } catch (e) {
+      if (savedFilePath != null) {
+        try {
+          await File(savedFilePath).delete();
+        } catch (_) {}
+      }
+      if (!mounted) return;
+      setState(() => _isReattaching = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Failed to re-attach file: $e',
+            style: const TextStyle(color: Colors.white),
+          ),
+          backgroundColor: AppColors.statusDangerStroke,
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final liveDocs = ref.watch(dashboardDocumentsStreamProvider).asData?.value;
@@ -1025,6 +1159,9 @@ class _DocumentDetailSheetState extends ConsumerState<DocumentDetailSheet> {
     final record = currentItem.record;
     final doc = currentItem.document;
     final docType = DocumentType.fromString(doc.documentType);
+    final hasFilePath = _hasLocalFilePath(doc.filePath);
+    final fileExistsAsync = hasFilePath ? ref.watch(localFileExistsProvider(doc.filePath!)) : null;
+    final isFileMissing = hasFilePath && fileExistsAsync?.asData?.value == false;
     final sheetBg = Theme.of(context).bottomSheetTheme.backgroundColor ?? context.surfaceCard;
     final dangerForeground =
         context.isDarkMode ? AppColors.statusDangerStroke : AppColors.statusDangerText;
@@ -1105,27 +1242,54 @@ class _DocumentDetailSheetState extends ConsumerState<DocumentDetailSheet> {
                   ),
                 ),
               ),
+              if (isFileMissing) ...[
+                const SizedBox(height: 14),
+                _buildMissingFileBanner(context),
+              ],
               if (suggestedMatch != null) ...[
                 const SizedBox(height: 14),
                 _buildSuggestedMatchCard(context, currentItem, suggestedMatch),
               ],
               const SizedBox(height: 16),
-              if (doc.filePath != null && doc.filePath!.isNotEmpty) ...[
+              if (isFileMissing) ...[
                 FilledButton.icon(
-                  onPressed: () async {
-                    final result = await OpenFilex.open(doc.filePath!);
-                    if (result.type != ResultType.done && context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            'Could not open file: ${result.message}',
-                            style: const TextStyle(color: Colors.white),
+                  key: const Key('vault_reattach_file_button'),
+                  onPressed: _isBusy ? null : () => _reattachFile(currentItem),
+                  icon: _isReattaching
+                      ? SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Theme.of(context).colorScheme.onPrimary,
                           ),
-                          backgroundColor: AppColors.statusDangerStroke,
-                        ),
-                      );
-                    }
-                  },
+                        )
+                      : const Icon(Icons.attach_file_outlined),
+                  label: const Text('Re-attach File'),
+                ),
+                const SizedBox(height: 12),
+              ] else if (hasFilePath) ...[
+                FilledButton.icon(
+                  onPressed: _isBusy
+                      ? null
+                      : () async {
+                          final filePath = doc.filePath!;
+                          final result = await OpenFilex.open(filePath);
+                          if (result.type == ResultType.fileNotFound && mounted) {
+                            ref.invalidate(localFileExistsProvider(filePath));
+                          }
+                          if (result.type != ResultType.done && context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  'Could not open file: ${result.message}',
+                                  style: const TextStyle(color: Colors.white),
+                                ),
+                                backgroundColor: AppColors.statusDangerStroke,
+                              ),
+                            );
+                          }
+                        },
                   icon: const Icon(Icons.file_open_outlined),
                   label: const Text('Open / View Document'),
                 ),
@@ -1136,7 +1300,7 @@ class _DocumentDetailSheetState extends ConsumerState<DocumentDetailSheet> {
                   foregroundColor: dangerForeground,
                   side: const BorderSide(color: AppColors.statusDangerStroke),
                 ),
-                onPressed: _isUpdatingLink
+                onPressed: _isBusy
                     ? null
                     : () => _confirmDeleteDocument(context, ref, record.id, record.title),
                 icon: const Icon(Icons.delete_outline),
@@ -1173,7 +1337,7 @@ class _DocumentDetailSheetState extends ConsumerState<DocumentDetailSheet> {
           const SizedBox(width: 6),
           TextButton(
             key: const Key('vault_unlink_asset_button'),
-            onPressed: _isUpdatingLink
+            onPressed: _isBusy
                 ? null
                 : () => _updateLink(
                       currentItem: currentItem,
@@ -1181,6 +1345,49 @@ class _DocumentDetailSheetState extends ConsumerState<DocumentDetailSheet> {
                       successMessage: 'Unlinked "${currentItem.record.title}" from asset.',
                     ),
             child: const Text('Unlink'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMissingFileBanner(BuildContext context) {
+    final warningFill = context.isDarkMode
+        ? AppColors.statusWarningStroke.withValues(alpha: 0.22)
+        : AppColors.statusWarningFill;
+    final warningText =
+        context.isDarkMode ? AppColors.statusWarningStroke : AppColors.statusWarningText;
+    return Container(
+      key: const Key('vault_missing_file_banner'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: warningFill,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.statusWarningStroke),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.warning_amber_rounded, size: 20, color: warningText),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'File missing on this device',
+                  style: AppTypography.cardTitle.copyWith(
+                    fontSize: 14,
+                    color: warningText,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Vault attachments stay on-device and are not included in backups. Re-attach the file to open it here.',
+                  style: AppTypography.caption.copyWith(color: context.textPrimary),
+                ),
+              ],
+            ),
           ),
         ],
       ),
@@ -1244,7 +1451,7 @@ class _DocumentDetailSheetState extends ConsumerState<DocumentDetailSheet> {
               minimumSize: const Size(0, 38),
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
             ),
-            onPressed: _isUpdatingLink
+            onPressed: _isBusy
                 ? null
                 : () => _updateLink(
                       currentItem: currentItem,

@@ -84,6 +84,42 @@ class DocumentRepositoryImpl implements DocumentRepository {
   }
 
   @override
+  Future<void> updateDocumentFileAttachment({
+    required String documentRecordId,
+    required String fileName,
+    required String? filePath,
+    int? fileSizeBytes,
+    String? mimeType,
+  }) async {
+    await _db.transaction(() async {
+      final activeDoc = await (_db.select(_db.records)
+            ..where(
+              (r) =>
+                  r.id.equals(documentRecordId) &
+                  r.recordType.equals('document') &
+                  r.deletedAt.isNull(),
+            ))
+          .getSingleOrNull();
+      if (activeDoc == null) {
+        throw StateError('Active document record not found: $documentRecordId');
+      }
+
+      final now = DateTime.now().toUtc();
+      await (_db.update(_db.documents)..where((d) => d.recordId.equals(documentRecordId)))
+          .write(
+        DocumentsCompanion(
+          fileName: Value(fileName),
+          filePath: Value(filePath),
+          fileSizeBytes: Value(fileSizeBytes),
+          mimeType: Value(mimeType),
+        ),
+      );
+      await (_db.update(_db.records)..where((r) => r.id.equals(documentRecordId)))
+          .write(RecordsCompanion(updatedAt: Value(now)));
+    });
+  }
+
+  @override
   Stream<List<RecordWithDocument>> watchDocumentsByWorkspace(
     String workspaceId, {
     String? documentType,
