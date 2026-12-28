@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/providers/app_lock_provider.dart';
 import '../../../core/services/app_preferences.dart';
 import '../../../core/services/google_auth_service.dart';
+import '../../../core/services/secure_key_store.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../backup/data/google_drive_backup_service.dart';
@@ -38,8 +40,11 @@ class OnboardingCompletedNotifier extends Notifier<bool> {
   Future<void> complete() async {
     try {
       final prefs = ref.read(appPreferencesProvider);
+      final keyStore = ref.read(secureKeyStoreProvider);
       await prefs.setStorageMode(ref.read(onboardingStorageChoiceProvider));
-      await prefs.setBiometricsEnabled(ref.read(onboardingBiometricsEnabledProvider));
+      final biometricsEnabled = ref.read(onboardingBiometricsEnabledProvider);
+      await prefs.setBiometricsEnabled(biometricsEnabled);
+      await syncAppLockFlag(keyStore, biometricsEnabled);
       await prefs.setOnboardingCompleted(true);
     } catch (_) {}
     state = true;

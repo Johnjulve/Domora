@@ -2,11 +2,13 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:domora/core/database/app_database.dart';
+import 'package:domora/core/providers/app_lock_provider.dart';
 import 'package:domora/core/providers/database_providers.dart';
 import 'package:domora/core/services/app_preferences.dart';
 import 'package:domora/core/services/app_update_service.dart';
 import 'package:domora/core/services/external_url_launcher.dart';
 import 'package:domora/core/services/google_auth_service.dart';
+import 'package:domora/core/services/notification_service.dart';
 import 'package:domora/core/services/pin_lock_service.dart';
 import 'package:domora/core/services/recovery_key_service.dart';
 import 'package:domora/core/services/secure_key_store.dart';
@@ -22,6 +24,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 // ignore: depend_on_referenced_packages
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
@@ -42,12 +45,51 @@ class FakePathProviderPlatform extends PathProviderPlatform {
   Future<String?> getApplicationCachePath() async => testPath;
 }
 
+class _ThrowingDeleteKeyStore extends InMemorySecureKeyStore {
+  bool throwOnDelete = false;
+  int deleteCalls = 0;
+  int deleteAllCalls = 0;
+
+  @override
+  Future<void> delete(String key) async {
+    if (throwOnDelete) {
+      deleteCalls++;
+      throw PlatformException(code: 'KEYSTORE_DELETE_ERR', message: 'delete failed');
+    }
+    await super.delete(key);
+  }
+
+  @override
+  Future<void> deleteAll() async {
+    if (throwOnDelete) {
+      deleteAllCalls++;
+      throw PlatformException(code: 'KEYSTORE_DELETE_ALL_ERR', message: 'deleteAll failed');
+    }
+    await super.deleteAll();
+  }
+}
+
 class _FakeGoogleAuthService extends GoogleAuthService {
   bool signOutCalled = false;
 
   @override
   Future<void> signOut() async {
     signOutCalled = true;
+  }
+}
+
+class _FakeNotificationService extends LocalNotificationService {
+  int cancelAllCalls = 0;
+
+  @override
+  Future<void> initialize() async {}
+
+  @override
+  Future<bool> requestPermissions() async => true;
+
+  @override
+  Future<void> cancelAll() async {
+    cancelAllCalls++;
   }
 }
 
@@ -136,6 +178,7 @@ void main() {
     PinLockService? pinLockService,
     RecoveryKeyService? recoveryKeyService,
     GoogleAuthService? googleAuthService,
+    NotificationService? notificationService,
     AppUpdateService? appUpdateService,
     ExternalUrlLauncher? externalUrlLauncher,
   }) {
@@ -145,6 +188,7 @@ void main() {
     final effectiveRecoveryKeyService =
         recoveryKeyService ?? RecoveryKeyService(effectiveKeyStore);
     final effectiveGoogleAuthService = googleAuthService ?? _FakeGoogleAuthService();
+    final effectiveNotificationService = notificationService ?? _FakeNotificationService();
 
     return ProviderScope(
       overrides: [
@@ -154,6 +198,7 @@ void main() {
         pinLockServiceProvider.overrideWithValue(effectivePinLockService),
         recoveryKeyServiceProvider.overrideWithValue(effectiveRecoveryKeyService),
         googleAuthServiceProvider.overrideWithValue(effectiveGoogleAuthService),
+        notificationServiceProvider.overrideWithValue(effectiveNotificationService),
         workspaceRepositoryProvider.overrideWithValue(WorkspaceRepositoryImpl(db)),
         categoryRepositoryProvider.overrideWithValue(CategoryRepositoryImpl(db)),
         backupRepositoryProvider.overrideWithValue(BackupRepositoryImpl(db)),
@@ -277,7 +322,8 @@ void main() {
     });
 
     testWidgets('Toggling app lock switch updates preference', (WidgetTester tester) async {
-      await tester.pumpWidget(buildTestableScreen());
+      final keyStore = InMemorySecureKeyStore();
+      await tester.pumpWidget(buildTestableScreen(keyStore: keyStore));
       await tester.pumpAndSettle();
 
       final switchFinder = find.byKey(const Key('app_lock_switch'));
@@ -289,12 +335,14 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(prefs.isBiometricsEnabled, true);
+      expect(await keyStore.read(appLockEnabledStorageKey), 'true');
 
       // Toggle switch off
       await tester.tap(switchFinder);
       await tester.pumpAndSettle();
 
       expect(prefs.isBiometricsEnabled, false);
+      expect(await keyStore.read(appLockEnabledStorageKey), 'false');
     });
 
     testWidgets('Picking auto-lock duration updates preference', (WidgetTester tester) async {
@@ -560,6 +608,8 @@ void main() {
       expect(await pinLockService.getLockoutRemaining(), isNotNull);
 
       final fakeGoogleAuthService = _FakeGoogleAuthService();
+      final fakeNotificationService = _FakeNotificationService();
+      await prefs.setBiometricsEnabled(true);
 
       expect((await db.select(db.categories).get()).isNotEmpty, true);
       expect((await db.select(db.fieldDefinitions).get()).isNotEmpty, true);
@@ -571,6 +621,7 @@ void main() {
           pinLockService: pinLockService,
           recoveryKeyService: recoveryKeyService,
           googleAuthService: fakeGoogleAuthService,
+          notificationService: fakeNotificationService,
         ),
       );
       await tester.pumpAndSettle();
@@ -603,8 +654,16 @@ void main() {
       final enabledButton = tester.widget<ElevatedButton>(confirmBtn);
       expect(enabledButton.onPressed, isNotNull);
 
-      // Tap Erase All
+      // Tap Erase All and let async dart:io cleanup complete before assertions
       await tester.tap(confirmBtn);
+      for (int i = 0;
+          i < 40 && find.byType(OnboardingScreen).evaluate().isEmpty;
+          i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 25)),
+        );
+        await tester.pump();
+      }
       await tester.pumpAndSettle();
 
       // Verify DB tables erased
@@ -612,14 +671,100 @@ void main() {
       expect(await db.select(db.fieldDefinitions).get(), isEmpty);
       expect(await db.select(db.fieldValues).get(), isEmpty);
 
-      // Verify secure storage keys, PIN & lockout, and Google session cleared
+      // Verify secure storage keys, PIN & lockout, notifications, and Google session cleared
       expect(await recoveryKeyService.getRecoveryKey(), isNull);
       expect(await pinLockService.hasPin(), isFalse);
       expect(await pinLockService.getLockoutRemaining(), isNull);
       expect(fakeGoogleAuthService.signOutCalled, isTrue);
+      expect(fakeNotificationService.cancelAllCalls, 1);
 
-      // Verify OnboardingScreen is now displayed
+      // Verify OnboardingScreen is now displayed and app lock state is unlocked
       expect(find.byType(OnboardingScreen), findsOneWidget);
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(OnboardingScreen)),
+      );
+      expect(container.read(appLockedProvider), isFalse);
+    });
+
+    testWidgets(
+      'Erase All Data still resets prefs, unlocks appLockedProvider, and navigates to OnboardingScreen when keystore delete/deleteAll throw PlatformException',
+      (WidgetTester tester) async {
+        final keyStore = _ThrowingDeleteKeyStore();
+        final pinLockService = PinLockService(keyStore, pbkdf2Iterations: 1000);
+        await pinLockService.setPin('123456');
+        keyStore.throwOnDelete = true;
+        await prefs.setOnboardingCompleted(true);
+        await prefs.setBiometricsEnabled(true);
+
+        await tester.pumpWidget(
+          buildTestableScreen(
+            keyStore: keyStore,
+            pinLockService: pinLockService,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await scrollAndTap(tester, find.byKey(const Key('open_erase_dialog_button')));
+        await tester.enterText(
+          find.byKey(const Key('erase_confirmation_textfield')),
+          'ERASE',
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('confirm_erase_all_button')));
+        for (int i = 0;
+            i < 40 && find.byType(OnboardingScreen).evaluate().isEmpty;
+            i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          );
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+
+        expect(keyStore.deleteCalls, greaterThan(0));
+        expect(keyStore.deleteAllCalls, 1);
+        expect(prefs.isBiometricsEnabled, isFalse);
+        expect(prefs.isOnboardingCompleted, isFalse);
+        expect(find.byType(OnboardingScreen), findsOneWidget);
+
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(OnboardingScreen)),
+        );
+        expect(container.read(appLockedProvider), isFalse);
+      },
+    );
+
+    test('clearDomoraStorageArtifacts deletes vault and domora_updates while preserving siblings', () async {
+      final docsDir = await Directory(p.join(tempTestDir.path, 'docs')).create();
+      final tmpDir = await Directory(p.join(tempTestDir.path, 'tmp')).create();
+
+      final vaultFile = File(p.join(docsDir.path, 'vault', 'nested', 'receipt.pdf'));
+      await vaultFile.create(recursive: true);
+      await vaultFile.writeAsString('vault-bytes');
+      final siblingDoc = File(p.join(docsDir.path, 'domora.sqlite'));
+      await siblingDoc.writeAsString('db-bytes');
+
+      final apkFile = File(
+        p.join(tmpDir.path, AppUpdateService.updatesDirName, 'domora-v0.2.0.apk'),
+      );
+      await apkFile.create(recursive: true);
+      await apkFile.writeAsString('apk-bytes');
+      final siblingTmp = File(p.join(tmpDir.path, 'other_cache.txt'));
+      await siblingTmp.writeAsString('keep-me');
+
+      await clearDomoraStorageArtifacts(appDocsDir: docsDir, tempDir: tmpDir);
+
+      expect(Directory(p.join(docsDir.path, 'vault')).existsSync(), isFalse);
+      expect(
+        Directory(p.join(tmpDir.path, AppUpdateService.updatesDirName)).existsSync(),
+        isFalse,
+      );
+      expect(siblingDoc.existsSync(), isTrue);
+      expect(siblingTmp.existsSync(), isTrue);
+
+      // Re-running when directories are absent completes cleanly without throwing.
+      await clearDomoraStorageArtifacts(appDocsDir: docsDir, tempDir: tmpDir);
     });
   });
 

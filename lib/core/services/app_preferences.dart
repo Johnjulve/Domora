@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -9,23 +10,52 @@ import 'package:path_provider/path_provider.dart';
 class AppPreferences {
   final File _file;
   final Map<String, dynamic> _data;
+  bool _isCorrupted;
+  bool _forceLockForSession = false;
+  Future<void> _saveQueue = Future.value();
 
-  AppPreferences._(this._file, this._data);
+  AppPreferences._(this._file, this._data, {this._isCorrupted = false});
 
   AppPreferences.forTesting([Map<String, dynamic>? initialData])
       : _file = File(''),
-        _data = initialData ?? {};
+        _data = initialData ?? {},
+        _isCorrupted = false;
+
+  /// Whether the backing preferences file existed on load but could not be parsed
+  /// as a valid JSON object.
+  bool get isCorrupted => _isCorrupted;
+
+  /// Forces [isBiometricsEnabled] to `true` for the current session without
+  /// overwriting the backing file (used when preferences are corrupt and a PIN
+  /// is configured or secure storage cannot be read).
+  void enforceLockForSession() => _forceLockForSession = true;
+
+  /// Loads preferences from [file]. Returns an empty non-corrupted instance if
+  /// the file does not exist, or marks [isCorrupted] without overwriting [file]
+  /// if reading/decoding fails or the decoded value is not a JSON object.
+  static Future<AppPreferences> loadFromFile(File file) async {
+    try {
+      if (!await file.exists()) {
+        return AppPreferences._(file, {});
+      }
+      final text = await file.readAsString();
+      final decoded = jsonDecode(text);
+      if (decoded is Map<String, dynamic>) {
+        return AppPreferences._(file, decoded);
+      }
+      debugPrint('AppPreferences file did not contain a JSON object: ${file.path}');
+      return AppPreferences._(file, {}, isCorrupted: true);
+    } catch (e) {
+      debugPrint('Failed to load AppPreferences from ${file.path}: $e');
+      return AppPreferences._(file, {}, isCorrupted: true);
+    }
+  }
 
   static Future<AppPreferences> load() async {
     try {
       final dir = await getApplicationDocumentsDirectory();
       final file = File('${dir.path}/app_preferences.json');
-      if (await file.exists()) {
-        final text = await file.readAsString();
-        final map = jsonDecode(text) as Map<String, dynamic>;
-        return AppPreferences._(file, map);
-      }
-      return AppPreferences._(file, {});
+      return await loadFromFile(file);
     } catch (_) {
       // In-memory fallback for test harnesses and platforms without path_provider bindings
       return AppPreferences._(File(''), {});
@@ -53,10 +83,14 @@ class AppPreferences {
     await _save();
   }
 
-  bool get isBiometricsEnabled => _data['biometrics_enabled'] == true;
+  bool get isBiometricsEnabled =>
+      _forceLockForSession || _data['biometrics_enabled'] == true;
 
   Future<void> setBiometricsEnabled(bool enabled) async {
     _data['biometrics_enabled'] = enabled;
+    if (!enabled) {
+      _forceLockForSession = false;
+    }
     await _save();
   }
 
@@ -128,15 +162,38 @@ class AppPreferences {
 
   Future<void> resetAll() async {
     _data.clear();
+    _forceLockForSession = false;
+    _isCorrupted = false;
     await _save();
   }
 
-  Future<void> _save() async {
+  Future<void> _save() {
+    if (_file.path.isEmpty) return Future.value();
+
+    final String payload;
     try {
-      if (_file.path.isNotEmpty) {
-        await _file.writeAsString(jsonEncode(_data));
+      payload = jsonEncode(_data);
+    } catch (e) {
+      debugPrint('Failed to encode AppPreferences: $e');
+      return Future.value();
+    }
+
+    final writeOperation = _saveQueue.then((_) async {
+      final tmpFile = File('${_file.path}.tmp');
+      try {
+        await tmpFile.writeAsString(payload, flush: true);
+        await tmpFile.rename(_file.path);
+      } catch (e) {
+        debugPrint('Failed to save AppPreferences to ${_file.path}: $e');
+        try {
+          if (await tmpFile.exists()) {
+            await tmpFile.delete();
+          }
+        } catch (_) {}
       }
-    } catch (_) {}
+    });
+    _saveQueue = writeOperation;
+    return writeOperation;
   }
 }
 

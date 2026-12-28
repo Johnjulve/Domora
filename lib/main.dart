@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'core/providers/app_lock_provider.dart';
 import 'core/services/app_preferences.dart';
 import 'core/services/notification_service.dart';
 import 'core/services/secure_key_store.dart';
@@ -9,31 +10,16 @@ import 'features/navigation/app_shell.dart';
 import 'features/onboarding/presentation/onboarding_screen.dart';
 import 'features/security/presentation/app_lock_screen.dart';
 
-/// Notifier tracking whether the sanctuary vault is locked with biometrics.
-/// Defaults to true if biometrics are enabled in user preferences, false otherwise.
-final appLockedProvider = NotifierProvider<AppLockedNotifier, bool>(
-  AppLockedNotifier.new,
-);
-
-class AppLockedNotifier extends Notifier<bool> {
-  @override
-  bool build() {
-    try {
-      final prefs = ref.watch(appPreferencesProvider);
-      return prefs.isBiometricsEnabled;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  void lock() => state = true;
-  void unlock() => state = false;
-  void setLocked(bool locked) => state = locked;
-}
+export 'core/providers/app_lock_provider.dart'
+    show AppLockedNotifier, appLockedProvider;
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final prefs = await AppPreferences.load();
+  final secureKeyStore = FlutterSecureKeyStore();
+  if (prefs.isCorrupted && await shouldFailClosedOnCorruptPrefs(secureKeyStore)) {
+    prefs.enforceLockForSession();
+  }
   final notificationService = LocalNotificationService();
   try {
     await notificationService.initialize();
@@ -44,7 +30,7 @@ void main() async {
       overrides: [
         appPreferencesProvider.overrideWithValue(prefs),
         notificationServiceProvider.overrideWithValue(notificationService),
-        secureKeyStoreProvider.overrideWithValue(FlutterSecureKeyStore()),
+        secureKeyStoreProvider.overrideWithValue(secureKeyStore),
       ],
       child: const DomoraApp(),
     ),
@@ -138,7 +124,7 @@ class DomoraAppState extends ConsumerState<DomoraApp> with WidgetsBindingObserve
       themeMode: themeMode,
       home: home,
       builder: (context, child) {
-        if (!isFirstRun && prefs.isBiometricsEnabled && isLocked) {
+        if ((!isFirstRun || prefs.isCorrupted) && prefs.isBiometricsEnabled && isLocked) {
           return Stack(
             children: [
               if (child != null)

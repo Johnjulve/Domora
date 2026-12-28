@@ -4,9 +4,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../../../core/constants/app_constants.dart';
+import '../../../core/providers/app_lock_provider.dart';
 import '../../../core/providers/database_providers.dart';
 import '../../../core/services/app_preferences.dart';
 import '../../../core/services/app_update_service.dart';
@@ -29,6 +31,34 @@ import '../../onboarding/presentation/widgets/terms_and_privacy_sheet.dart';
 import '../../security/presentation/widgets/pin_setup_dialog.dart';
 import 'widgets/connect_google_drive_sheet.dart';
 import 'widgets/emergency_info_sheet.dart';
+
+/// Best-effort cleanup of Domora-managed local artifact directories
+/// (`${appDocsDir}/vault` and `${tempDir}/domora_updates`) during factory erase.
+@visibleForTesting
+Future<void> clearDomoraStorageArtifacts({
+  Directory? appDocsDir,
+  Directory? tempDir,
+}) async {
+  try {
+    final resolvedAppDocsDir = appDocsDir ?? await getApplicationDocumentsDirectory();
+    final vaultDir = Directory(p.join(resolvedAppDocsDir.path, 'vault'));
+    if (await vaultDir.exists()) {
+      await vaultDir.delete(recursive: true);
+    }
+  } catch (e) {
+    debugPrint('Failed to clear vault storage directory: $e');
+  }
+
+  try {
+    final resolvedTempDir = tempDir ?? await getTemporaryDirectory();
+    final updatesDir = Directory(p.join(resolvedTempDir.path, AppUpdateService.updatesDirName));
+    if (await updatesDir.exists()) {
+      await updatesDir.delete(recursive: true);
+    }
+  } catch (e) {
+    debugPrint('Failed to clear cached update APKs directory: $e');
+  }
+}
 
 /// Full Settings & Profile Screen matching Sanctuary Archival specification.
 class SettingsProfileScreen extends ConsumerStatefulWidget {
@@ -1105,8 +1135,13 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
 
   Future<void> _performEraseAllData() async {
     try {
-      final db = ref.read(appDatabaseProvider);
-      final prefs = ref.read(appPreferencesProvider);
+      final container = ProviderScope.containerOf(context, listen: false);
+      final db = container.read(appDatabaseProvider);
+      final prefs = container.read(appPreferencesProvider);
+      final googleAuth = container.read(googleAuthServiceProvider);
+      final pinLock = container.read(pinLockServiceProvider);
+      final keyStore = container.read(secureKeyStoreProvider);
+      final notifications = container.read(notificationServiceProvider);
 
       await db.transaction(() async {
         await db.delete(db.fieldValues).go();
@@ -1121,13 +1156,29 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
         await db.delete(db.workspaces).go();
       });
 
-      await ref.read(googleAuthServiceProvider).signOut();
-      await ref.read(pinLockServiceProvider).clearPin();
-      await ref.read(secureKeyStoreProvider).deleteAll();
+      try {
+        await notifications.cancelAll();
+      } catch (e) {
+        debugPrint('Failed to cancel scheduled notifications during erase: $e');
+      }
+      await clearDomoraStorageArtifacts();
+      await googleAuth.signOut();
+      try {
+        await pinLock.clearPin();
+      } catch (e) {
+        debugPrint('Failed to clear PIN during erase: $e');
+      }
+      try {
+        await keyStore.deleteAll();
+      } catch (e) {
+        debugPrint('Failed to clear secure storage during erase: $e');
+      }
       await prefs.resetAll();
-      await ref.read(onboardingCompletedProvider.notifier).reset();
+      await container.read(onboardingCompletedProvider.notifier).reset();
+      container.read(appLockedProvider.notifier).unlock();
 
       if (mounted) {
+        invalidateWorkspaceProviders(ref);
         Navigator.of(context).pushAndRemoveUntil(
           MaterialPageRoute(builder: (_) => const OnboardingScreen()),
           (route) => false,
@@ -1448,7 +1499,9 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
                   value: prefs.isBiometricsEnabled,
                   activeTrackColor: context.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary,
                   onChanged: (val) async {
+                    final keyStore = ref.read(secureKeyStoreProvider);
                     await prefs.setBiometricsEnabled(val);
+                    await syncAppLockFlag(keyStore, val);
                     if (mounted) setState(() {});
                   },
                 ),
