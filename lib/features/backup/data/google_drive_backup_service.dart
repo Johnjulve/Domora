@@ -100,6 +100,7 @@ class CloudBackupRestoreResult {
 /// [BackupCryptoService] before any bytes are transmitted over HTTPS.
 class GoogleDriveBackupService {
   static const String backupFileName = 'domora_vault_backup_v1.enc.json';
+  static const String previousBackupFileName = 'domora_vault_backup_v1.prev.enc.json';
   static const String driveFilesBaseUrl = 'https://www.googleapis.com/drive/v3/files';
   static const String driveUploadBaseUrl = 'https://www.googleapis.com/upload/drive/v3/files';
   static const String _multipartBoundary = 'domora_drive_multipart_boundary_v1';
@@ -133,10 +134,21 @@ class GoogleDriveBackupService {
     bool promptIfNecessary = false,
   }) async {
     final headers = await _requireAuthHeaders(promptIfNecessary: promptIfNecessary);
-    return _findBackupFile(headers);
+    return _findBackupFileByName(headers, backupFileName);
+  }
+
+  /// Queries Google Drive `appDataFolder` for the previous encrypted backup snapshot metadata.
+  ///
+  /// Returns `null` if no previous cloud backup exists yet.
+  Future<CloudBackupMetadata?> getPreviousBackupMetadata({
+    bool promptIfNecessary = false,
+  }) async {
+    final headers = await _requireAuthHeaders(promptIfNecessary: promptIfNecessary);
+    return _findBackupFileByName(headers, previousBackupFileName);
   }
 
   /// Exports [workspaceId], encrypts the JSON client-side with [recoveryPassphrase],
+  /// rotates any existing `current` snapshot into `previous` before overwriting,
   /// and uploads (or updates in-place) the encrypted envelope in Google Drive `appDataFolder`.
   Future<CloudBackupMetadata> uploadEncryptedBackup({
     required String workspaceId,
@@ -149,20 +161,42 @@ class GoogleDriveBackupService {
       plaintextJson: plaintextJson,
       recoveryPassphrase: recoveryPassphrase,
     );
+    final newMediaBytes = utf8.encode(encryptedEnvelopeJson);
 
-    final existing = await _findBackupFile(authHeaders);
+    final existingCurrent = await _findBackupFileByName(authHeaders, backupFileName);
+    if (existingCurrent != null) {
+      // Rotate safely before touching current: preserve raw encrypted bytes without decrypting.
+      final previousBytes = await _downloadFileBytes(authHeaders, existingCurrent.fileId);
+      final existingPrevious = await _findBackupFileByName(authHeaders, previousBackupFileName);
+      final http.Response rotateResponse;
+      if (existingPrevious == null) {
+        rotateResponse = await _uploadNewMultipartBackup(
+          authHeaders: authHeaders,
+          fileName: previousBackupFileName,
+          mediaBytes: previousBytes,
+        );
+      } else {
+        rotateResponse = await _updateExistingBackupMedia(
+          authHeaders: authHeaders,
+          fileId: existingPrevious.fileId,
+          mediaBytes: previousBytes,
+        );
+      }
+      _ensureSuccessStatus(rotateResponse, context: 'rotate previous backup');
+    }
 
     final http.Response response;
-    if (existing == null) {
+    if (existingCurrent == null) {
       response = await _uploadNewMultipartBackup(
         authHeaders: authHeaders,
-        encryptedEnvelopeJson: encryptedEnvelopeJson,
+        fileName: backupFileName,
+        mediaBytes: newMediaBytes,
       );
     } else {
       response = await _updateExistingBackupMedia(
         authHeaders: authHeaders,
-        fileId: existing.fileId,
-        encryptedEnvelopeJson: encryptedEnvelopeJson,
+        fileId: existingCurrent.fileId,
+        mediaBytes: newMediaBytes,
       );
     }
 
@@ -171,9 +205,11 @@ class GoogleDriveBackupService {
     return CloudBackupMetadata.fromDriveJson(decoded);
   }
 
-  /// Downloads the latest encrypted backup from Google Drive `appDataFolder`,
+  /// Downloads the encrypted backup from Google Drive `appDataFolder`,
   /// decrypts it with [recoveryPassphrase], validates its SHA-256 checksum,
   /// and atomically restores it into local SQLite.
+  ///
+  /// Set [usePrevious] to `true` to restore the rotated previous snapshot instead of current.
   ///
   /// Throws [BackupCryptoException] directly when decryption fails (for example,
   /// wrong 12-word recovery key) so callers can present targeted guidance.
@@ -181,29 +217,25 @@ class GoogleDriveBackupService {
     required String recoveryPassphrase,
     bool clearExisting = true,
     bool promptIfNecessary = true,
+    bool usePrevious = false,
   }) async {
     final authHeaders = await _requireAuthHeaders(promptIfNecessary: promptIfNecessary);
-    final metadata = await _findBackupFile(authHeaders);
+    final targetFileName = usePrevious ? previousBackupFileName : backupFileName;
+    final metadata = await _findBackupFileByName(authHeaders, targetFileName);
     if (metadata == null) {
-      throw const GoogleDriveBackupException(
+      throw GoogleDriveBackupException(
         GoogleDriveBackupErrorCode.notFound,
-        'No cloud backup found in Google Drive.',
+        usePrevious
+            ? 'No previous cloud backup found in Google Drive.'
+            : 'No cloud backup found in Google Drive.',
       );
     }
 
-    final encodedId = Uri.encodeComponent(metadata.fileId);
-    final downloadUri = Uri.parse('$driveFilesBaseUrl/$encodedId').replace(
-      queryParameters: const <String, String>{'alt': 'media'},
-    );
-
-    final response = await _sendRequest(
-      () => _httpClient.get(downloadUri, headers: authHeaders),
-    );
-    _ensureSuccessStatus(response, context: 'download cloud backup');
+    final bodyBytes = await _downloadFileBytes(authHeaders, metadata.fileId);
 
     final String encryptedEnvelopeJson;
     try {
-      encryptedEnvelopeJson = utf8.decode(response.bodyBytes);
+      encryptedEnvelopeJson = utf8.decode(bodyBytes);
     } catch (_) {
       throw const GoogleDriveBackupException(
         GoogleDriveBackupErrorCode.invalidBackup,
@@ -252,13 +284,14 @@ class GoogleDriveBackupService {
     return headers;
   }
 
-  Future<CloudBackupMetadata?> _findBackupFile(
+  Future<CloudBackupMetadata?> _findBackupFileByName(
     Map<String, String> authHeaders,
+    String fileName,
   ) async {
     final uri = Uri.parse(driveFilesBaseUrl).replace(
       queryParameters: <String, String>{
         'spaces': 'appDataFolder',
-        'q': "name = '$backupFileName' and trashed = false",
+        'q': "name = '$fileName' and trashed = false",
         'fields': 'files(id,name,modifiedTime,size)',
         'orderBy': 'modifiedTime desc',
         'pageSize': '1',
@@ -287,9 +320,26 @@ class GoogleDriveBackupService {
     return CloudBackupMetadata.fromDriveJson(first);
   }
 
+  Future<List<int>> _downloadFileBytes(
+    Map<String, String> authHeaders,
+    String fileId,
+  ) async {
+    final encodedId = Uri.encodeComponent(fileId);
+    final downloadUri = Uri.parse('$driveFilesBaseUrl/$encodedId').replace(
+      queryParameters: const <String, String>{'alt': 'media'},
+    );
+
+    final response = await _sendRequest(
+      () => _httpClient.get(downloadUri, headers: authHeaders),
+    );
+    _ensureSuccessStatus(response, context: 'download cloud backup');
+    return response.bodyBytes;
+  }
+
   Future<http.Response> _uploadNewMultipartBackup({
     required Map<String, String> authHeaders,
-    required String encryptedEnvelopeJson,
+    required String fileName,
+    required List<int> mediaBytes,
   }) {
     final uri = Uri.parse(driveUploadBaseUrl).replace(
       queryParameters: const <String, String>{
@@ -299,19 +349,20 @@ class GoogleDriveBackupService {
     );
 
     final metadataJson = jsonEncode(<String, dynamic>{
-      'name': backupFileName,
+      'name': fileName,
       'parents': const <String>['appDataFolder'],
       'mimeType': 'application/json',
     });
 
-    final bodyBuffer = StringBuffer()
-      ..write('--$_multipartBoundary\r\n')
-      ..write('Content-Type: application/json; charset=UTF-8\r\n\r\n')
-      ..write(metadataJson)
-      ..write('\r\n--$_multipartBoundary\r\n')
-      ..write('Content-Type: application/json; charset=UTF-8\r\n\r\n')
-      ..write(encryptedEnvelopeJson)
-      ..write('\r\n--$_multipartBoundary--');
+    final prefixBytes = utf8.encode(
+      '--$_multipartBoundary\r\n'
+      'Content-Type: application/json; charset=UTF-8\r\n\r\n'
+      '$metadataJson'
+      '\r\n--$_multipartBoundary\r\n'
+      'Content-Type: application/json; charset=UTF-8\r\n\r\n',
+    );
+    final suffixBytes = utf8.encode('\r\n--$_multipartBoundary--');
+    final bodyBytes = <int>[...prefixBytes, ...mediaBytes, ...suffixBytes];
 
     final headers = <String, String>{
       ...authHeaders,
@@ -322,7 +373,7 @@ class GoogleDriveBackupService {
       () => _httpClient.post(
         uri,
         headers: headers,
-        body: utf8.encode(bodyBuffer.toString()),
+        body: bodyBytes,
       ),
     );
   }
@@ -330,7 +381,7 @@ class GoogleDriveBackupService {
   Future<http.Response> _updateExistingBackupMedia({
     required Map<String, String> authHeaders,
     required String fileId,
-    required String encryptedEnvelopeJson,
+    required List<int> mediaBytes,
   }) {
     final encodedId = Uri.encodeComponent(fileId);
     final uri = Uri.parse('$driveUploadBaseUrl/$encodedId').replace(
@@ -349,7 +400,7 @@ class GoogleDriveBackupService {
       () => _httpClient.patch(
         uri,
         headers: headers,
-        body: utf8.encode(encryptedEnvelopeJson),
+        body: mediaBytes,
       ),
     );
   }

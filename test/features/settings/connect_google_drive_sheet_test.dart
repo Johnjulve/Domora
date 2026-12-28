@@ -198,6 +198,7 @@ class FakeGoogleDriveBackupService extends GoogleDriveBackupService {
     required String recoveryPassphrase,
     bool clearExisting = true,
     bool promptIfNecessary = true,
+    bool usePrevious = false,
   }) async {
     restoreCallCount++;
     lastRestorePassphrase = recoveryPassphrase;
