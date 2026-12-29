@@ -1003,6 +1003,7 @@ void main() {
               redirectStreamCancelled = true;
             },
           );
+          addTearDown(stream.close);
           return http.StreamedResponse(
             stream.stream,
             302,

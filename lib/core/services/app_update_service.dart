@@ -770,7 +770,7 @@ class AppUpdateService {
     cleaned = '$stem$suffix';
 
     if (cleaned.length > _maxSanitizedFileNameLength) {
-      final maxStemLength = _maxSanitizedFileNameLength - 4;
+      const maxStemLength = _maxSanitizedFileNameLength - 4;
       final truncatedStem = stem.substring(0, maxStemLength);
       cleaned = '$truncatedStem$suffix';
     }
