@@ -1,8 +1,11 @@
+import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:domora/core/constants/app_constants.dart';
 import 'package:domora/core/database/app_database.dart';
+import 'package:domora/features/expenses/data/expense_repository_impl.dart';
+import 'package:domora/features/expenses/domain/expense_item.dart';
 import 'package:domora/features/records/data/record_repository_impl.dart';
 import 'package:domora/features/records/domain/record.dart';
 import 'package:domora/features/tasks/data/task_repository_impl.dart';
@@ -271,5 +274,267 @@ void main() {
       expect(updated.task.dueDate, newDueDate);
       expect(updated.record.updatedAt.isAfter(now), isTrue);
     });
+
+    test('Soft-deleting an asset immediately clears linkedAssetTitle from active task query', () async {
+      final now = DateTime.utc(2026, 5, 1);
+
+      await recordRepo.createAssetRecord(
+        record: Record(
+          id: 'soft-del-vehicle',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'asset',
+          title: 'Honda ADV 160',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        asset: const Asset(recordId: 'soft-del-vehicle', brand: 'Honda'),
+      );
+
+      await taskRepo.createTaskRecord(
+        record: Record(
+          id: 'task-linked-soft-del',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'task',
+          title: 'Next PMS (2000 km) - Honda ADV 160',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        task: const TaskItem(
+          recordId: 'task-linked-soft-del',
+          taskKind: TaskItem.pmsKind,
+          assetRecordId: 'soft-del-vehicle',
+        ),
+      );
+
+      var tasks = await taskRepo.getTasksByWorkspace(AppConstants.defaultWorkspaceId);
+      expect(tasks.single.linkedAssetTitle, 'Honda ADV 160');
+
+      await recordRepo.softDeleteRecord('soft-del-vehicle');
+
+      tasks = await taskRepo.getTasksByWorkspace(AppConstants.defaultWorkspaceId);
+      expect(tasks, hasLength(1));
+      expect(tasks.single.linkedAssetTitle, isNull);
+    });
+
+    test(
+      'softDeleteTask on PMS task clears originating expense linkedTaskRecordId and clears/preserves asset Next PMS targets accurately',
+      () async {
+        final expenseRepo = ExpenseRepositoryImpl(db);
+        final now = DateTime.utc(2026, 5, 1);
+        final due1 = DateTime.utc(2026, 11, 1);
+        final due2 = DateTime.utc(2027, 5, 1);
+
+        await recordRepo.createAssetRecord(
+          record: Record(
+            id: 'veh-pms-direct-del',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'asset',
+            title: 'Toyota Corolla',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          asset: Asset(
+            recordId: 'veh-pms-direct-del',
+            brand: 'Toyota',
+            odometerReading: 10000,
+            nextPmsOdometerTarget: 20000,
+            nextPmsDueDate: due2,
+          ),
+        );
+
+        await taskRepo.createTaskRecord(
+          record: Record(
+            id: 'task-pms-first',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'task',
+            title: 'Next PMS (15000 km) - Toyota Corolla',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          task: TaskItem(
+            recordId: 'task-pms-first',
+            dueDate: due1,
+            status: 'pending',
+            taskKind: TaskItem.pmsKind,
+            assetRecordId: 'veh-pms-direct-del',
+          ),
+        );
+
+        await taskRepo.createTaskRecord(
+          record: Record(
+            id: 'task-pms-second',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'task',
+            title: 'Next PMS (20000 km) - Toyota Corolla',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          task: TaskItem(
+            recordId: 'task-pms-second',
+            dueDate: due2,
+            status: 'pending',
+            taskKind: TaskItem.pmsKind,
+            assetRecordId: 'veh-pms-direct-del',
+          ),
+        );
+
+        await expenseRepo.createExpenseRecord(
+          record: Record(
+            id: 'exp-pms-origin',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'expense',
+            title: '10k Service',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          expense: ExpenseItem(
+            recordId: 'exp-pms-origin',
+            amountMinor: 350000,
+            transactionDate: now,
+            expenseCategory: ExpenseCategory.maintenance.value,
+            linkedAssetRecordId: 'veh-pms-direct-del',
+            linkedTaskRecordId: 'task-pms-first',
+            odometerReading: 10000,
+          ),
+        );
+
+        // Deleting first PMS task clears dangling linkedTaskRecordId on expense,
+        // while preserving asset Next PMS targets because task-pms-second is still pending.
+        await taskRepo.softDeleteTask('task-pms-first');
+
+        final originExpense = await (db.select(db.expenses)
+              ..where((e) => e.recordId.equals('exp-pms-origin')))
+            .getSingle();
+        expect(originExpense.linkedTaskRecordId, isNull);
+
+        var vehicle = await recordRepo.getRecordWithAsset('veh-pms-direct-del');
+        expect(vehicle?.asset?.nextPmsOdometerTarget, 20000);
+        expect(vehicle?.asset?.nextPmsDueDate, due2);
+
+        // Deleting the last remaining pending PMS task clears asset Next PMS targets.
+        await taskRepo.softDeleteTask('task-pms-second');
+
+        vehicle = await recordRepo.getRecordWithAsset('veh-pms-direct-del');
+        expect(vehicle?.asset?.nextPmsOdometerTarget, isNull);
+        expect(vehicle?.asset?.nextPmsDueDate, isNull);
+      },
+    );
+
+    test(
+      'softDeleteTask on completed PMS task preserves asset Next PMS targets and updatedAt',
+      () async {
+        final now = DateTime.utc(2026, 5, 1);
+        final nextDue = DateTime.utc(2026, 11, 1);
+        final baselineUpdatedAt = DateTime.utc(2026, 1, 1);
+
+        await recordRepo.createAssetRecord(
+          record: Record(
+            id: 'veh-pms-completed-del',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'asset',
+            title: 'Honda Civic',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          asset: Asset(
+            recordId: 'veh-pms-completed-del',
+            brand: 'Honda',
+            odometerReading: 10000,
+            nextPmsOdometerTarget: 15000,
+            nextPmsDueDate: nextDue,
+          ),
+        );
+
+        await (db.update(db.records)..where((r) => r.id.equals('veh-pms-completed-del')))
+            .write(RecordsCompanion(updatedAt: Value(baselineUpdatedAt)));
+
+        await taskRepo.createTaskRecord(
+          record: Record(
+            id: 'task-pms-completed',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'task',
+            title: 'Next PMS (10000 km) - Honda Civic',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          task: TaskItem(
+            recordId: 'task-pms-completed',
+            dueDate: now,
+            status: 'completed',
+            completedAt: now,
+            taskKind: TaskItem.pmsKind,
+            assetRecordId: 'veh-pms-completed-del',
+          ),
+        );
+
+        await taskRepo.softDeleteTask('task-pms-completed');
+
+        final vehicle = await recordRepo.getRecordWithAsset('veh-pms-completed-del');
+        expect(vehicle?.asset?.nextPmsOdometerTarget, 15000);
+        expect(vehicle?.asset?.nextPmsDueDate, nextDue);
+        expect(vehicle?.record.updatedAt, baselineUpdatedAt);
+      },
+    );
+
+    test(
+      'softDeleteTask on pending PMS task linked to soft-deleted asset does not mutate trashed asset or bump updatedAt',
+      () async {
+        final now = DateTime.utc(2026, 5, 1);
+        final nextDue = DateTime.utc(2026, 11, 1);
+        final trashedUpdatedAt = DateTime.utc(2026, 1, 1);
+
+        await recordRepo.createAssetRecord(
+          record: Record(
+            id: 'veh-pms-trashed',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'asset',
+            title: 'Mazda 3',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          asset: Asset(
+            recordId: 'veh-pms-trashed',
+            brand: 'Mazda',
+            odometerReading: 12000,
+            nextPmsOdometerTarget: 17000,
+            nextPmsDueDate: nextDue,
+          ),
+        );
+
+        await taskRepo.createTaskRecord(
+          record: Record(
+            id: 'task-pms-trashed-asset',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'task',
+            title: 'Next PMS (17000 km) - Mazda 3',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          task: TaskItem(
+            recordId: 'task-pms-trashed-asset',
+            dueDate: nextDue,
+            status: 'pending',
+            taskKind: TaskItem.pmsKind,
+            assetRecordId: 'veh-pms-trashed',
+          ),
+        );
+
+        await recordRepo.softDeleteRecord('veh-pms-trashed');
+        await (db.update(db.records)..where((r) => r.id.equals('veh-pms-trashed')))
+            .write(RecordsCompanion(updatedAt: Value(trashedUpdatedAt)));
+
+        await taskRepo.softDeleteTask('task-pms-trashed-asset');
+
+        final rawAsset = await (db.select(db.assets)
+              ..where((a) => a.recordId.equals('veh-pms-trashed')))
+            .getSingle();
+        final rawRecord = await (db.select(db.records)
+              ..where((r) => r.id.equals('veh-pms-trashed')))
+            .getSingle();
+        expect(rawAsset.nextPmsOdometerTarget, 17000);
+        expect(rawAsset.nextPmsDueDate?.toUtc(), nextDue);
+        expect(rawRecord.updatedAt.toUtc(), trashedUpdatedAt);
+      },
+    );
   });
 }

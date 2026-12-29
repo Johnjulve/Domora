@@ -17,6 +17,8 @@ Future<bool> completeTaskWithPmsGuard({
   required RecordWithTask item,
 }) async {
   final taskRepo = ref.read(taskRepositoryProvider);
+  final recordRepo = ref.read(recordRepositoryProvider);
+  final expenseRepo = ref.read(expenseRepositoryProvider);
 
   if (item.task.isCompleted) {
     await taskRepo.updateTaskStatus(
@@ -28,13 +30,16 @@ Future<bool> completeTaskWithPmsGuard({
   }
 
   if (isNextPmsTask(item)) {
-    final hasLog = await ref.read(expenseRepositoryProvider).hasMaintenanceLogForPmsTask(
+    final activeAsset = await recordRepo.getRecordWithAsset(item.task.assetRecordId!);
+    final requiresLogPrompt = activeAsset != null &&
+        activeAsset.asset != null &&
+        !await expenseRepo.hasMaintenanceLogForPmsTask(
           assetRecordId: item.task.assetRecordId!,
           taskRecordId: item.record.id,
           taskCreatedAt: item.record.createdAt,
         );
 
-    if (!hasLog) {
+    if (requiresLogPrompt) {
       if (!context.mounted) return false;
       final action = await showDialog<String>(
         context: context,

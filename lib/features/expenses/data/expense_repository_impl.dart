@@ -3,6 +3,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../../core/database/app_database.dart';
 import '../../../core/utils/currency_formatter.dart';
+import '../../bills/data/bill_repository_impl.dart';
 import '../../records/data/record_repository_impl.dart';
 import '../../records/domain/record.dart';
 import '../../tasks/data/task_repository_impl.dart';
@@ -309,24 +310,28 @@ class ExpenseRepositoryImpl implements ExpenseRepository {
             ..where((e) => e.recordId.equals(recordId)))
           .getSingleOrNull();
 
-      await (_db.update(_db.records)..where((r) => r.id.equals(recordId))).write(
-        RecordsCompanion(
-          deletedAt: Value(now),
-          updatedAt: Value(now),
-        ),
-      );
-
-      final uniqueTaskIds = linkedTaskRecordIdsToDelete.toSet().toList();
-      if (uniqueTaskIds.isNotEmpty) {
-        await (_db.update(_db.records)
+      var softDeletedByBillRollback = false;
+      final linkedBillId = expenseRow?.linkedBillRecordId;
+      if (linkedBillId != null) {
+        final activeBill = await (_db.select(_db.records)
               ..where(
                 (r) =>
-                    r.id.isIn(uniqueTaskIds) &
-                    r.workspaceId.equals(activeExpense.workspaceId) &
-                    r.recordType.equals('task') &
+                    r.id.equals(linkedBillId) &
+                    r.recordType.equals('bill') &
                     r.deletedAt.isNull(),
               ))
-            .write(
+            .getSingleOrNull();
+        if (activeBill != null) {
+          final rolledBackBill = await BillRepositoryImpl(_db).deleteBillPaymentLog(
+            billRecordId: linkedBillId,
+            expenseRecordId: recordId,
+          );
+          softDeletedByBillRollback = rolledBackBill != null;
+        }
+      }
+
+      if (!softDeletedByBillRollback) {
+        await (_db.update(_db.records)..where((r) => r.id.equals(recordId))).write(
           RecordsCompanion(
             deletedAt: Value(now),
             updatedAt: Value(now),
@@ -335,32 +340,81 @@ class ExpenseRepositoryImpl implements ExpenseRepository {
       }
 
       final linkedAssetId = expenseRow?.linkedAssetRecordId;
+      final deletedOdometer = expenseRow?.odometerReading;
+      if (linkedAssetId != null && deletedOdometer != null) {
+        await _rollbackAssetOdometerIfMatches(
+          assetRecordId: linkedAssetId,
+          deletedOdometerReading: deletedOdometer,
+          now: now,
+        );
+      }
+
+      final uniqueTaskIds = linkedTaskRecordIdsToDelete.toSet().toList();
+      if (uniqueTaskIds.isNotEmpty) {
+        final activeTasksToDelete = await (_db.select(_db.records)
+              ..where(
+                (r) =>
+                    r.id.isIn(uniqueTaskIds) &
+                    r.workspaceId.equals(activeExpense.workspaceId) &
+                    r.recordType.equals('task') &
+                    r.deletedAt.isNull(),
+              ))
+            .get();
+        if (activeTasksToDelete.isNotEmpty) {
+          final deletedTaskIds = activeTasksToDelete.map((r) => r.id).toList();
+          await (_db.update(_db.records)..where((r) => r.id.isIn(deletedTaskIds))).write(
+            RecordsCompanion(
+              deletedAt: Value(now),
+              updatedAt: Value(now),
+            ),
+          );
+          await TaskRepositoryImpl.clearExpensesLinkedToTasks(_db, deletedTaskIds, now);
+        }
+      }
+
       if (clearAssetNextPmsTarget && linkedAssetId != null) {
-        await _clearAssetNextPmsIfNoneRemaining(linkedAssetId, now);
+        await TaskRepositoryImpl.clearAssetNextPmsIfNoneRemaining(_db, linkedAssetId, now);
       }
     });
   }
 
-  Future<void> _clearAssetNextPmsIfNoneRemaining(String assetRecordId, DateTime now) async {
-    final remainingPmsQuery = _db.select(_db.records).join([
-      innerJoin(_db.tasks, _db.tasks.recordId.equalsExp(_db.records.id)),
+  Future<void> _rollbackAssetOdometerIfMatches({
+    required String assetRecordId,
+    required int deletedOdometerReading,
+    required DateTime now,
+  }) async {
+    final activeAssetRow = await (_db.select(_db.assets).join([
+      innerJoin(_db.records, _db.records.id.equalsExp(_db.assets.recordId)),
     ])
-      ..where(
-        _db.records.recordType.equals('task') &
-            _db.records.deletedAt.isNull() &
-            _db.tasks.assetRecordId.equals(assetRecordId) &
-            _db.tasks.status.equals('pending') &
-            _db.tasks.taskKind.equals(TaskItem.pmsKind),
-      );
+          ..where(
+            _db.records.id.equals(assetRecordId) &
+                _db.records.recordType.equals('asset') &
+                _db.records.deletedAt.isNull(),
+          ))
+        .getSingleOrNull();
+    if (activeAssetRow == null) return;
 
-    final remaining = await remainingPmsQuery.get();
-    if (remaining.isNotEmpty) return;
+    final asset = activeAssetRow.readTable(_db.assets);
+    if (asset.odometerReading != deletedOdometerReading) return;
+
+    final maxOdometerExpr = _db.expenses.odometerReading.max();
+    final maxRow = await (_db.selectOnly(_db.expenses).join([
+      innerJoin(_db.records, _db.records.id.equalsExp(_db.expenses.recordId)),
+    ])
+          ..addColumns([maxOdometerExpr])
+          ..where(
+            _db.records.recordType.equals('expense') &
+                _db.records.deletedAt.isNull() &
+                _db.expenses.linkedAssetRecordId.equals(assetRecordId) &
+                _db.expenses.odometerReading.isNotNull(),
+          ))
+        .getSingleOrNull();
+
+    final nextOdometer = maxRow?.read(maxOdometerExpr);
+    if (nextOdometer == asset.odometerReading) return;
 
     await (_db.update(_db.assets)..where((a) => a.recordId.equals(assetRecordId))).write(
-      const AssetsCompanion(
-        nextPmsOdometerTarget: Value(null),
-        nextPmsDueDate: Value(null),
-      ),
+      AssetsCompanion(odometerReading: Value(nextOdometer)),
     );
     await (_db.update(_db.records)
           ..where((r) => r.id.equals(assetRecordId) & r.deletedAt.isNull()))

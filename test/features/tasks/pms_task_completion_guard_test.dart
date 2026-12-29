@@ -413,5 +413,37 @@ void main() {
         await flush(tester);
       },
     );
+
+    testWidgets(
+      'completing a Next PMS task whose linked vehicle was soft-deleted completes directly without maintenance prompt',
+      (tester) async {
+        tester.view.physicalSize = const Size(600, 1000);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        await seedVehicleAndNextPmsTask();
+        await recordRepo.softDeleteRecord('veh-adv-160');
+
+        await tester.pumpWidget(buildApp(const TasksScreen()));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Next PMS (1729 km) - Honda ADV 160'), findsOneWidget);
+        // Linked vehicle title badge is also hidden because the vehicle was soft-deleted
+        expect(find.text('Honda ADV 160'), findsNothing);
+
+        await tester.tap(find.byIcon(Icons.radio_button_unchecked).first);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Log Maintenance First?'), findsNothing);
+        expect(find.widgetWithText(TextFormField, 'Expense Title *'), findsNothing);
+
+        final task = await (db.select(db.tasks)..where((t) => t.recordId.equals('task-pms-1')))
+            .getSingle();
+        expect(task.status, 'completed');
+        expect(task.completedAt, isNotNull);
+
+        await flush(tester);
+      },
+    );
   });
 }

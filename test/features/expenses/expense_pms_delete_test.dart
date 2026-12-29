@@ -3,6 +3,7 @@ import 'package:domora/core/database/app_database.dart';
 import 'package:domora/core/providers/database_providers.dart';
 import 'package:domora/core/theme/app_theme.dart';
 import 'package:domora/features/bills/data/bill_repository_impl.dart';
+import 'package:domora/features/bills/domain/bill_item.dart';
 import 'package:domora/features/categories/data/category_repository_impl.dart';
 import 'package:domora/features/expenses/data/expense_repository_impl.dart';
 import 'package:domora/features/expenses/domain/expense_item.dart';
@@ -16,7 +17,7 @@ import 'package:domora/features/tasks/domain/task_item.dart';
 import 'package:domora/features/tasks/presentation/pms_task_completion_helper.dart';
 import 'package:domora/features/vault/data/document_repository_impl.dart';
 import 'package:domora/features/workspaces/data/workspace_repository_impl.dart';
-import 'package:drift/drift.dart' hide isNotNull, isNull;
+import 'package:drift/drift.dart' hide Column, isNotNull, isNull;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -1206,6 +1207,109 @@ void main() {
         final vehicle = await recordRepo.getRecordWithAsset('veh-honda-v4');
         expect(vehicle?.asset?.nextPmsOdometerTarget, 3000);
         expect(vehicle?.asset?.nextPmsDueDate, laterDue);
+      },
+    );
+
+    testWidgets(
+      'deleting a bill-linked expense via ExpenseDetailSheet warns user, rolls back parent bill, and refreshes bill providers',
+      (tester) async {
+        tester.view.physicalSize = const Size(430, 932);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() => tester.view.resetPhysicalSize());
+
+        final now = DateTime.utc(2026, 5, 1);
+        await billRepo.createBillRecord(
+          record: Record(
+            id: 'bill-electric-sheet',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'bill',
+            title: 'Meralco Electric',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          bill: BillItem(
+            recordId: 'bill-electric-sheet',
+            utilityType: 'electricity',
+            amountDueMinor: 350000,
+            dueDate: DateTime.utc(2026, 5, 20),
+          ),
+        );
+        final paidBill = await billRepo.markBillAsPaid(
+          billRecordId: 'bill-electric-sheet',
+          paidAt: DateTime.utc(2026, 5, 10),
+        );
+        final linkedExpenseId = paidBill.bill.linkedExpenseRecordId!;
+        final loadedExpenses = await expenseRepo.getExpensesByWorkspace(
+          AppConstants.defaultWorkspaceId,
+        );
+        final billExpenseItem = loadedExpenses.firstWhere((e) => e.record.id == linkedExpenseId);
+
+        await tester.pumpWidget(
+          buildApp(
+            Consumer(
+              builder: (ctx, ref, _) {
+                final bills = ref.watch(dashboardBillsStreamProvider).value ?? const [];
+                final history =
+                    ref.watch(billPaymentHistoryStreamProvider('bill-electric-sheet')).value ??
+                        const [];
+                final unpaidTotal = ref.watch(workspaceTotalUnpaidBillsProvider).value ?? -1;
+                final currentBill =
+                    bills.where((b) => b.record.id == 'bill-electric-sheet').firstOrNull;
+                return Scaffold(
+                  body: Column(
+                    children: [
+                      Text('bill_status:${currentBill?.bill.paymentStatus ?? 'none'}'),
+                      Text('history_count:${history.length}'),
+                      Text('unpaid_total:$unpaidTotal'),
+                      ElevatedButton(
+                        onPressed: () {
+                          showModalBottomSheet<void>(
+                            context: ctx,
+                            isScrollControlled: true,
+                            backgroundColor: Colors.transparent,
+                            builder: (_) => ExpenseDetailSheet(item: billExpenseItem),
+                          );
+                        },
+                        child: const Text('Open Bill Expense'),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('bill_status:paid'), findsOneWidget);
+        expect(find.text('history_count:1'), findsOneWidget);
+        expect(find.text('unpaid_total:0'), findsOneWidget);
+
+        await tester.tap(find.text('Open Bill Expense'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('expense_delete_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('delete_bill_linked_expense_notice')), findsOneWidget);
+        expect(
+          find.textContaining('linked to a bill payment'),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.widgetWithText(ElevatedButton, 'Move to Trash'));
+        await tester.pumpAndSettle();
+
+        final updatedBill = await billRepo.getBillById('bill-electric-sheet');
+        expect(updatedBill?.bill.paymentStatus, 'unpaid');
+        expect(updatedBill?.bill.paidAt, isNull);
+        expect(updatedBill?.bill.linkedExpenseRecordId, isNull);
+
+        expect(find.text('bill_status:unpaid'), findsOneWidget);
+        expect(find.text('history_count:0'), findsOneWidget);
+        expect(find.text('unpaid_total:350000'), findsOneWidget);
+
+        await flush(tester);
       },
     );
   });

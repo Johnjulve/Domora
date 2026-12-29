@@ -66,20 +66,32 @@ class _ExpenseDetailSheetState extends ConsumerState<ExpenseDetailSheet> {
     return byId.values.toList();
   }
 
-  void _invalidateAfterDelete(String? linkedAssetRecordId) {
-    ref.invalidate(activeTasksStreamProvider);
-    ref.invalidate(dashboardTasksStreamProvider);
-    ref.invalidate(activeRecordsStreamProvider);
-    ref.invalidate(dashboardRecordsStreamProvider);
-    ref.invalidate(activeAssetsStreamProvider);
-    ref.invalidate(activeExpensesStreamProvider);
-    ref.invalidate(dashboardExpensesStreamProvider);
-    ref.invalidate(workspaceTotalExpensesProvider);
-    ref.invalidate(workspaceTotalExpensesByCurrencyProvider);
+  void _invalidateAfterDelete(
+    ProviderContainer container,
+    String? linkedAssetRecordId,
+    String? linkedBillRecordId,
+  ) {
+    container.invalidate(activeTasksStreamProvider);
+    container.invalidate(dashboardTasksStreamProvider);
+    container.invalidate(activeRecordsStreamProvider);
+    container.invalidate(dashboardRecordsStreamProvider);
+    container.invalidate(activeAssetsStreamProvider);
+    container.invalidate(activeExpensesStreamProvider);
+    container.invalidate(dashboardExpensesStreamProvider);
+    container.invalidate(workspaceTotalExpensesProvider);
+    container.invalidate(workspaceTotalExpensesByCurrencyProvider);
     if (linkedAssetRecordId != null) {
-      ref.invalidate(assetExpensesStreamProvider(linkedAssetRecordId));
-      ref.invalidate(assetTotalExpensesProvider(linkedAssetRecordId));
-      ref.invalidate(assetTotalExpensesByCurrencyProvider(linkedAssetRecordId));
+      container.invalidate(assetExpensesStreamProvider(linkedAssetRecordId));
+      container.invalidate(assetTotalExpensesProvider(linkedAssetRecordId));
+      container.invalidate(assetTotalExpensesByCurrencyProvider(linkedAssetRecordId));
+    }
+    if (linkedBillRecordId != null) {
+      container.invalidate(activeBillsStreamProvider);
+      container.invalidate(dashboardBillsStreamProvider);
+      container.invalidate(upcomingBillsStreamProvider);
+      container.invalidate(workspaceTotalUnpaidBillsProvider);
+      container.invalidate(workspaceTotalUnpaidBillsByCurrencyProvider);
+      container.invalidate(billPaymentHistoryStreamProvider(linkedBillRecordId));
     }
   }
 
@@ -103,6 +115,7 @@ class _ExpenseDetailSheetState extends ConsumerState<ExpenseDetailSheet> {
       builder: (_) => _ConfirmDeleteExpenseDialog(
         expenseTitle: widget.item.record.title,
         candidatePmsTasks: candidatePmsTasks,
+        isBillLinked: widget.item.expense.linkedBillRecordId != null,
       ),
     );
 
@@ -123,15 +136,20 @@ class _ExpenseDetailSheetState extends ConsumerState<ExpenseDetailSheet> {
     required bool removePms,
   }) async {
     setState(() => _isDeleting = true);
+    final container = ProviderScope.containerOf(context, listen: false);
     final colorScheme = Theme.of(context).colorScheme;
 
     try {
-      await ref.read(expenseRepositoryProvider).softDeleteExpense(
+      await container.read(expenseRepositoryProvider).softDeleteExpense(
             widget.item.record.id,
             linkedTaskRecordIdsToDelete: removePms ? candidateTaskIds : const [],
             clearAssetNextPmsTarget: removePms,
           );
-      _invalidateAfterDelete(widget.item.expense.linkedAssetRecordId);
+      _invalidateAfterDelete(
+        container,
+        widget.item.expense.linkedAssetRecordId,
+        widget.item.expense.linkedBillRecordId,
+      );
 
       if (!mounted) return;
       final messenger = ScaffoldMessenger.of(context);
@@ -308,10 +326,12 @@ class _ExpenseDetailSheetState extends ConsumerState<ExpenseDetailSheet> {
 class _ConfirmDeleteExpenseDialog extends StatefulWidget {
   final String expenseTitle;
   final List<RecordWithTask> candidatePmsTasks;
+  final bool isBillLinked;
 
   const _ConfirmDeleteExpenseDialog({
     required this.expenseTitle,
     required this.candidatePmsTasks,
+    this.isBillLinked = false,
   });
 
   @override
@@ -345,6 +365,35 @@ class _ConfirmDeleteExpenseDialogState extends State<_ConfirmDeleteExpenseDialog
               'Are you sure you want to remove "${widget.expenseTitle}"?',
               style: AppTypography.bodyPrimary.copyWith(color: context.textPrimary),
             ),
+            if (widget.isBillLinked) ...[
+              const SizedBox(height: 12),
+              Container(
+                key: const Key('delete_bill_linked_expense_notice'),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: context.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: context.borderSubtle),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      Icons.receipt_long_outlined,
+                      size: 18,
+                      color: context.textSecondary,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'This expense is linked to a bill payment. Removing it will update the bill\'s payment history and status.',
+                        style: AppTypography.caption.copyWith(color: context.textSecondary),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             if (hasPms) ...[
               const SizedBox(height: 14),
               Material(

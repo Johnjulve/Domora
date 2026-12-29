@@ -69,13 +69,116 @@ class TaskRepositoryImpl implements TaskRepository {
 
   @override
   Future<void> softDeleteTask(String recordId) async {
-    final now = DateTime.now().toUtc();
-    await (_db.update(_db.records)..where((r) => r.id.equals(recordId))).write(
-      RecordsCompanion(
-        deletedAt: Value(now),
-        updatedAt: Value(now),
+    await _db.transaction(() async {
+      final activeTaskRecord = await (_db.select(_db.records)
+            ..where(
+              (r) =>
+                  r.id.equals(recordId) &
+                  r.recordType.equals('task') &
+                  r.deletedAt.isNull(),
+            ))
+          .getSingleOrNull();
+      if (activeTaskRecord == null) return;
+
+      final taskRow = await (_db.select(_db.tasks)
+            ..where((t) => t.recordId.equals(recordId)))
+          .getSingleOrNull();
+
+      final now = DateTime.now().toUtc();
+      await (_db.update(_db.records)..where((r) => r.id.equals(recordId))).write(
+        RecordsCompanion(
+          deletedAt: Value(now),
+          updatedAt: Value(now),
+        ),
+      );
+
+      await clearExpensesLinkedToTasks(_db, [recordId], now);
+
+      final assetId = taskRow?.assetRecordId;
+      if (taskRow != null &&
+          taskRow.taskKind == TaskItem.pmsKind &&
+          assetId != null &&
+          (taskRow.status == 'pending' || taskRow.status == 'in_progress')) {
+        await clearAssetNextPmsIfNoneRemaining(_db, assetId, now);
+      }
+    });
+  }
+
+  /// Clears [Expenses.linkedTaskRecordId] on active expenses referencing any
+  /// task in [taskRecordIds] and bumps their [Records.updatedAt].
+  static Future<void> clearExpensesLinkedToTasks(
+    AppDatabase db,
+    List<String> taskRecordIds,
+    DateTime now,
+  ) async {
+    if (taskRecordIds.isEmpty) return;
+
+    final linkedExpenseRows = await (db.select(db.expenses).join([
+      innerJoin(db.records, db.records.id.equalsExp(db.expenses.recordId)),
+    ])
+          ..where(
+            db.records.recordType.equals('expense') &
+                db.records.deletedAt.isNull() &
+                db.expenses.linkedTaskRecordId.isIn(taskRecordIds),
+          ))
+        .get();
+    if (linkedExpenseRows.isEmpty) return;
+
+    final affectedExpenseIds =
+        linkedExpenseRows.map((row) => row.readTable(db.expenses).recordId).toList();
+    await (db.update(db.expenses)..where((e) => e.recordId.isIn(affectedExpenseIds)))
+        .write(const ExpensesCompanion(linkedTaskRecordId: Value(null)));
+    await (db.update(db.records)
+          ..where((r) => r.id.isIn(affectedExpenseIds) & r.deletedAt.isNull()))
+        .write(RecordsCompanion(updatedAt: Value(now)));
+  }
+
+  /// Clears [Assets.nextPmsOdometerTarget] and [Assets.nextPmsDueDate] when no
+  /// active pending PMS task remains for [assetRecordId].
+  static Future<void> clearAssetNextPmsIfNoneRemaining(
+    AppDatabase db,
+    String assetRecordId,
+    DateTime now,
+  ) async {
+    final activeAssetRow = await (db.select(db.assets).join([
+      innerJoin(db.records, db.records.id.equalsExp(db.assets.recordId)),
+    ])
+          ..where(
+            db.records.id.equals(assetRecordId) &
+                db.records.recordType.equals('asset') &
+                db.records.deletedAt.isNull(),
+          ))
+        .getSingleOrNull();
+    if (activeAssetRow == null) return;
+
+    final asset = activeAssetRow.readTable(db.assets);
+    if (asset.nextPmsOdometerTarget == null && asset.nextPmsDueDate == null) {
+      return;
+    }
+
+    final remainingPmsQuery = db.select(db.records).join([
+      innerJoin(db.tasks, db.tasks.recordId.equalsExp(db.records.id)),
+    ])
+      ..where(
+        db.records.recordType.equals('task') &
+            db.records.deletedAt.isNull() &
+            db.tasks.assetRecordId.equals(assetRecordId) &
+            db.tasks.status.isIn(const ['pending', 'in_progress']) &
+            db.tasks.taskKind.equals(TaskItem.pmsKind),
+      );
+
+    final remaining = await remainingPmsQuery.get();
+    if (remaining.isNotEmpty) return;
+
+    await (db.update(db.assets)..where((a) => a.recordId.equals(assetRecordId))).write(
+      const AssetsCompanion(
+        nextPmsOdometerTarget: Value(null),
+        nextPmsDueDate: Value(null),
       ),
     );
+    await (db.update(db.records)
+          ..where((r) => r.id.equals(assetRecordId) & r.deletedAt.isNull()))
+        .write(RecordsCompanion(updatedAt: Value(now)));
   }
 
   @override
@@ -123,7 +226,11 @@ class TaskRepositoryImpl implements TaskRepository {
 
     final query = _db.select(taskRecords).join([
       innerJoin(tasksTable, tasksTable.recordId.equalsExp(taskRecords.id)),
-      leftOuterJoin(assetRecords, assetRecords.id.equalsExp(tasksTable.assetRecordId)),
+      leftOuterJoin(
+        assetRecords,
+        assetRecords.id.equalsExp(tasksTable.assetRecordId) &
+            assetRecords.deletedAt.isNull(),
+      ),
     ]);
 
     Expression<bool> predicate = taskRecords.workspaceId.equals(workspaceId) &

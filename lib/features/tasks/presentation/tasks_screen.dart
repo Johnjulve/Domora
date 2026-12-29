@@ -1333,7 +1333,12 @@ class TaskDetailSheet extends ConsumerWidget {
                 foregroundColor: AppColors.statusDangerText,
                 side: const BorderSide(color: AppColors.statusDangerStroke),
               ),
-              onPressed: () => _confirmDeleteTask(context, ref, record.id, record.title),
+              onPressed: () => _confirmDeleteTask(
+                context,
+                record.id,
+                record.title,
+                linkedAssetRecordId: task.assetRecordId,
+              ),
               icon: const Icon(Icons.delete_outline),
               label: const Text('Move to Trash'),
             ),
@@ -1365,7 +1370,12 @@ class TaskDetailSheet extends ConsumerWidget {
     );
   }
 
-  void _confirmDeleteTask(BuildContext context, WidgetRef ref, String recordId, String taskTitle) {
+  void _confirmDeleteTask(
+    BuildContext context,
+    String recordId,
+    String taskTitle, {
+    String? linkedAssetRecordId,
+  }) {
     showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -1390,10 +1400,21 @@ class TaskDetailSheet extends ConsumerWidget {
               foregroundColor: AppColors.brandOnPrimary,
             ),
             onPressed: () async {
-              Navigator.of(ctx).pop(); // Close dialog
+              final container = ProviderScope.containerOf(context, listen: false);
               final messenger = ScaffoldMessenger.of(context);
+              Navigator.of(ctx).pop(); // Close dialog
               try {
-                await ref.read(taskRepositoryProvider).softDeleteTask(recordId);
+                await container.read(taskRepositoryProvider).softDeleteTask(recordId);
+                container.invalidate(activeTasksStreamProvider);
+                container.invalidate(dashboardTasksStreamProvider);
+                container.invalidate(activeRecordsStreamProvider);
+                container.invalidate(dashboardRecordsStreamProvider);
+                container.invalidate(activeAssetsStreamProvider);
+                container.invalidate(activeExpensesStreamProvider);
+                container.invalidate(dashboardExpensesStreamProvider);
+                if (linkedAssetRecordId != null) {
+                  container.invalidate(assetExpensesStreamProvider(linkedAssetRecordId));
+                }
                 if (context.mounted) Navigator.of(context).pop(); // Close detail sheet
                 messenger.showSnackBar(
                   SnackBar(content: Text('Moved "$taskTitle" to trash')),
