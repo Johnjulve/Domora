@@ -324,7 +324,11 @@ void main() {
       expect(find.descendant(of: find.byType(BottomSheet), matching: find.text('Kitchen Counter')), findsOneWidget);
 
       // Tap Move to Trash button
-      await tester.tap(find.text('Move to Trash'));
+      final moveToTrashBtn = find.text('Move to Trash');
+      await tester.ensureVisible(moveToTrashBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(moveToTrashBtn);
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
       await tester.pumpAndSettle();
 
       // Confirmation dialog appears

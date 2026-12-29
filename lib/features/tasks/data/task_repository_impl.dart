@@ -2,6 +2,7 @@ import 'package:drift/drift.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../../core/database/app_database.dart';
+import '../../../core/database/record_link_guard.dart';
 import '../../records/domain/record.dart';
 import '../domain/task_item.dart';
 import '../domain/task_repository.dart';
@@ -19,6 +20,16 @@ class TaskRepositoryImpl implements TaskRepository {
     required TaskItem task,
   }) async {
     return _db.transaction(() async {
+      if (task.assetRecordId != null) {
+        await requireActiveLinkedRecord(
+          _db,
+          recordId: task.assetRecordId!,
+          expectedWorkspaceId: record.workspaceId,
+          expectedRecordType: 'asset',
+          fieldName: 'assetRecordId',
+        );
+      }
+
       final now = DateTime.now().toUtc();
       final stampedRecord = record.copyWith(
         recordType: 'task',

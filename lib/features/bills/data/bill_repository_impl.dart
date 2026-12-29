@@ -2,6 +2,7 @@ import 'package:drift/drift.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../../core/database/app_database.dart';
+import '../../../core/database/record_link_guard.dart';
 import '../../../core/utils/currency_formatter.dart';
 import '../../categories/domain/category.dart';
 import '../../expenses/domain/expense_item.dart';
@@ -109,12 +110,32 @@ class BillRepositoryImpl implements BillRepository {
     required Record record,
     required BillItem bill,
   }) async {
+    requireNonNegativeInt(bill.amountDueMinor, 'amountDueMinor');
     final normalizedCycle = _normalizeRecurrenceCycle(bill.recurrenceCycle);
     final normalizedDueDate = _normalizeCalendarDate(bill.dueDate);
     final effectiveAutoLog =
         normalizedCycle != null && normalizedDueDate != null && bill.autoLogPayment;
 
     return _db.transaction(() async {
+      if (bill.linkedAssetRecordId != null) {
+        await requireActiveLinkedRecord(
+          _db,
+          recordId: bill.linkedAssetRecordId!,
+          expectedWorkspaceId: record.workspaceId,
+          expectedRecordType: 'asset',
+          fieldName: 'linkedAssetRecordId',
+        );
+      }
+      if (bill.linkedExpenseRecordId != null) {
+        await requireActiveLinkedRecord(
+          _db,
+          recordId: bill.linkedExpenseRecordId!,
+          expectedWorkspaceId: record.workspaceId,
+          expectedRecordType: 'expense',
+          fieldName: 'linkedExpenseRecordId',
+        );
+      }
+
       await _db.into(_db.records).insert(
             RecordsCompanion(
               id: Value(record.id),
@@ -159,12 +180,50 @@ class BillRepositoryImpl implements BillRepository {
     required Record record,
     required BillItem bill,
   }) async {
+    if (bill.recordId != record.id) {
+      throw ArgumentError.value(
+        bill.recordId,
+        'bill.recordId',
+        'Bill recordId must match record.id (${record.id})',
+      );
+    }
+    requireNonNegativeInt(bill.amountDueMinor, 'amountDueMinor');
     final normalizedCycle = _normalizeRecurrenceCycle(bill.recurrenceCycle);
     final normalizedDueDate = _normalizeCalendarDate(bill.dueDate);
     final effectiveAutoLog =
         normalizedCycle != null && normalizedDueDate != null && bill.autoLogPayment;
 
     return _db.transaction(() async {
+      final existingBillRecord = await (_db.select(_db.records)
+            ..where(
+              (r) =>
+                  r.id.equals(record.id) &
+                  r.recordType.equals('bill') &
+                  r.deletedAt.isNull(),
+            ))
+          .getSingleOrNull();
+      if (existingBillRecord == null) {
+        throw StateError('Active bill record not found: ${record.id}');
+      }
+      if (bill.linkedAssetRecordId != null) {
+        await requireActiveLinkedRecord(
+          _db,
+          recordId: bill.linkedAssetRecordId!,
+          expectedWorkspaceId: existingBillRecord.workspaceId,
+          expectedRecordType: 'asset',
+          fieldName: 'linkedAssetRecordId',
+        );
+      }
+      if (bill.linkedExpenseRecordId != null) {
+        await requireActiveLinkedRecord(
+          _db,
+          recordId: bill.linkedExpenseRecordId!,
+          expectedWorkspaceId: existingBillRecord.workspaceId,
+          expectedRecordType: 'expense',
+          fieldName: 'linkedExpenseRecordId',
+        );
+      }
+
       await (_db.update(_db.records)..where((r) => r.id.equals(record.id))).write(
         RecordsCompanion(
           title: Value(record.title),
@@ -175,7 +234,7 @@ class BillRepositoryImpl implements BillRepository {
         ),
       );
 
-      await (_db.update(_db.bills)..where((b) => b.recordId.equals(bill.recordId))).write(
+      await (_db.update(_db.bills)..where((b) => b.recordId.equals(record.id))).write(
         BillsCompanion(
           utilityType: Value(bill.utilityType),
           providerName: Value(bill.providerName),

@@ -4,6 +4,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../../core/constants/app_constants.dart';
 import '../../../core/providers/database_providers.dart';
+import '../../../core/services/notification_service.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/app_typography.dart';
@@ -1401,10 +1402,16 @@ class TaskDetailSheet extends ConsumerWidget {
             ),
             onPressed: () async {
               final container = ProviderScope.containerOf(context, listen: false);
+              final notifications = container.read(notificationServiceProvider);
               final messenger = ScaffoldMessenger.of(context);
               Navigator.of(ctx).pop(); // Close dialog
               try {
                 await container.read(taskRepositoryProvider).softDeleteTask(recordId);
+                try {
+                  await notifications.cancel(
+                    NotificationService.taskReminderNotificationId(recordId),
+                  );
+                } catch (_) {}
                 container.invalidate(activeTasksStreamProvider);
                 container.invalidate(dashboardTasksStreamProvider);
                 container.invalidate(activeRecordsStreamProvider);

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -36,6 +38,28 @@ class ScheduledNotification {
 
 /// Abstract contract for Domora on-device notification management.
 abstract class NotificationService {
+  /// Notification ID reserved for the daily household digest.
+  static const int dailyDigestNotificationId = 1001;
+
+  /// Stable positive 31-bit notification ID derived from a task record ID
+  /// via FNV-1a (never `1001`, which is reserved for the daily digest).
+  static int taskReminderNotificationId(String taskRecordId) {
+    const int fnvOffsetBasis = 0x811c9dc5;
+    const int fnvPrime = 0x01000193;
+    var hash = fnvOffsetBasis;
+    for (final byte in utf8.encode(taskRecordId)) {
+      hash ^= byte;
+      final low = (hash & 0xffff) * fnvPrime;
+      final high = (((hash >> 16) * fnvPrime) & 0xffff) << 16;
+      hash = (low + high) & 0xffffffff;
+    }
+    final positiveId = hash & 0x7fffffff;
+    if (positiveId == 0 || positiveId == dailyDigestNotificationId) {
+      return 1002;
+    }
+    return positiveId;
+  }
+
   Future<void> initialize();
 
   Future<bool> requestPermissions();
@@ -299,7 +323,7 @@ class LocalNotificationService implements NotificationService {
     required String title,
     required String body,
   }) async {
-    const int digestId = 1001;
+    const int digestId = NotificationService.dailyDigestNotificationId;
     _scheduledDigests[digestId] = ScheduledNotification(
       id: digestId,
       title: title,

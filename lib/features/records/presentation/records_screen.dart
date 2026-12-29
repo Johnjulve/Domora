@@ -3044,7 +3044,7 @@ class _AssetDetailSheetState extends ConsumerState<AssetDetailSheet> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  'Are you sure you want to remove "${record.title}"? You can restore it later from your settings archive.',
+                  'Are you sure you want to remove "${record.title}"? Removed items cannot be restored in-app yet (export a backup first if you may need it later).',
                   style: AppTypography.bodyPrimary,
                 ),
                 if (linkedPendingTasks.isNotEmpty || linkedAutoLogBills.isNotEmpty) ...[

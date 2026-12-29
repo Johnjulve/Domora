@@ -2,6 +2,7 @@ import 'package:drift/drift.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../../core/database/app_database.dart';
+import '../../../core/database/record_link_guard.dart';
 import '../../../core/utils/currency_formatter.dart';
 import '../../bills/data/bill_repository_impl.dart';
 import '../../records/data/record_repository_impl.dart';
@@ -22,7 +23,37 @@ class ExpenseRepositoryImpl implements ExpenseRepository {
     required Record record,
     required ExpenseItem expense,
   }) async {
+    requireNonNegativeInt(expense.amountMinor, 'amountMinor');
+    requireNonNegativeInt(expense.odometerReading, 'odometerReading');
     return _db.transaction(() async {
+      if (expense.linkedAssetRecordId != null) {
+        await requireActiveLinkedRecord(
+          _db,
+          recordId: expense.linkedAssetRecordId!,
+          expectedWorkspaceId: record.workspaceId,
+          expectedRecordType: 'asset',
+          fieldName: 'linkedAssetRecordId',
+        );
+      }
+      if (expense.linkedTaskRecordId != null) {
+        await requireActiveLinkedRecord(
+          _db,
+          recordId: expense.linkedTaskRecordId!,
+          expectedWorkspaceId: record.workspaceId,
+          expectedRecordType: 'task',
+          fieldName: 'linkedTaskRecordId',
+        );
+      }
+      if (expense.linkedBillRecordId != null) {
+        await requireActiveLinkedRecord(
+          _db,
+          recordId: expense.linkedBillRecordId!,
+          expectedWorkspaceId: record.workspaceId,
+          expectedRecordType: 'bill',
+          fieldName: 'linkedBillRecordId',
+        );
+      }
+
       final now = DateTime.now().toUtc();
       final stampedRecord = record.copyWith(
         recordType: 'expense',

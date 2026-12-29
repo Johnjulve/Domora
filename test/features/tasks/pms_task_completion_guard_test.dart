@@ -1,6 +1,7 @@
 import 'package:domora/core/constants/app_constants.dart';
 import 'package:domora/core/database/app_database.dart';
 import 'package:domora/core/providers/database_providers.dart';
+import 'package:domora/core/services/notification_service.dart';
 import 'package:domora/core/theme/app_theme.dart';
 import 'package:domora/features/bills/data/bill_repository_impl.dart';
 import 'package:domora/features/categories/data/category_repository_impl.dart';
@@ -20,6 +21,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+class _RecordingNotificationService extends LocalNotificationService {
+  final List<int> cancelledIds = [];
+  bool throwOnCancel = false;
+
+  @override
+  Future<void> cancel(int id) async {
+    cancelledIds.add(id);
+    if (throwOnCancel) {
+      throw StateError('Simulated notification cancel failure');
+    }
+    await super.cancel(id);
+  }
+}
+
 void main() {
   setUpAll(() {
     driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
@@ -32,6 +47,7 @@ void main() {
   late ExpenseRepositoryImpl expenseRepo;
   late TaskRepositoryImpl taskRepo;
   late DocumentRepositoryImpl documentRepo;
+  late _RecordingNotificationService notificationService;
 
   setUp(() async {
     db = AppDatabase.forTesting(NativeDatabase.memory());
@@ -42,6 +58,7 @@ void main() {
     expenseRepo = ExpenseRepositoryImpl(db);
     taskRepo = TaskRepositoryImpl(db);
     documentRepo = DocumentRepositoryImpl(db);
+    notificationService = _RecordingNotificationService();
 
     await wsRepo.getOrCreateDefaultWorkspace();
     await categoryRepo.seedDefaultCategories(AppConstants.defaultWorkspaceId);
@@ -62,6 +79,7 @@ void main() {
         expenseRepositoryProvider.overrideWithValue(expenseRepo),
         taskRepositoryProvider.overrideWithValue(taskRepo),
         documentRepositoryProvider.overrideWithValue(documentRepo),
+        notificationServiceProvider.overrideWithValue(notificationService),
       ],
       child: MaterialApp(
         theme: AppTheme.lightTheme,
@@ -441,6 +459,108 @@ void main() {
             .getSingle();
         expect(task.status, 'completed');
         expect(task.completedAt, isNotNull);
+
+        await flush(tester);
+      },
+    );
+
+    testWidgets(
+      'completing a task cancels its deterministic notification ID, while reopening does not',
+      (tester) async {
+        tester.view.physicalSize = const Size(600, 1000);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        const taskId = 'task-notif-complete-1';
+        final now = DateTime.now().toUtc();
+        await taskRepo.createTaskRecord(
+          record: Record(
+            id: taskId,
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'task',
+            title: 'Check Fire Extinguisher',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          task: TaskItem(
+            recordId: taskId,
+            dueDate: now,
+            status: 'pending',
+          ),
+        );
+
+        await tester.pumpWidget(buildApp(const TasksScreen()));
+        await tester.pumpAndSettle();
+
+        // Complete task -> cancels taskReminderNotificationId(taskId)
+        await tester.tap(find.byIcon(Icons.radio_button_unchecked).first);
+        await tester.pumpAndSettle();
+
+        expect(
+          notificationService.cancelledIds,
+          equals([NotificationService.taskReminderNotificationId(taskId)]),
+        );
+
+        // Switch to Completed tab and reopen -> must NOT cancel again
+        await tester.tap(find.text('Completed'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byIcon(Icons.check_circle).first);
+        await tester.pumpAndSettle();
+
+        expect(notificationService.cancelledIds, hasLength(1));
+        final reopened = await (db.select(db.tasks)..where((t) => t.recordId.equals(taskId)))
+            .getSingle();
+        expect(reopened.status, 'pending');
+
+        await flush(tester);
+      },
+    );
+
+    testWidgets(
+      'deleting a task via TaskDetailSheet cancels its deterministic notification ID even when cancel throws',
+      (tester) async {
+        tester.view.physicalSize = const Size(600, 1000);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        const taskId = 'task-notif-delete-1';
+        final now = DateTime.now().toUtc();
+        await taskRepo.createTaskRecord(
+          record: Record(
+            id: taskId,
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'task',
+            title: 'Inspect Sump Pump',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          task: TaskItem(
+            recordId: taskId,
+            dueDate: now,
+            status: 'pending',
+          ),
+        );
+        notificationService.throwOnCancel = true;
+
+        await tester.pumpWidget(buildApp(const TasksScreen()));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Inspect Sump Pump'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Move to Trash'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.widgetWithText(ElevatedButton, 'Move to Trash'));
+        await tester.pumpAndSettle();
+
+        expect(
+          notificationService.cancelledIds,
+          equals([NotificationService.taskReminderNotificationId(taskId)]),
+        );
+        final deletedRecord = await (db.select(db.records)..where((r) => r.id.equals(taskId)))
+            .getSingle();
+        expect(deletedRecord.deletedAt, isNotNull);
 
         await flush(tester);
       },

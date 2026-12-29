@@ -2,6 +2,7 @@ import 'package:drift/drift.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../../core/database/app_database.dart';
+import '../../../core/database/record_link_guard.dart';
 import '../../tasks/domain/task_item.dart';
 import '../domain/record.dart';
 
@@ -23,12 +24,21 @@ class RecordRepositoryImpl implements RecordRepository {
     return stampedRecord;
   }
 
+  void _validateAssetMetrics(Asset asset) {
+    requireNonNegativeInt(asset.purchaseAmountMinor, 'purchaseAmountMinor');
+    requireNonNegativeInt(asset.odometerReading, 'odometerReading');
+    requirePositiveInt(asset.pmsDistanceIntervalKm, 'pmsDistanceIntervalKm');
+    requirePositiveInt(asset.pmsTimeIntervalMonths, 'pmsTimeIntervalMonths');
+    requireNonNegativeInt(asset.nextPmsOdometerTarget, 'nextPmsOdometerTarget');
+  }
+
   @override
   Future<RecordWithAsset> createAssetRecord({
     required Record record,
     required Asset asset,
     Map<String, String>? customFields,
   }) async {
+    _validateAssetMetrics(asset);
     return _db.transaction(() async {
       final now = DateTime.now().toUtc();
       final stampedRecord = record.copyWith(
@@ -170,6 +180,7 @@ class RecordRepositoryImpl implements RecordRepository {
 
   @override
   Future<void> updateAsset(Asset asset) async {
+    _validateAssetMetrics(asset);
     await _db.transaction(() async {
       final now = DateTime.now().toUtc();
       await (_db.update(_db.assets)..where((a) => a.recordId.equals(asset.recordId)))
@@ -186,6 +197,7 @@ class RecordRepositoryImpl implements RecordRepository {
     required Asset asset,
     Map<String, String>? customFields,
   }) async {
+    _validateAssetMetrics(asset);
     await _db.transaction(() async {
       final existingRecord = await (_db.select(_db.records)
             ..where((r) => r.id.equals(record.id) & r.deletedAt.isNull()))

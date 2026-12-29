@@ -1,6 +1,7 @@
 import 'package:drift/drift.dart';
 
 import '../../../core/database/app_database.dart';
+import '../../../core/database/record_link_guard.dart';
 import '../../records/domain/record.dart';
 import '../domain/document_item.dart';
 import '../domain/document_repository.dart';
@@ -16,7 +17,18 @@ class DocumentRepositoryImpl implements DocumentRepository {
     required Record record,
     required DocumentItem document,
   }) async {
+    requireNonNegativeInt(document.fileSizeBytes, 'fileSizeBytes');
     return _db.transaction(() async {
+      if (document.linkedAssetRecordId != null) {
+        await requireActiveLinkedRecord(
+          _db,
+          recordId: document.linkedAssetRecordId!,
+          expectedWorkspaceId: record.workspaceId,
+          expectedRecordType: 'asset',
+          fieldName: 'linkedAssetRecordId',
+        );
+      }
+
       final now = DateTime.now().toUtc();
       final stampedRecord = record.copyWith(
         recordType: 'document',
@@ -59,20 +71,13 @@ class DocumentRepositoryImpl implements DocumentRepository {
       }
 
       if (linkedAssetRecordId != null) {
-        final activeAsset = await (_db.select(_db.records)
-              ..where(
-                (r) =>
-                    r.id.equals(linkedAssetRecordId) &
-                    r.recordType.equals('asset') &
-                    r.workspaceId.equals(activeDoc.workspaceId) &
-                    r.deletedAt.isNull(),
-              ))
-            .getSingleOrNull();
-        if (activeAsset == null) {
-          throw StateError(
-            'Active asset record not found in workspace: $linkedAssetRecordId',
-          );
-        }
+        await requireActiveLinkedRecord(
+          _db,
+          recordId: linkedAssetRecordId,
+          expectedWorkspaceId: activeDoc.workspaceId,
+          expectedRecordType: 'asset',
+          fieldName: 'linkedAssetRecordId',
+        );
       }
 
       final now = DateTime.now().toUtc();
@@ -91,6 +96,7 @@ class DocumentRepositoryImpl implements DocumentRepository {
     int? fileSizeBytes,
     String? mimeType,
   }) async {
+    requireNonNegativeInt(fileSizeBytes, 'fileSizeBytes');
     await _db.transaction(() async {
       final activeDoc = await (_db.select(_db.records)
             ..where(
