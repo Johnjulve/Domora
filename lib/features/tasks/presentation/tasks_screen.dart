@@ -4,6 +4,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../../core/constants/app_constants.dart';
 import '../../../core/providers/database_providers.dart';
+import '../../../core/services/app_preferences.dart';
 import '../../../core/services/notification_service.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_theme.dart';
@@ -11,6 +12,7 @@ import '../../../core/theme/app_typography.dart';
 import '../../records/domain/record.dart';
 import '../../records/presentation/widgets/asset_picker_sheet.dart';
 import '../domain/task_item.dart';
+import '../domain/task_reminder_helper.dart';
 import 'pms_task_completion_helper.dart';
 
 const List<String> _monthsShort = [
@@ -376,6 +378,42 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
     }
   }
 
+  Future<void> _snoozeTask(
+    BuildContext context,
+    BuildContext sheetContext,
+    RecordWithTask item,
+    int daysToAdd,
+  ) async {
+    final taskRepo = ref.read(taskRepositoryProvider);
+    final notifications = ref.read(notificationServiceProvider);
+    final reminderTime = ref.read(appPreferencesProvider).reminderTime;
+    final messenger = ScaffoldMessenger.of(context);
+    Navigator.of(sheetContext).pop();
+    try {
+      final now = DateTime.now();
+      final newDueDate = DateTime(now.year, now.month, now.day + daysToAdd);
+      await taskRepo.rescheduleTask(
+        recordId: item.record.id,
+        newDueDate: newDueDate,
+      );
+      await syncTaskDueReminder(
+        notifications: notifications,
+        taskRecordId: item.record.id,
+        title: item.record.title,
+        dueDate: newDueDate,
+        reminderTime: reminderTime,
+        isActivePending: true,
+      );
+    } catch (e) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Failed to reschedule task: $e'),
+          backgroundColor: AppColors.statusDangerStroke,
+        ),
+      );
+    }
+  }
+
   void _showSnoozeModal(BuildContext context, RecordWithTask item) {
     showModalBottomSheet<void>(
       context: context,
@@ -392,102 +430,51 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
             right: BorderSide(color: ctx.borderSubtle),
           ),
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Row(
-                  children: [
-                    Icon(Icons.snooze, color: ctx.brandAccent),
-                    const SizedBox(width: 8),
-                    Text('Snooze Overdue Task', style: AppTypography.cardTitle.copyWith(color: ctx.textPrimary)),
-                  ],
-                ),
-                IconButton(
-                  icon: Icon(Icons.close, color: ctx.textPrimary),
-                  onPressed: () => Navigator.of(ctx).pop(),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Text(
-              item.record.title,
-              style: AppTypography.bodySecondary.copyWith(fontWeight: FontWeight.w600, color: ctx.textSecondary),
-            ),
-            const SizedBox(height: 16),
-            ListTile(
-              leading: Icon(Icons.today, color: ctx.brandAccent),
-              title: Text('Tomorrow (+1 Day)', style: TextStyle(color: ctx.textPrimary)),
-              onTap: () async {
-                final messenger = ScaffoldMessenger.of(context);
-                Navigator.of(ctx).pop();
-                try {
-                  final now = DateTime.now();
-                  final tomorrow = DateTime(now.year, now.month, now.day + 1);
-                  await ref.read(taskRepositoryProvider).rescheduleTask(
-                    recordId: item.record.id,
-                    newDueDate: tomorrow,
-                  );
-                } catch (e) {
-                  messenger.showSnackBar(
-                    SnackBar(
-                      content: Text('Failed to reschedule task: $e'),
-                      backgroundColor: AppColors.statusDangerStroke,
-                    ),
-                  );
-                }
-              },
-            ),
-            ListTile(
-              leading: Icon(Icons.date_range, color: ctx.brandAccent),
-              title: Text('In 3 Days (+3 Days)', style: TextStyle(color: ctx.textPrimary)),
-              onTap: () async {
-                final messenger = ScaffoldMessenger.of(context);
-                Navigator.of(ctx).pop();
-                try {
-                  final now = DateTime.now();
-                  final in3Days = DateTime(now.year, now.month, now.day + 3);
-                  await ref.read(taskRepositoryProvider).rescheduleTask(
-                    recordId: item.record.id,
-                    newDueDate: in3Days,
-                  );
-                } catch (e) {
-                  messenger.showSnackBar(
-                    SnackBar(
-                      content: Text('Failed to reschedule task: $e'),
-                      backgroundColor: AppColors.statusDangerStroke,
-                    ),
-                  );
-                }
-              },
-            ),
-            ListTile(
-              leading: Icon(Icons.next_week, color: ctx.brandAccent),
-              title: Text('Next Week (+7 Days)', style: TextStyle(color: ctx.textPrimary)),
-              onTap: () async {
-                final messenger = ScaffoldMessenger.of(context);
-                Navigator.of(ctx).pop();
-                try {
-                  final now = DateTime.now();
-                  final nextWeek = DateTime(now.year, now.month, now.day + 7);
-                  await ref.read(taskRepositoryProvider).rescheduleTask(
-                    recordId: item.record.id,
-                    newDueDate: nextWeek,
-                  );
-                } catch (e) {
-                  messenger.showSnackBar(
-                    SnackBar(
-                      content: Text('Failed to reschedule task: $e'),
-                      backgroundColor: AppColors.statusDangerStroke,
-                    ),
-                  );
-                }
-              },
-            ),
-          ],
+        child: Material(
+          type: MaterialType.transparency,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.snooze, color: ctx.brandAccent),
+                      const SizedBox(width: 8),
+                      Text('Snooze Overdue Task', style: AppTypography.cardTitle.copyWith(color: ctx.textPrimary)),
+                    ],
+                  ),
+                  IconButton(
+                    icon: Icon(Icons.close, color: ctx.textPrimary),
+                    onPressed: () => Navigator.of(ctx).pop(),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                item.record.title,
+                style: AppTypography.bodySecondary.copyWith(fontWeight: FontWeight.w600, color: ctx.textSecondary),
+              ),
+              const SizedBox(height: 16),
+              ListTile(
+                leading: Icon(Icons.today, color: ctx.brandAccent),
+                title: Text('Tomorrow (+1 Day)', style: TextStyle(color: ctx.textPrimary)),
+                onTap: () => _snoozeTask(context, ctx, item, 1),
+              ),
+              ListTile(
+                leading: Icon(Icons.date_range, color: ctx.brandAccent),
+                title: Text('In 3 Days (+3 Days)', style: TextStyle(color: ctx.textPrimary)),
+                onTap: () => _snoozeTask(context, ctx, item, 3),
+              ),
+              ListTile(
+                leading: Icon(Icons.next_week, color: ctx.brandAccent),
+                title: Text('Next Week (+7 Days)', style: TextStyle(color: ctx.textPrimary)),
+                onTap: () => _snoozeTask(context, ctx, item, 7),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -1007,7 +994,11 @@ class _AddTaskSheetState extends ConsumerState<AddTaskSheet> {
 
     try {
       final repo = ref.read(taskRepositoryProvider);
+      final notifications = ref.read(notificationServiceProvider);
+      final reminderTime = ref.read(appPreferencesProvider).reminderTime;
       final recordId = const Uuid().v4();
+      final title = _titleController.text.trim();
+      final dueDate = _selectedDueDate;
       final now = DateTime.now().toUtc();
 
       await repo.createTaskRecord(
@@ -1015,19 +1006,28 @@ class _AddTaskSheetState extends ConsumerState<AddTaskSheet> {
           id: recordId,
           workspaceId: AppConstants.defaultWorkspaceId,
           recordType: 'task',
-          title: _titleController.text.trim(),
+          title: title,
           description: _descriptionController.text.trim().isEmpty ? null : _descriptionController.text.trim(),
           createdAt: now,
           updatedAt: now,
         ),
         task: TaskItem(
           recordId: recordId,
-          dueDate: _selectedDueDate,
+          dueDate: dueDate,
           priority: _priority,
           status: 'pending',
           recurrenceRule: _recurrenceRule == 'none' ? null : _recurrenceRule,
           assetRecordId: _selectedAssetRecordId,
         ),
+      );
+
+      await syncTaskDueReminder(
+        notifications: notifications,
+        taskRecordId: recordId,
+        title: title,
+        dueDate: dueDate,
+        reminderTime: reminderTime,
+        isActivePending: true,
       );
 
       if (mounted) {
@@ -1407,11 +1407,10 @@ class TaskDetailSheet extends ConsumerWidget {
               Navigator.of(ctx).pop(); // Close dialog
               try {
                 await container.read(taskRepositoryProvider).softDeleteTask(recordId);
-                try {
-                  await notifications.cancel(
-                    NotificationService.taskReminderNotificationId(recordId),
-                  );
-                } catch (_) {}
+                await cancelTaskDueReminders(
+                  notifications: notifications,
+                  taskRecordIds: [recordId],
+                );
                 container.invalidate(activeTasksStreamProvider);
                 container.invalidate(dashboardTasksStreamProvider);
                 container.invalidate(activeRecordsStreamProvider);

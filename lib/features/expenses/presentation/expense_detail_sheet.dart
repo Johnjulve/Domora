@@ -2,10 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/providers/database_providers.dart';
+import '../../../core/services/notification_service.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../tasks/domain/task_item.dart';
+import '../../tasks/domain/task_reminder_helper.dart';
 import '../domain/expense_item.dart';
 
 class ExpenseDetailSheet extends ConsumerStatefulWidget {
@@ -137,6 +139,7 @@ class _ExpenseDetailSheetState extends ConsumerState<ExpenseDetailSheet> {
   }) async {
     setState(() => _isDeleting = true);
     final container = ProviderScope.containerOf(context, listen: false);
+    final notifications = container.read(notificationServiceProvider);
     final colorScheme = Theme.of(context).colorScheme;
 
     try {
@@ -145,6 +148,12 @@ class _ExpenseDetailSheetState extends ConsumerState<ExpenseDetailSheet> {
             linkedTaskRecordIdsToDelete: removePms ? candidateTaskIds : const [],
             clearAssetNextPmsTarget: removePms,
           );
+      if (removePms && candidateTaskIds.isNotEmpty) {
+        await cancelTaskDueReminders(
+          notifications: notifications,
+          taskRecordIds: candidateTaskIds,
+        );
+      }
       _invalidateAfterDelete(
         container,
         widget.item.expense.linkedAssetRecordId,

@@ -1,6 +1,7 @@
 import 'package:domora/core/constants/app_constants.dart';
 import 'package:domora/core/database/app_database.dart';
 import 'package:domora/core/providers/database_providers.dart';
+import 'package:domora/core/services/app_preferences.dart';
 import 'package:domora/core/services/notification_service.dart';
 import 'package:domora/core/theme/app_theme.dart';
 import 'package:domora/features/bills/data/bill_repository_impl.dart';
@@ -68,7 +69,12 @@ void main() {
     await db.close();
   });
 
-  Widget buildApp(Widget home, {ThemeMode themeMode = ThemeMode.light}) {
+  Widget buildApp(
+    Widget home, {
+    ThemeMode themeMode = ThemeMode.light,
+    String reminderTime = '8:30 AM',
+  }) {
+    final prefs = AppPreferences.forTesting({'reminder_time': reminderTime});
     return ProviderScope(
       overrides: [
         appDatabaseProvider.overrideWithValue(db),
@@ -80,6 +86,7 @@ void main() {
         taskRepositoryProvider.overrideWithValue(taskRepo),
         documentRepositoryProvider.overrideWithValue(documentRepo),
         notificationServiceProvider.overrideWithValue(notificationService),
+        appPreferencesProvider.overrideWithValue(prefs),
       ],
       child: MaterialApp(
         theme: AppTheme.lightTheme,
@@ -465,52 +472,123 @@ void main() {
     );
 
     testWidgets(
-      'completing a task cancels its deterministic notification ID, while reopening does not',
+      'completing a task cancels its deterministic notification ID, and reopening with a future due date reschedules it',
       (tester) async {
         tester.view.physicalSize = const Size(600, 1000);
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
 
         const taskId = 'task-notif-complete-1';
-        final now = DateTime.now().toUtc();
+        final now = DateTime.now();
+        final futureDue = DateTime(now.year, now.month, now.day + 3);
         await taskRepo.createTaskRecord(
           record: Record(
             id: taskId,
             workspaceId: AppConstants.defaultWorkspaceId,
             recordType: 'task',
             title: 'Check Fire Extinguisher',
-            createdAt: now,
-            updatedAt: now,
+            createdAt: now.toUtc(),
+            updatedAt: now.toUtc(),
           ),
           task: TaskItem(
             recordId: taskId,
-            dueDate: now,
+            dueDate: futureDue,
             status: 'pending',
           ),
         );
 
-        await tester.pumpWidget(buildApp(const TasksScreen()));
+        await tester.pumpWidget(
+          buildApp(const TasksScreen(), reminderTime: '9:00 AM'),
+        );
         await tester.pumpAndSettle();
+
+        final expectedId = NotificationService.taskReminderNotificationId(taskId);
 
         // Complete task -> cancels taskReminderNotificationId(taskId)
         await tester.tap(find.byIcon(Icons.radio_button_unchecked).first);
         await tester.pumpAndSettle();
 
-        expect(
-          notificationService.cancelledIds,
-          equals([NotificationService.taskReminderNotificationId(taskId)]),
-        );
+        expect(notificationService.cancelledIds, equals([expectedId]));
+        expect(notificationService.scheduledTasks.containsKey(expectedId), isFalse);
 
-        // Switch to Completed tab and reopen -> must NOT cancel again
+        // Switch to Completed tab and reopen -> schedules future reminder without cancelling again
         await tester.tap(find.text('Completed'));
         await tester.pumpAndSettle();
         await tester.tap(find.byIcon(Icons.check_circle).first);
         await tester.pumpAndSettle();
 
         expect(notificationService.cancelledIds, hasLength(1));
+        final rescheduled = notificationService.scheduledTasks[expectedId];
+        expect(rescheduled, isNotNull);
+        expect(rescheduled!.title, 'Task Due: Check Fire Extinguisher');
+        expect(
+          rescheduled.scheduledDate,
+          DateTime(futureDue.year, futureDue.month, futureDue.day, 9, 0),
+        );
         final reopened = await (db.select(db.tasks)..where((t) => t.recordId.equals(taskId)))
             .getSingle();
         expect(reopened.status, 'pending');
+
+        await flush(tester);
+      },
+    );
+
+    testWidgets(
+      'completing a recurring task cancels the old reminder and schedules the spawned next occurrence reminder',
+      (tester) async {
+        tester.view.physicalSize = const Size(600, 1000);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        const taskId = 'task-recurring-notif-1';
+        final now = DateTime.now();
+        final todayLocal = DateTime(now.year, now.month, now.day);
+        await taskRepo.createTaskRecord(
+          record: Record(
+            id: taskId,
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'task',
+            title: 'Water Indoor Plants',
+            createdAt: now.toUtc(),
+            updatedAt: now.toUtc(),
+          ),
+          task: TaskItem(
+            recordId: taskId,
+            dueDate: todayLocal,
+            status: 'pending',
+            recurrenceRule: 'weekly',
+          ),
+        );
+
+        await tester.pumpWidget(
+          buildApp(const TasksScreen(), reminderTime: '8:15 AM'),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byIcon(Icons.radio_button_unchecked).first);
+        await tester.pumpAndSettle();
+
+        final oldNotifId = NotificationService.taskReminderNotificationId(taskId);
+        expect(notificationService.cancelledIds, equals([oldNotifId]));
+
+        final pendingTasks = await taskRepo.getTasksByWorkspace(
+          AppConstants.defaultWorkspaceId,
+          statusFilter: 'pending',
+        );
+        expect(pendingTasks, hasLength(1));
+        final spawned = pendingTasks.single;
+        expect(spawned.record.id, isNot(taskId));
+        expect(spawned.record.title, 'Water Indoor Plants');
+
+        final nextNotifId = NotificationService.taskReminderNotificationId(spawned.record.id);
+        final expectedDue = DateTime(now.year, now.month, now.day + 7);
+        final scheduledNext = notificationService.scheduledTasks[nextNotifId];
+        expect(scheduledNext, isNotNull);
+        expect(scheduledNext!.title, 'Task Due: Water Indoor Plants');
+        expect(
+          scheduledNext.scheduledDate,
+          DateTime(expectedDue.year, expectedDue.month, expectedDue.day, 8, 15),
+        );
 
         await flush(tester);
       },
@@ -561,6 +639,174 @@ void main() {
         final deletedRecord = await (db.select(db.records)..where((r) => r.id.equals(taskId)))
             .getSingle();
         expect(deletedRecord.deletedAt, isNotNull);
+
+        await flush(tester);
+      },
+    );
+
+    testWidgets(
+      'completing a recurring task with null dueDate cancels the old reminder and schedules the spawned next occurrence reminder',
+      (tester) async {
+        tester.view.physicalSize = const Size(600, 1000);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        const taskId = 'task-recurring-null-due';
+        final now = DateTime.now();
+        await taskRepo.createTaskRecord(
+          record: Record(
+            id: taskId,
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'task',
+            title: 'Review Household Budget',
+            createdAt: now.toUtc(),
+            updatedAt: now.toUtc(),
+          ),
+          task: const TaskItem(
+            recordId: taskId,
+            dueDate: null,
+            status: 'pending',
+            recurrenceRule: 'weekly',
+          ),
+        );
+
+        await tester.pumpWidget(
+          buildApp(const TasksScreen(), reminderTime: '8:15 AM'),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byIcon(Icons.radio_button_unchecked).first);
+        await tester.pumpAndSettle();
+
+        final oldNotifId = NotificationService.taskReminderNotificationId(taskId);
+        expect(notificationService.cancelledIds, equals([oldNotifId]));
+
+        final pendingTasks = await taskRepo.getTasksByWorkspace(
+          AppConstants.defaultWorkspaceId,
+          statusFilter: 'pending',
+        );
+        expect(pendingTasks, hasLength(1));
+        final spawned = pendingTasks.single;
+        expect(spawned.record.id, isNot(taskId));
+        expect(spawned.record.title, 'Review Household Budget');
+
+        final expectedDue = DateTime(now.year, now.month, now.day + 7);
+        expect(spawned.task.dueDate, isNotNull);
+        expect(spawned.task.dueDate!.toLocal(), expectedDue);
+
+        final nextNotifId = NotificationService.taskReminderNotificationId(spawned.record.id);
+        final scheduledNext = notificationService.scheduledTasks[nextNotifId];
+        expect(scheduledNext, isNotNull);
+        expect(scheduledNext!.title, 'Task Due: Review Household Budget');
+        expect(
+          scheduledNext.scheduledDate,
+          DateTime(expectedDue.year, expectedDue.month, expectedDue.day, 8, 15),
+        );
+
+        await flush(tester);
+      },
+    );
+
+    testWidgets(
+      'completing a recurring task disambiguates same-day pending tasks with different times-of-day when scheduling the spawned reminder',
+      (tester) async {
+        tester.view.physicalSize = const Size(600, 1000);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        const existingMidnightTaskId = 'task-same-day-midnight';
+        const completingAfternoonTaskId = 'task-same-day-afternoon';
+        final now = DateTime.now();
+        final todayAfternoon = DateTime(now.year, now.month, now.day, 14, 30);
+        final targetDayMidnight = DateTime(now.year, now.month, now.day + 7, 0, 0);
+
+        await taskRepo.createTaskRecord(
+          record: Record(
+            id: existingMidnightTaskId,
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'task',
+            title: 'Test Backup Generator',
+            createdAt: now.toUtc().subtract(const Duration(hours: 2)),
+            updatedAt: now.toUtc().subtract(const Duration(hours: 2)),
+          ),
+          task: TaskItem(
+            recordId: existingMidnightTaskId,
+            dueDate: targetDayMidnight,
+            status: 'pending',
+            recurrenceRule: 'weekly',
+          ),
+        );
+
+        await taskRepo.createTaskRecord(
+          record: Record(
+            id: completingAfternoonTaskId,
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'task',
+            title: 'Test Backup Generator',
+            createdAt: now.toUtc().subtract(const Duration(hours: 1)),
+            updatedAt: now.toUtc().subtract(const Duration(hours: 1)),
+          ),
+          task: TaskItem(
+            recordId: completingAfternoonTaskId,
+            dueDate: todayAfternoon,
+            status: 'pending',
+            recurrenceRule: 'weekly',
+          ),
+        );
+
+        await tester.pumpWidget(
+          buildApp(const TasksScreen(), reminderTime: '8:45 AM'),
+        );
+        await tester.pumpAndSettle();
+
+        // Tasks are ordered by dueDate ascending, so today's 14:30 task is first.
+        await tester.tap(find.byIcon(Icons.radio_button_unchecked).first);
+        await tester.pumpAndSettle();
+
+        final completedRow = await (db.select(db.tasks)
+              ..where((t) => t.recordId.equals(completingAfternoonTaskId)))
+            .getSingle();
+        expect(completedRow.status, 'completed');
+
+        expect(
+          notificationService.cancelledIds,
+          equals([
+            NotificationService.taskReminderNotificationId(completingAfternoonTaskId),
+          ]),
+        );
+
+        final pendingTasks = await taskRepo.getTasksByWorkspace(
+          AppConstants.defaultWorkspaceId,
+          statusFilter: 'pending',
+        );
+        expect(pendingTasks, hasLength(2));
+        final spawned = pendingTasks.singleWhere(
+          (t) => t.record.id != existingMidnightTaskId,
+        );
+        final expectedSpawnedDue = DateTime(now.year, now.month, now.day + 7, 14, 30);
+        expect(spawned.task.dueDate!.toLocal(), expectedSpawnedDue);
+
+        final existingNotifId = NotificationService.taskReminderNotificationId(
+          existingMidnightTaskId,
+        );
+        final spawnedNotifId = NotificationService.taskReminderNotificationId(
+          spawned.record.id,
+        );
+        expect(notificationService.scheduledTasks.containsKey(existingNotifId), isFalse);
+
+        final scheduledSpawned = notificationService.scheduledTasks[spawnedNotifId];
+        expect(scheduledSpawned, isNotNull);
+        expect(scheduledSpawned!.title, 'Task Due: Test Backup Generator');
+        expect(
+          scheduledSpawned.scheduledDate,
+          DateTime(
+            expectedSpawnedDue.year,
+            expectedSpawnedDue.month,
+            expectedSpawnedDue.day,
+            8,
+            45,
+          ),
+        );
 
         await flush(tester);
       },

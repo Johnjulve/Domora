@@ -4,6 +4,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../../core/constants/app_constants.dart';
 import '../../../core/providers/database_providers.dart';
+import '../../../core/services/notification_service.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/app_typography.dart';
@@ -17,6 +18,7 @@ import '../../expenses/domain/expense_item.dart';
 import '../../expenses/presentation/add_expense_sheet.dart';
 import '../../expenses/presentation/expense_detail_sheet.dart';
 import '../../tasks/domain/task_item.dart';
+import '../../tasks/domain/task_reminder_helper.dart';
 import '../../vault/domain/document_item.dart';
 import '../../vault/domain/vault_asset_matcher.dart';
 import '../../vault/presentation/vault_screen.dart';
@@ -2987,6 +2989,7 @@ class _AssetDetailSheetState extends ConsumerState<AssetDetailSheet> {
     setState(() => _isPreparingDelete = true);
 
     final container = ProviderScope.containerOf(context, listen: false);
+    final notifications = container.read(notificationServiceProvider);
     final messenger = ScaffoldMessenger.maybeOf(context);
     final recordRepo = ref.read(recordRepositoryProvider);
     final taskRepo = ref.read(taskRepositoryProvider);
@@ -3105,11 +3108,25 @@ class _AssetDetailSheetState extends ConsumerState<AssetDetailSheet> {
                         }
 
                         try {
+                          final shouldCancelTasks =
+                              cancelTasks && linkedPendingTasks.isNotEmpty;
                           await recordRepo.softDeleteRecord(
                             record.id,
-                            cancelLinkedPendingTasks: cancelTasks && linkedPendingTasks.isNotEmpty,
+                            cancelLinkedPendingTasks: shouldCancelTasks,
                             pauseLinkedAutoLogBills: pauseBills && linkedAutoLogBills.isNotEmpty,
                           );
+                          if (record.recordType == 'task') {
+                            await cancelTaskDueReminders(
+                              notifications: notifications,
+                              taskRecordIds: [record.id],
+                            );
+                          }
+                          if (shouldCancelTasks) {
+                            await cancelTaskDueReminders(
+                              notifications: notifications,
+                              taskRecordIds: linkedPendingTasks.map((t) => t.record.id),
+                            );
+                          }
 
                           container.invalidate(activeRecordsStreamProvider);
                           container.invalidate(dashboardRecordsStreamProvider);
