@@ -1,8 +1,8 @@
 # Domora — Personal Life OS
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
-[![Version](https://img.shields.io/badge/Version-0.1.0--alpha.15-emerald.svg)](CHANGELOG.md)
-[![Automated Tests](https://img.shields.io/badge/Tests-413%20Passing-success.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-0.1.0--alpha.16-emerald.svg)](CHANGELOG.md)
+[![Automated Tests](https://img.shields.io/badge/Tests-567%20Passing-success.svg)](CHANGELOG.md)
 [![Aesthetic](https://img.shields.io/badge/Design-Sanctuary%20Archival-1E4B38.svg)](docs/design/Design/domora_design.md)
 
 > **Know what you have, what needs attention, what it costs, and what you need to do next.**
@@ -11,16 +11,13 @@ Domora is an offline-first, local-ownership personal and household management pl
 
 ---
 
-## What's new in 0.1.0-alpha.15
+## What's new in 0.1.0-alpha.16
 
-- **Activity History** groups records by date. Choose **See all** under Recent Records Activity on Today to search all records, or **View All Transactions** in Spending Breakdown to see transactions and totals by currency.
-- **Recurring bills** keep their next due date when you enter an older payment or record another payment on the same day. Each payment still appears in your expenses.
-- **Backup and recovery** now use your 12-word recovery key to encrypt every new local `.domora` file and Google Drive snapshot. Save the words separately before changing phones. The app-lock PIN cannot decrypt a backup. Vault attachments stay on the device.
-- **Onboarding & profile defaults** let returning users restore directly from a `.domora` file, legacy JSON, or Google Drive from Welcome, offer optional 6-digit Fallback PIN setup during onboarding, and start fresh households as **My Household** with no pre-filled address.
-- **Vehicle maintenance** guards historical backfills monotonically so older service logs never move the odometer or Next PMS targets backwards.
-- **Factory erase** also clears custom fields, stored keys, and PIN lockout data, and signs you out of Google.
-- **Android** adds in-app APK updates, tighter backup and screen capture controls, and a fallback for reminders when exact alarms are unavailable.
-- **Appearance** includes new Domora icons on Android and the web. The under-construction dialog now follows dark mode.
+- **Recently Deleted / Trash** lets you review, restore (with odometer, bill-link, and reminder reconciliation), or permanently delete soft-deleted assets, tasks, bills, expenses, and documents from **Settings → Storage → Recently Deleted**.
+- **Google Drive backups** now rotate your previous encrypted snapshot (`domora_vault_backup_v1.prev.enc.json`) before overwriting the latest snapshot, and backup export/restore uses workspace-scoped SQL subqueries with no record-count bind limit.
+- **Vault missing-file UX** flags documents whose local files aren't on the current device (`FILE MISSING`) and lets you re-attach a replacement file atomically.
+- **Security & updater hardening** adds strict HTTPS + GitHub host pinning and validated redirect handling in `AppUpdateService`, serialized atomic `AppPreferences` writes with fail-closed app lock on corrupt prefs, and full `/vault`, `/domora_updates`, and notification cleanup on factory erase.
+- **Financial & cross-entity guardrails** group expense, unpaid bill, Today spend, and asset Total Ownership Cost totals strictly by currency (`GROUP BY currency_code`), migrate `Tasks` to Drift schema **v11** (`taskKind`), enforce active same-workspace link & numeric bounds across repositories, sync pending `Next PMS` tasks on vehicle edit, roll back vehicle odometers & bill cycles on linked expense deletes, wire recurring task completion (`daily`–`yearly`) and OS due reminders, and tighten `analysis_options.yaml` lints while modularizing `records_screen.dart`.
 
 ### Save and restore a local backup
 
@@ -43,7 +40,7 @@ In **Restore Vault**, choose **Open .domora backup**, enter the recovery words u
 ## 🏗 Architecture & Tech Stack
 
 - **Framework**: [Flutter](https://flutter.dev) (Dart 3.x) — mobile-first (Android target)
-- **Local Persistence**: SQLite via [Drift](https://drift.simonbinder.eu/) (strongly-typed DAOs, transactions, and schema migrations through v10)
+- **Local Persistence**: SQLite via [Drift](https://drift.simonbinder.eu/) (strongly-typed DAOs, transactions, and schema migrations through v11)
 - **State Management**: [Riverpod 3.x](https://riverpod.dev/) (reactive `StreamProvider` bindings)
 - **Navigation**: [GoRouter](https://pub.dev/packages/go_router) with offstage route concealing
 - **Hardware Enclave Security**: [`local_auth`](https://pub.dev/packages/local_auth) running on `FlutterFragmentActivity` with `FLAG_SECURE`, Android `allowBackup="false"` / `dataExtractionRules` D2D protection, PBKDF2-hashed 6-digit Fallback PIN, persistent lockout, and [`flutter_secure_storage`](https://pub.dev/packages/flutter_secure_storage) OS Keystore/Keychain storage
@@ -59,7 +56,7 @@ In **Restore Vault**, choose **Open .domora backup**, enter the recovery words u
 ```text
 lib/
 ├── core/             # Shared contracts, database, design tokens, background services
-│   ├── database/     # Drift SQLite tables, DAOs, and v1-v10 migrations
+│   ├── database/     # Drift SQLite tables, DAOs, and v1-v11 migrations
 │   ├── services/     # Biometric, GoogleAuth, Notification, and Backup services
 │   └── theme/        # Sanctuary Archival light & dark themes, typography, tokens
 ├── features/         # Modular feature slices
@@ -95,7 +92,7 @@ cd Domora
 # Install dependencies
 flutter pub get
 
-# Run test suite (413 tests)
+# Run test suite (567 tests)
 flutter test
 
 # Run on connected device or emulator
