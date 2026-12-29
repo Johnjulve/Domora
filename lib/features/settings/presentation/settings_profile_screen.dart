@@ -28,6 +28,7 @@ import '../../backup/presentation/backup_sheet.dart';
 import '../../backup/presentation/cloud_restore_dialog.dart';
 import '../../onboarding/presentation/onboarding_screen.dart';
 import '../../onboarding/presentation/widgets/terms_and_privacy_sheet.dart';
+import '../../records/presentation/trash_screen.dart';
 import '../../security/presentation/widgets/pin_setup_dialog.dart';
 import 'widgets/connect_google_drive_sheet.dart';
 import 'widgets/emergency_info_sheet.dart';
@@ -2536,6 +2537,16 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
   }
 
   Widget _buildStorageCard() {
+    final deletedAsync = ref.watch(deletedRecordsStreamProvider);
+    final trashStatusLabel = deletedAsync.when(
+      data: (items) => items.isEmpty
+          ? 'Empty'
+          : '${items.length} ${items.length == 1 ? 'item' : 'items'}',
+      loading: () => '...',
+      error: (_, _) => 'Unavailable',
+    );
+    final hasDeletedItems = (deletedAsync.asData?.value.length ?? 0) > 0;
+
     return Container(
       decoration: BoxDecoration(
         color: context.surfaceCard,
@@ -2549,47 +2560,138 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
           ),
         ],
       ),
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      child: Row(
+      child: Column(
         children: [
-          Icon(Icons.storage_outlined, size: 22, color: context.textSecondary),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text.rich(
-              TextSpan(
-                text: _isLoadingStorage ? 'Calculating...' : _formatStorage(_storageBytes),
-                style: TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600,
-                  color: context.textPrimary,
-                ),
-                children: [
-                  TextSpan(
-                    text: ' used',
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w400,
-                      color: context.textSecondary,
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            child: Row(
+              children: [
+                Icon(Icons.storage_outlined, size: 22, color: context.textSecondary),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text.rich(
+                    TextSpan(
+                      text: _isLoadingStorage
+                          ? 'Calculating...'
+                          : _formatStorage(_storageBytes),
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: context.textPrimary,
+                      ),
+                      children: [
+                        TextSpan(
+                          text: ' used',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w400,
+                            color: context.textSecondary,
+                          ),
+                        ),
+                      ],
                     ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                OutlinedButton(
+                  key: const Key('clear_cache_button'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: context.textSecondary,
+                    side: BorderSide(color: context.borderSubtle),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    minimumSize: const Size(80, 32),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                  onPressed: _clearCache,
+                  child: const Text(
+                    'Clear Cache',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Divider(height: 1, indent: 48, color: context.borderSubtle),
+          InkWell(
+            key: const Key('open_trash_screen_row'),
+            borderRadius: const BorderRadius.vertical(bottom: Radius.circular(16)),
+            onTap: () {
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const TrashScreen()),
+              );
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.delete_outline_rounded,
+                    size: 22,
+                    color: context.textSecondary,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Recently Deleted',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w500,
+                            color: context.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Restore or permanently remove items',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: context.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: hasDeletedItems
+                          ? (context.isDarkMode
+                              ? AppTheme.darkBrandSecondary.withValues(alpha: 0.16)
+                              : AppColors.brandAccentSage)
+                          : context.surfaceContainerLow,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: hasDeletedItems
+                            ? (context.isDarkMode
+                                ? AppTheme.darkBrandSecondary.withValues(alpha: 0.32)
+                                : AppColors.brandAccentBorder)
+                            : context.borderSubtle,
+                      ),
+                    ),
+                    child: Text(
+                      trashStatusLabel,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: hasDeletedItems
+                            ? context.brandAccent
+                            : context.textSecondary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 18,
+                    color: context.textSecondary,
                   ),
                 ],
               ),
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          OutlinedButton(
-            key: const Key('clear_cache_button'),
-            style: OutlinedButton.styleFrom(
-              foregroundColor: context.textSecondary,
-              side: BorderSide(color: context.borderSubtle),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              minimumSize: const Size(80, 32),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-            ),
-            onPressed: _clearCache,
-            child: const Text(
-              'Clear Cache',
-              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
             ),
           ),
         ],

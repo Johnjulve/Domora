@@ -151,6 +151,12 @@ final dashboardRecordsStreamProvider = StreamProvider<List<RecordWithAsset>>((re
   return repository.watchActiveRecordsByWorkspace(AppConstants.defaultWorkspaceId);
 });
 
+/// Reactive stream provider for soft-deleted records in the default workspace.
+final deletedRecordsStreamProvider = StreamProvider<List<Record>>((ref) {
+  final repository = ref.watch(recordRepositoryProvider);
+  return repository.watchDeletedRecordsByWorkspace(AppConstants.defaultWorkspaceId);
+});
+
 /// Future provider for custom fields of a record.
 final recordCustomFieldsProvider = FutureProvider.family<List<CustomFieldEntry>, String>((ref, recordId) {
   final repository = ref.watch(recordRepositoryProvider);
@@ -359,31 +365,40 @@ final billPaymentHistoryStreamProvider =
 /// Invalidates all workspace and feature providers after a bulk restore or reset
 /// so every active screen refreshes immediately from SQLite.
 void invalidateWorkspaceProviders(WidgetRef ref) {
-  ref.invalidate(defaultWorkspaceProvider);
-  ref.invalidate(defaultCategoriesStreamProvider);
-  ref.invalidate(billsExpensesSubCategoriesStreamProvider);
-  ref.invalidate(subCategoriesStreamProvider);
-  ref.invalidate(activeRecordsStreamProvider);
-  ref.invalidate(dashboardRecordsStreamProvider);
-  ref.invalidate(recordCustomFieldsProvider);
-  ref.invalidate(workspaceLicensePlatesStreamProvider);
-  ref.invalidate(activeTasksStreamProvider);
-  ref.invalidate(dashboardTasksStreamProvider);
-  ref.invalidate(activeDocumentsStreamProvider);
-  ref.invalidate(dashboardDocumentsStreamProvider);
-  ref.invalidate(activeAssetsStreamProvider);
-  ref.invalidate(activeExpensesStreamProvider);
-  ref.invalidate(dashboardExpensesStreamProvider);
-  ref.invalidate(assetTotalExpensesProvider);
-  ref.invalidate(assetTotalExpensesByCurrencyProvider);
-  ref.invalidate(assetExpensesStreamProvider);
-  ref.invalidate(assetDocumentsStreamProvider);
-  ref.invalidate(workspaceTotalExpensesProvider);
-  ref.invalidate(workspaceTotalExpensesByCurrencyProvider);
-  ref.invalidate(activeBillsStreamProvider);
-  ref.invalidate(dashboardBillsStreamProvider);
-  ref.invalidate(upcomingBillsStreamProvider);
-  ref.invalidate(workspaceTotalUnpaidBillsProvider);
-  ref.invalidate(workspaceTotalUnpaidBillsByCurrencyProvider);
-  ref.invalidate(billPaymentHistoryStreamProvider);
+  invalidateWorkspaceProvidersContainer(
+    ProviderScope.containerOf(ref.context, listen: false),
+  );
+}
+
+/// Unmount-safe variant of [invalidateWorkspaceProviders] operating directly on
+/// a pre-captured [ProviderContainer].
+void invalidateWorkspaceProvidersContainer(ProviderContainer container) {
+  container.invalidate(defaultWorkspaceProvider);
+  container.invalidate(defaultCategoriesStreamProvider);
+  container.invalidate(billsExpensesSubCategoriesStreamProvider);
+  container.invalidate(subCategoriesStreamProvider);
+  container.invalidate(activeRecordsStreamProvider);
+  container.invalidate(dashboardRecordsStreamProvider);
+  container.invalidate(deletedRecordsStreamProvider);
+  container.invalidate(recordCustomFieldsProvider);
+  container.invalidate(workspaceLicensePlatesStreamProvider);
+  container.invalidate(activeTasksStreamProvider);
+  container.invalidate(dashboardTasksStreamProvider);
+  container.invalidate(activeDocumentsStreamProvider);
+  container.invalidate(dashboardDocumentsStreamProvider);
+  container.invalidate(activeAssetsStreamProvider);
+  container.invalidate(activeExpensesStreamProvider);
+  container.invalidate(dashboardExpensesStreamProvider);
+  container.invalidate(assetTotalExpensesProvider);
+  container.invalidate(assetTotalExpensesByCurrencyProvider);
+  container.invalidate(assetExpensesStreamProvider);
+  container.invalidate(assetDocumentsStreamProvider);
+  container.invalidate(workspaceTotalExpensesProvider);
+  container.invalidate(workspaceTotalExpensesByCurrencyProvider);
+  container.invalidate(activeBillsStreamProvider);
+  container.invalidate(dashboardBillsStreamProvider);
+  container.invalidate(upcomingBillsStreamProvider);
+  container.invalidate(workspaceTotalUnpaidBillsProvider);
+  container.invalidate(workspaceTotalUnpaidBillsByCurrencyProvider);
+  container.invalidate(billPaymentHistoryStreamProvider);
 }

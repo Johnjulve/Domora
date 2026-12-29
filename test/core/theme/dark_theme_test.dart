@@ -24,6 +24,7 @@ import 'package:domora/features/vault/data/document_repository_impl.dart';
 import 'package:domora/features/vault/presentation/vault_screen.dart';
 import 'package:domora/features/workspaces/data/workspace_repository_impl.dart';
 import 'package:domora/main.dart';
+import 'package:drift/drift.dart' show DatabaseConnection;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -319,7 +320,12 @@ void main() {
     late AppPreferences prefs;
 
     setUp(() {
-      db = AppDatabase.forTesting(NativeDatabase.memory());
+      db = AppDatabase.forTesting(
+        DatabaseConnection(
+          NativeDatabase.memory(),
+          closeStreamsSynchronously: true,
+        ),
+      );
       prefs = AppPreferences.forTesting({
         'theme_mode': 'dark',
       });

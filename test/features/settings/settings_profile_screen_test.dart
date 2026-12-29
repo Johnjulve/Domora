@@ -18,6 +18,7 @@ import 'package:domora/features/categories/data/category_repository_impl.dart';
 import 'package:domora/features/onboarding/presentation/onboarding_screen.dart';
 import 'package:domora/features/settings/presentation/settings_profile_screen.dart';
 import 'package:domora/features/workspaces/data/workspace_repository_impl.dart';
+import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -158,7 +159,12 @@ void main() {
     tempTestDir = Directory.systemTemp.createTempSync('domora_settings_test_');
     PathProviderPlatform.instance = FakePathProviderPlatform(tempTestDir.path);
 
-    db = AppDatabase.forTesting(NativeDatabase.memory());
+    db = AppDatabase.forTesting(
+      DatabaseConnection(
+        NativeDatabase.memory(),
+        closeStreamsSynchronously: true,
+      ),
+    );
     prefs = AppPreferences.forTesting();
   });
 

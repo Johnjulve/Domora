@@ -470,6 +470,29 @@ abstract class RecordRepository {
     bool pauseLinkedAutoLogBills = false,
   });
 
+  /// Watches soft-deleted records in [workspaceId], ordered newest-deleted first.
+  Stream<List<Record>> watchDeletedRecordsByWorkspace(String workspaceId);
+
+  /// Restores a soft-deleted record by clearing its `deletedAt` timestamp.
+  ///
+  /// Returns `true` if a soft-deleted record was restored, or `false` if the
+  /// record does not exist or is already active. Reconciles active linked asset
+  /// odometer readings and linked bill status/pointers when restoring an expense.
+  Future<bool> restoreRecord(String recordId);
+
+  /// Permanently hard-deletes a soft-deleted record from SQLite.
+  ///
+  /// Throws a [StateError] if the record is missing or still active (`deletedAt == null`).
+  /// Returns the document's `filePath` if the record was a document with an attachment,
+  /// otherwise `null`.
+  Future<String?> permanentlyDeleteRecord(String recordId);
+
+  /// Permanently hard-deletes all soft-deleted records in [workspaceId].
+  ///
+  /// Preserves active records and trashed records belonging to other workspaces.
+  /// Returns all non-empty document `filePath`s belonging to deleted document records.
+  Future<List<String>> emptyTrash(String workspaceId);
+
   /// Retrieves or creates a custom field definition for a given workspace and optional category.
   Future<FieldDefinition> getOrCreateFieldDefinition({
     required String workspaceId,

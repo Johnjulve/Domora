@@ -520,6 +520,191 @@ class RecordRepositoryImpl implements RecordRepository {
   }
 
   @override
+  Stream<List<Record>> watchDeletedRecordsByWorkspace(String workspaceId) {
+    final query = _db.select(_db.records)
+      ..where((r) => r.workspaceId.equals(workspaceId) & r.deletedAt.isNotNull())
+      ..orderBy([
+        (r) => OrderingTerm.desc(r.deletedAt),
+        (r) => OrderingTerm.desc(r.updatedAt),
+      ]);
+
+    return query.watch().map((rows) => rows.map(_toDomainRecord).toList());
+  }
+
+  @override
+  Future<bool> restoreRecord(String recordId) async {
+    return _db.transaction(() async {
+      final trashedRecord = await (_db.select(_db.records)
+            ..where((r) => r.id.equals(recordId) & r.deletedAt.isNotNull()))
+          .getSingleOrNull();
+      if (trashedRecord == null) return false;
+
+      final now = DateTime.now().toUtc();
+      await (_db.update(_db.records)
+            ..where((r) => r.id.equals(recordId) & r.deletedAt.isNotNull()))
+          .write(
+        RecordsCompanion(
+          deletedAt: const Value(null),
+          updatedAt: Value(now),
+        ),
+      );
+
+      if (trashedRecord.recordType == 'expense') {
+        await _reconcileRestoredExpenseInternal(recordId: recordId, now: now);
+      }
+
+      return true;
+    });
+  }
+
+  Future<void> _reconcileRestoredExpenseInternal({
+    required String recordId,
+    required DateTime now,
+  }) async {
+    final expenseRow = await (_db.select(_db.expenses)
+          ..where((e) => e.recordId.equals(recordId)))
+        .getSingleOrNull();
+    if (expenseRow == null) return;
+
+    final linkedAssetId = expenseRow.linkedAssetRecordId;
+    final expenseOdometer = expenseRow.odometerReading;
+    if (linkedAssetId != null && expenseOdometer != null) {
+      final activeAssetJoined = await (_db.select(_db.assets).join([
+        innerJoin(_db.records, _db.records.id.equalsExp(_db.assets.recordId)),
+      ])
+            ..where(
+              _db.records.id.equals(linkedAssetId) &
+                  _db.records.recordType.equals('asset') &
+                  _db.records.deletedAt.isNull(),
+            ))
+          .getSingleOrNull();
+
+      if (activeAssetJoined != null) {
+        final assetRow = activeAssetJoined.readTable(_db.assets);
+        if (assetRow.odometerReading == null ||
+            expenseOdometer > assetRow.odometerReading!) {
+          await (_db.update(_db.assets)
+                ..where((a) => a.recordId.equals(linkedAssetId)))
+              .write(AssetsCompanion(odometerReading: Value(expenseOdometer)));
+          await (_db.update(_db.records)
+                ..where((r) => r.id.equals(linkedAssetId) & r.deletedAt.isNull()))
+              .write(RecordsCompanion(updatedAt: Value(now)));
+        }
+      }
+    }
+
+    final linkedBillId = expenseRow.linkedBillRecordId;
+    if (linkedBillId != null) {
+      final activeBillJoined = await (_db.select(_db.bills).join([
+        innerJoin(_db.records, _db.records.id.equalsExp(_db.bills.recordId)),
+      ])
+            ..where(
+              _db.records.id.equals(linkedBillId) &
+                  _db.records.recordType.equals('bill') &
+                  _db.records.deletedAt.isNull(),
+            ))
+          .getSingleOrNull();
+
+      if (activeBillJoined != null) {
+        final billRow = activeBillJoined.readTable(_db.bills);
+        final txDateUtc = expenseRow.transactionDate.toUtc();
+        final isOneTimeBill = billRow.recurrenceCycle == null;
+
+        if (isOneTimeBill) {
+          if (billRow.paymentStatus == 'unpaid' &&
+              billRow.linkedExpenseRecordId == null) {
+            await (_db.update(_db.bills)
+                  ..where((b) => b.recordId.equals(linkedBillId)))
+                .write(
+              BillsCompanion(
+                paymentStatus: const Value('paid'),
+                paidAt: Value(txDateUtc),
+                linkedExpenseRecordId: Value(recordId),
+              ),
+            );
+            await (_db.update(_db.records)
+                  ..where((r) => r.id.equals(linkedBillId) & r.deletedAt.isNull()))
+                .write(RecordsCompanion(updatedAt: Value(now)));
+          }
+        } else {
+          if (billRow.paidAt == null || txDateUtc.isAfter(billRow.paidAt!.toUtc())) {
+            await (_db.update(_db.bills)
+                  ..where((b) => b.recordId.equals(linkedBillId)))
+                .write(
+              BillsCompanion(
+                paidAt: Value(txDateUtc),
+                linkedExpenseRecordId: Value(recordId),
+              ),
+            );
+            await (_db.update(_db.records)
+                  ..where((r) => r.id.equals(linkedBillId) & r.deletedAt.isNull()))
+                .write(RecordsCompanion(updatedAt: Value(now)));
+          }
+        }
+      }
+    }
+  }
+
+  @override
+  Future<String?> permanentlyDeleteRecord(String recordId) async {
+    return _db.transaction(() async {
+      final trashedRecord = await (_db.select(_db.records)
+            ..where((r) => r.id.equals(recordId) & r.deletedAt.isNotNull()))
+          .getSingleOrNull();
+      if (trashedRecord == null) {
+        throw StateError('Cannot permanently delete active or missing record: $recordId');
+      }
+
+      String? documentFilePath;
+      if (trashedRecord.recordType == 'document') {
+        final docRow = await (_db.select(_db.documents)
+              ..where((d) => d.recordId.equals(recordId)))
+            .getSingleOrNull();
+        final candidate = docRow?.filePath?.trim();
+        if (candidate != null && candidate.isNotEmpty) {
+          documentFilePath = candidate;
+        }
+      }
+
+      await (_db.delete(_db.records)
+            ..where((r) => r.id.equals(recordId) & r.deletedAt.isNotNull()))
+          .go();
+
+      return documentFilePath;
+    });
+  }
+
+  @override
+  Future<List<String>> emptyTrash(String workspaceId) async {
+    return _db.transaction(() async {
+      final trashedDocRows = await (_db.select(_db.documents).join([
+        innerJoin(_db.records, _db.records.id.equalsExp(_db.documents.recordId)),
+      ])
+            ..where(
+              _db.records.workspaceId.equals(workspaceId) &
+                  _db.records.recordType.equals('document') &
+                  _db.records.deletedAt.isNotNull() &
+                  _db.documents.filePath.isNotNull(),
+            ))
+          .get();
+
+      final filePaths = <String>[];
+      for (final row in trashedDocRows) {
+        final candidate = row.readTable(_db.documents).filePath?.trim();
+        if (candidate != null && candidate.isNotEmpty) {
+          filePaths.add(candidate);
+        }
+      }
+
+      await (_db.delete(_db.records)
+            ..where((r) => r.workspaceId.equals(workspaceId) & r.deletedAt.isNotNull()))
+          .go();
+
+      return filePaths;
+    });
+  }
+
+  @override
   Future<FieldDefinition> getOrCreateFieldDefinition({
     required String workspaceId,
     String? categoryId,
