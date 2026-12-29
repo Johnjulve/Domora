@@ -1,4 +1,5 @@
 import 'package:drift/drift.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../../core/database/app_database.dart';
 import '../../records/domain/record.dart';
@@ -8,8 +9,9 @@ import '../domain/task_repository.dart';
 /// Drift-backed implementation of [TaskRepository].
 class TaskRepositoryImpl implements TaskRepository {
   final AppDatabase _db;
+  final Uuid _uuid;
 
-  const TaskRepositoryImpl(this._db);
+  const TaskRepositoryImpl(this._db, [Uuid? uuid]) : _uuid = uuid ?? const Uuid();
 
   @override
   Future<void> createTaskRecord({
@@ -37,16 +39,125 @@ class TaskRepositoryImpl implements TaskRepository {
   }) async {
     final now = DateTime.now().toUtc();
     return _db.transaction(() async {
+      final existingRow = await (_db.select(_db.records).join([
+        innerJoin(_db.tasks, _db.tasks.recordId.equalsExp(_db.records.id)),
+      ])
+            ..where(
+              _db.records.id.equals(recordId) &
+                  _db.records.recordType.equals('task') &
+                  _db.records.deletedAt.isNull(),
+            ))
+          .getSingleOrNull();
+      if (existingRow == null) return;
+
+      final existingRecord = existingRow.readTable(_db.records);
+      final existingTask = existingRow.readTable(_db.tasks);
+      final effectiveCompletedAt = status == 'completed' ? (completedAt ?? now) : null;
+
       await (_db.update(_db.tasks)..where((t) => t.recordId.equals(recordId))).write(
         TasksCompanion(
           status: Value(status),
-          completedAt: Value(status == 'completed' ? (completedAt ?? now) : null),
+          completedAt: Value(effectiveCompletedAt),
         ),
       );
       await (_db.update(_db.records)..where((r) => r.id.equals(recordId))).write(
         RecordsCompanion(updatedAt: Value(now)),
       );
+
+      if (existingTask.status != 'completed' &&
+          status == 'completed' &&
+          existingTask.taskKind != TaskItem.pmsKind) {
+        await _spawnNextRecurringOccurrenceIfNeeded(
+          existingRecord: existingRecord,
+          existingTask: existingTask,
+          effectiveCompletedAt: effectiveCompletedAt!,
+          now: now,
+        );
+      }
     });
+  }
+
+  Future<void> _spawnNextRecurringOccurrenceIfNeeded({
+    required RecordEntity existingRecord,
+    required TaskEntity existingTask,
+    required DateTime effectiveCompletedAt,
+    required DateTime now,
+  }) async {
+    final DateTime anchor;
+    if (existingTask.dueDate != null) {
+      anchor = existingTask.dueDate!;
+    } else {
+      final local = effectiveCompletedAt.toLocal();
+      anchor = DateTime(local.year, local.month, local.day);
+    }
+
+    final recurrenceRule = existingTask.recurrenceRule;
+    final nextDueDate = TaskItem.advanceRecurrenceDate(
+      anchor,
+      recurrenceRule,
+    );
+    if (nextDueDate == null || recurrenceRule == null) return;
+
+    String? nextAssetId = existingTask.assetRecordId;
+    if (nextAssetId != null) {
+      final candidateAssetId = nextAssetId;
+      final activeAsset = await (_db.select(_db.records)
+            ..where((r) => r.id.equals(candidateAssetId) & r.deletedAt.isNull()))
+          .getSingleOrNull();
+      if (activeAsset == null) {
+        nextAssetId = null;
+      }
+    }
+
+    var duplicatePredicate =
+        _db.records.workspaceId.equals(existingRecord.workspaceId) &
+            _db.records.recordType.equals('task') &
+            _db.records.deletedAt.isNull() &
+            _db.records.title.equals(existingRecord.title) &
+            _db.tasks.status.isIn(const ['pending', 'in_progress']) &
+            _db.tasks.dueDate.equals(nextDueDate) &
+            _db.tasks.recurrenceRule.equals(recurrenceRule);
+
+    if (nextAssetId != null) {
+      duplicatePredicate = duplicatePredicate & _db.tasks.assetRecordId.equals(nextAssetId);
+    } else {
+      duplicatePredicate = duplicatePredicate & _db.tasks.assetRecordId.isNull();
+    }
+
+    final existingNext = await (_db.select(_db.records).join([
+      innerJoin(_db.tasks, _db.tasks.recordId.equalsExp(_db.records.id)),
+    ])
+          ..where(duplicatePredicate))
+        .get();
+
+    if (existingNext.isNotEmpty) return;
+
+    final nextRecordId = _uuid.v4();
+    await _db.into(_db.records).insert(
+          RecordsCompanion(
+            id: Value(nextRecordId),
+            workspaceId: Value(existingRecord.workspaceId),
+            categoryId: Value(existingRecord.categoryId),
+            recordType: const Value('task'),
+            title: Value(existingRecord.title),
+            description: Value(existingRecord.description),
+            status: const Value('active'),
+            createdAt: Value(now),
+            updatedAt: Value(now),
+          ),
+        );
+    await _db.into(_db.tasks).insert(
+          TasksCompanion(
+            recordId: Value(nextRecordId),
+            dueDate: Value(nextDueDate),
+            priority: Value(existingTask.priority),
+            status: const Value('pending'),
+            completedAt: const Value(null),
+            recurrenceRule: Value(existingTask.recurrenceRule),
+            taskKind: Value(existingTask.taskKind),
+            assetRecordId: Value(nextAssetId),
+          ),
+        );
   }
 
   @override

@@ -361,15 +361,21 @@ class _EditAssetSheetState extends ConsumerState<EditAssetSheet> {
     return (record: updatedRecord, asset: updatedAsset);
   }
 
-  void _invalidateAssetProviders(String recordId) {
-    ref.invalidate(recordCustomFieldsProvider(recordId));
-    ref.invalidate(activeRecordsStreamProvider);
-    ref.invalidate(activeAssetsStreamProvider);
-    ref.invalidate(dashboardRecordsStreamProvider);
+  void _invalidateAssetProviders(ProviderContainer container, String recordId) {
+    container.invalidate(recordCustomFieldsProvider(recordId));
+    container.invalidate(activeRecordsStreamProvider);
+    container.invalidate(activeAssetsStreamProvider);
+    container.invalidate(dashboardRecordsStreamProvider);
+    container.invalidate(activeTasksStreamProvider);
+    container.invalidate(dashboardTasksStreamProvider);
   }
 
   Future<void> _submit() async {
     if (_isSubmitting || !_formKey.currentState!.validate()) return;
+
+    final container = ProviderScope.containerOf(context, listen: false);
+    final expenseRepo = container.read(expenseRepositoryProvider);
+    final recordRepo = container.read(recordRepositoryProvider);
 
     setState(() {
       _isSubmitting = true;
@@ -378,19 +384,17 @@ class _EditAssetSheetState extends ConsumerState<EditAssetSheet> {
 
     try {
       final latestMaintenanceLog = _isVehicle
-          ? await ref
-              .read(expenseRepositoryProvider)
-              .getLatestMaintenanceAnchor(widget.item.record.id)
+          ? await expenseRepo.getLatestMaintenanceAnchor(widget.item.record.id)
           : null;
       final updated = _buildUpdatedRecordAndAsset(
         latestMaintenanceLog: latestMaintenanceLog,
       );
-      await ref.read(recordRepositoryProvider).updateAssetRecord(
-            record: updated.record,
-            asset: updated.asset,
-            customFields: _buildCustomFieldsMap(),
-          );
-      _invalidateAssetProviders(updated.record.id);
+      await recordRepo.updateAssetRecord(
+        record: updated.record,
+        asset: updated.asset,
+        customFields: _buildCustomFieldsMap(),
+      );
+      _invalidateAssetProviders(container, updated.record.id);
 
       if (mounted) {
         Navigator.of(context).pop(true);
@@ -683,6 +687,14 @@ class _EditAssetSheetState extends ConsumerState<EditAssetSheet> {
     );
   }
 
+  String? _odometerDecreaseHelperText() {
+    final savedOdometer = widget.item.asset?.odometerReading;
+    if (!_isVehicle || savedOdometer == null) return null;
+    final entered = int.tryParse(_odometerController.text.trim());
+    if (entered == null || entered >= savedOdometer) return null;
+    return 'Lower than saved odometer ($savedOdometer km) — double-check before saving.';
+  }
+
   Widget _buildVehicleFields(BuildContext context) {
     final pmsOptions = <int?>[
       ..._defaultPmsMonths,
@@ -727,9 +739,12 @@ class _EditAssetSheetState extends ConsumerState<EditAssetSheet> {
             controller: _odometerController,
             keyboardType: TextInputType.number,
             inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-            decoration: const InputDecoration(
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(
               labelText: 'Current Odometer (km)',
               hintText: 'e.g. 12500',
+              helperText: _odometerDecreaseHelperText(),
+              helperMaxLines: 2,
             ),
             validator: (val) {
               if (val == null || val.trim().isEmpty) return null;

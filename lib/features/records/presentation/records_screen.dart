@@ -2581,10 +2581,17 @@ String _formatWholeNumber(int value) {
   return s.replaceAll(_wholeThousandsPattern, ',');
 }
 
-class AssetDetailSheet extends ConsumerWidget {
+class AssetDetailSheet extends ConsumerStatefulWidget {
   final RecordWithAsset item;
 
   const AssetDetailSheet({super.key, required this.item});
+
+  @override
+  ConsumerState<AssetDetailSheet> createState() => _AssetDetailSheetState();
+}
+
+class _AssetDetailSheetState extends ConsumerState<AssetDetailSheet> {
+  bool _isPreparingDelete = false;
 
   String _formatPmsInterval(int? distanceKm, int? months) {
     final parts = <String>[];
@@ -2643,10 +2650,10 @@ class AssetDetailSheet extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final liveRecords = ref.watch(dashboardRecordsStreamProvider).asData?.value;
     final currentItem =
-        liveRecords?.where((r) => r.record.id == item.record.id).firstOrNull ?? item;
+        liveRecords?.where((r) => r.record.id == widget.item.record.id).firstOrNull ?? widget.item;
     final record = currentItem.record;
     final asset = currentItem.asset;
     final totalExpensesAsync = ref.watch(assetTotalExpensesByCurrencyProvider(record.id));
@@ -2900,7 +2907,7 @@ class AssetDetailSheet extends ConsumerWidget {
                   foregroundColor: AppColors.statusDangerText,
                   side: const BorderSide(color: AppColors.statusDangerStroke),
                 ),
-                onPressed: () => _confirmSoftDelete(context, ref, record.id, record.title),
+                onPressed: _isPreparingDelete ? null : () => _confirmSoftDelete(record),
                 icon: const Icon(Icons.delete_outline),
                 label: const Text('Move to Trash'),
               ),
@@ -2975,59 +2982,172 @@ class AssetDetailSheet extends ConsumerWidget {
     );
   }
 
-  void _confirmSoftDelete(BuildContext context, WidgetRef ref, String recordId, String title) {
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: Theme.of(ctx).dialogTheme.backgroundColor ?? Theme.of(ctx).cardColor,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppTheme.sheetRadius),
-          side: BorderSide(color: Theme.of(ctx).colorScheme.outline),
-        ),
-        title: const Text('Move to Trash?', style: AppTypography.cardTitle),
-        content: Text(
-          'Are you sure you want to remove "$title"? You can restore it later from your settings archive.',
-          style: AppTypography.bodyPrimary,
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
+  Future<void> _confirmSoftDelete(Record record) async {
+    if (_isPreparingDelete) return;
+    setState(() => _isPreparingDelete = true);
+
+    final container = ProviderScope.containerOf(context, listen: false);
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final recordRepo = ref.read(recordRepositoryProvider);
+    final taskRepo = ref.read(taskRepositoryProvider);
+    final billRepo = ref.read(billRepositoryProvider);
+
+    var linkedPendingTasks = const <RecordWithTask>[];
+    var linkedAutoLogBills = const <RecordWithBill>[];
+    try {
+      if (record.recordType == 'asset') {
+        try {
+          linkedPendingTasks = await taskRepo.getTasksByWorkspace(
+            record.workspaceId,
+            statusFilter: 'pending',
+            assetRecordId: record.id,
+          );
+          final allBills = await billRepo.watchBillsByWorkspace(record.workspaceId).first;
+          linkedAutoLogBills = allBills
+              .where(
+                (b) =>
+                    b.bill.linkedAssetRecordId == record.id &&
+                    b.bill.autoLogPayment &&
+                    (b.bill.paymentStatus == 'unpaid' || b.bill.paymentStatus == 'overdue'),
+              )
+              .toList();
+        } catch (e) {
+          debugPrint('Failed to inspect linked records before asset delete: $e');
+          messenger?.showSnackBar(
+            SnackBar(
+              content: Text('Failed to check linked tasks and bills: $e'),
               backgroundColor: AppColors.statusDangerStroke,
-              minimumSize: const Size(120, 44),
             ),
-            onPressed: () async {
-              final messenger = ScaffoldMessenger.of(context);
-              Navigator.of(ctx).pop(); // Close dialog
-              Navigator.of(context).pop(); // Close detail sheet
+          );
+          return;
+        }
+      }
 
-              try {
-                final repo = ref.read(recordRepositoryProvider);
-                await repo.softDeleteRecord(recordId);
+      if (!mounted) return;
 
-                messenger.showSnackBar(
-                  SnackBar(
-                    content: Text('Moved "$title" to trash'),
-                    backgroundColor: AppColors.brandPrimary,
-                  ),
-                );
-              } catch (e) {
-                messenger.showSnackBar(
-                  SnackBar(
-                    content: Text('Failed to delete record: $e'),
-                    backgroundColor: AppColors.statusDangerStroke,
-                  ),
-                );
-              }
-            },
-            child: const Text('Move to Trash'),
+      var cancelTasks = true;
+      var pauseBills = true;
+      var isConfirming = false;
+
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDialogState) => AlertDialog(
+            backgroundColor: Theme.of(ctx).dialogTheme.backgroundColor ?? Theme.of(ctx).cardColor,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(AppTheme.sheetRadius),
+              side: BorderSide(color: Theme.of(ctx).colorScheme.outline),
+            ),
+            title: const Text('Move to Trash?', style: AppTypography.cardTitle),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Are you sure you want to remove "${record.title}"? You can restore it later from your settings archive.',
+                  style: AppTypography.bodyPrimary,
+                ),
+                if (linkedPendingTasks.isNotEmpty || linkedAutoLogBills.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  if (linkedPendingTasks.isNotEmpty)
+                    CheckboxListTile(
+                      key: const Key('asset_delete_cancel_tasks_checkbox'),
+                      value: cancelTasks,
+                      onChanged: isConfirming
+                          ? null
+                          : (val) => setDialogState(() => cancelTasks = val ?? false),
+                      controlAffinity: ListTileControlAffinity.leading,
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      title: Text(
+                        'Cancel ${linkedPendingTasks.length} pending linked '
+                        '${linkedPendingTasks.length == 1 ? 'task' : 'tasks'}',
+                        style: AppTypography.bodySecondary,
+                      ),
+                    ),
+                  if (linkedAutoLogBills.isNotEmpty)
+                    CheckboxListTile(
+                      key: const Key('asset_delete_pause_bills_checkbox'),
+                      value: pauseBills,
+                      onChanged: isConfirming
+                          ? null
+                          : (val) => setDialogState(() => pauseBills = val ?? false),
+                      controlAffinity: ListTileControlAffinity.leading,
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      title: Text(
+                        'Pause ${linkedAutoLogBills.length} auto-logging linked '
+                        '${linkedAutoLogBills.length == 1 ? 'bill' : 'bills'}',
+                        style: AppTypography.bodySecondary,
+                      ),
+                    ),
+                ],
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: isConfirming ? null : () => Navigator.of(ctx).pop(),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.statusDangerStroke,
+                  minimumSize: const Size(120, 44),
+                ),
+                onPressed: isConfirming
+                    ? null
+                    : () async {
+                        if (isConfirming) return;
+                        setDialogState(() => isConfirming = true);
+                        Navigator.of(ctx).pop(); // Close dialog
+                        if (mounted && Navigator.of(context).canPop()) {
+                          Navigator.of(context).pop(); // Close detail sheet
+                        }
+
+                        try {
+                          await recordRepo.softDeleteRecord(
+                            record.id,
+                            cancelLinkedPendingTasks: cancelTasks && linkedPendingTasks.isNotEmpty,
+                            pauseLinkedAutoLogBills: pauseBills && linkedAutoLogBills.isNotEmpty,
+                          );
+
+                          container.invalidate(activeRecordsStreamProvider);
+                          container.invalidate(dashboardRecordsStreamProvider);
+                          container.invalidate(activeAssetsStreamProvider);
+                          container.invalidate(activeTasksStreamProvider);
+                          container.invalidate(dashboardTasksStreamProvider);
+                          container.invalidate(activeBillsStreamProvider);
+                          container.invalidate(dashboardBillsStreamProvider);
+                          container.invalidate(upcomingBillsStreamProvider);
+                          container.invalidate(workspaceTotalUnpaidBillsProvider);
+                          container.invalidate(workspaceTotalUnpaidBillsByCurrencyProvider);
+
+                          messenger?.showSnackBar(
+                            SnackBar(
+                              content: Text('Moved "${record.title}" to trash'),
+                              backgroundColor: AppColors.brandPrimary,
+                            ),
+                          );
+                        } catch (e) {
+                          messenger?.showSnackBar(
+                            SnackBar(
+                              content: Text('Failed to delete record: $e'),
+                              backgroundColor: AppColors.statusDangerStroke,
+                            ),
+                          );
+                        }
+                      },
+                child: const Text('Move to Trash'),
+              ),
+            ],
           ),
-        ],
-      ),
-    );
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isPreparingDelete = false);
+      }
+    }
   }
 }
 

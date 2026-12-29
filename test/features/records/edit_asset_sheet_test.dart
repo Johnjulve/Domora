@@ -3,6 +3,7 @@ import 'package:domora/core/database/app_database.dart';
 import 'package:domora/core/providers/database_providers.dart';
 import 'package:domora/core/theme/app_theme.dart';
 import 'package:domora/features/bills/data/bill_repository_impl.dart';
+import 'package:domora/features/bills/domain/bill_item.dart';
 import 'package:domora/features/categories/data/category_repository_impl.dart';
 import 'package:domora/features/expenses/data/expense_repository_impl.dart';
 import 'package:domora/features/expenses/domain/expense_item.dart';
@@ -11,9 +12,10 @@ import 'package:domora/features/records/domain/record.dart';
 import 'package:domora/features/records/presentation/records_screen.dart';
 import 'package:domora/features/records/presentation/widgets/edit_asset_sheet.dart';
 import 'package:domora/features/tasks/data/task_repository_impl.dart';
+import 'package:domora/features/tasks/domain/task_item.dart';
 import 'package:domora/features/vault/data/document_repository_impl.dart';
 import 'package:domora/features/workspaces/data/workspace_repository_impl.dart';
-import 'package:drift/drift.dart' hide isNotNull, isNull;
+import 'package:drift/drift.dart' hide Column, isNotNull, isNull;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -851,6 +853,336 @@ void main() {
           expect(saveBtn.style?.backgroundColor?.resolve({}), equals(expectedScheme.primary));
           expect(saveBtn.style?.foregroundColor?.resolve({}), equals(expectedScheme.onPrimary));
         }
+
+        await flush(tester);
+      },
+    );
+
+    testWidgets(
+      'editing vehicle PMS distance/time in EditAssetSheet updates pending Next PMS task and refreshes activeTasksStreamProvider',
+      (tester) async {
+        tester.view.physicalSize = const Size(430, 932);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() => tester.view.resetPhysicalSize());
+
+        final createdAt = DateTime.utc(2025, 12, 1);
+        final logDate = DateTime(2025, 10, 8);
+        final initialDue = DateTime.utc(2026, 4, 8);
+        final created = await recordRepo.createAssetRecord(
+          record: Record(
+            id: 'veh-pms-ui-sync',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            categoryId: 'cat-vehicles',
+            recordType: 'asset',
+            title: 'Honda ADV 160',
+            createdAt: createdAt,
+            updatedAt: createdAt,
+          ),
+          asset: Asset(
+            recordId: 'veh-pms-ui-sync',
+            brand: 'Honda',
+            model: 'ADV 160',
+            condition: 'Good',
+            odometerReading: 1500,
+            pmsDistanceIntervalKm: 1000,
+            pmsTimeIntervalMonths: 6,
+            nextPmsOdometerTarget: 1729,
+            nextPmsDueDate: initialDue,
+          ),
+        );
+        await expenseRepo.createExpenseRecord(
+          record: Record(
+            id: 'exp-pms-ui-sync',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'expense',
+            title: '1st PMS',
+            createdAt: logDate.toUtc(),
+            updatedAt: logDate.toUtc(),
+          ),
+          expense: ExpenseItem(
+            recordId: 'exp-pms-ui-sync',
+            amountMinor: 85000,
+            transactionDate: logDate,
+            expenseCategory: ExpenseCategory.maintenance.value,
+            linkedAssetRecordId: 'veh-pms-ui-sync',
+            odometerReading: 729,
+          ),
+        );
+        await taskRepo.createTaskRecord(
+          record: Record(
+            id: 'task-pms-ui-sync',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'task',
+            title: 'Next PMS (1729 km) - Honda ADV 160',
+            createdAt: createdAt,
+            updatedAt: createdAt,
+          ),
+          task: TaskItem(
+            recordId: 'task-pms-ui-sync',
+            dueDate: initialDue,
+            status: 'pending',
+            taskKind: TaskItem.pmsKind,
+            assetRecordId: 'veh-pms-ui-sync',
+          ),
+        );
+
+        await tester.pumpWidget(
+          buildApp(
+            Scaffold(
+              body: Column(
+                children: [
+                  Consumer(
+                    builder: (context, ref, _) {
+                      final tasks = ref.watch(activeTasksStreamProvider).asData?.value ?? const [];
+                      final title = tasks.isEmpty ? 'no-task' : tasks.first.record.title;
+                      return Text(title, key: const Key('live_pms_task_title'));
+                    },
+                  ),
+                  Expanded(child: AssetDetailSheet(item: created)),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          tester.widget<Text>(find.byKey(const Key('live_pms_task_title'))).data,
+          'Next PMS (1729 km) - Honda ADV 160',
+        );
+
+        await tester.tap(find.byKey(const Key('edit_asset_button')));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('edit_asset_pms_distance_field')),
+          '1500',
+        );
+        await tester.ensureVisible(find.byKey(const Key('edit_asset_pms_time_dropdown')));
+        await tester.tap(find.byKey(const Key('edit_asset_pms_time_dropdown')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('3 months').last);
+        await tester.pumpAndSettle();
+
+        await tester.ensureVisible(find.byKey(const Key('edit_asset_save_button')));
+        await tester.tap(find.byKey(const Key('edit_asset_save_button')));
+        await tester.pumpAndSettle();
+
+        final tasks = await taskRepo.getTasksByWorkspace(
+          AppConstants.defaultWorkspaceId,
+          statusFilter: 'pending',
+          assetRecordId: 'veh-pms-ui-sync',
+        );
+        expect(tasks, hasLength(1));
+        expect(tasks.single.record.title, 'Next PMS (2229 km) - Honda ADV 160');
+        expect(tasks.single.task.dueDate?.toLocal(), DateTime(2026, 1, 8));
+
+        expect(
+          tester.widget<Text>(find.byKey(const Key('live_pms_task_title'))).data,
+          'Next PMS (2229 km) - Honda ADV 160',
+        );
+
+        await flush(tester);
+      },
+    );
+
+    testWidgets(
+      'deleting an asset via AssetDetailSheet shows linked task/bill guardrail checkboxes and applies selected actions',
+      (tester) async {
+        tester.view.physicalSize = const Size(430, 932);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() => tester.view.resetPhysicalSize());
+
+        final now = DateTime.utc(2026, 5, 1);
+        final created = await recordRepo.createAssetRecord(
+          record: Record(
+            id: 'asset-del-dialog-1',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            categoryId: 'cat-vehicles',
+            recordType: 'asset',
+            title: 'Yamaha NMAX',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          asset: const Asset(
+            recordId: 'asset-del-dialog-1',
+            brand: 'Yamaha',
+            model: 'NMAX',
+            condition: 'Good',
+          ),
+        );
+
+        await taskRepo.createTaskRecord(
+          record: Record(
+            id: 'task-del-dialog-1',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'task',
+            title: 'Change Engine Oil',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          task: const TaskItem(
+            recordId: 'task-del-dialog-1',
+            status: 'pending',
+            assetRecordId: 'asset-del-dialog-1',
+          ),
+        );
+
+        await billRepo.createBillRecord(
+          record: Record(
+            id: 'bill-del-dialog-1',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'bill',
+            title: 'Motorcycle Insurance',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          bill: BillItem(
+            recordId: 'bill-del-dialog-1',
+            amountDueMinor: 180000,
+            dueDate: DateTime.utc(2026, 6, 1),
+            paymentStatus: 'unpaid',
+            recurrenceCycle: 'monthly',
+            autoLogPayment: true,
+            linkedAssetRecordId: 'asset-del-dialog-1',
+          ),
+        );
+
+        await tester.pumpWidget(
+          buildApp(Scaffold(body: AssetDetailSheet(item: created))),
+        );
+        await tester.pumpAndSettle();
+
+        final moveToTrashBtn = find.text('Move to Trash');
+        await tester.ensureVisible(moveToTrashBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(moveToTrashBtn);
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Move to Trash?'), findsOneWidget);
+
+        final taskCheckboxFinder = find.byKey(const Key('asset_delete_cancel_tasks_checkbox'));
+        final billCheckboxFinder = find.byKey(const Key('asset_delete_pause_bills_checkbox'));
+        expect(taskCheckboxFinder, findsOneWidget);
+        expect(billCheckboxFinder, findsOneWidget);
+        expect(find.text('Cancel 1 pending linked task'), findsOneWidget);
+        expect(find.text('Pause 1 auto-logging linked bill'), findsOneWidget);
+
+        expect(tester.widget<CheckboxListTile>(taskCheckboxFinder).value, isTrue);
+        expect(tester.widget<CheckboxListTile>(billCheckboxFinder).value, isTrue);
+
+        // Confirm Move to Trash inside AlertDialog
+        await tester.tap(find.widgetWithText(ElevatedButton, 'Move to Trash'));
+        await tester.pumpAndSettle();
+
+        expect(await recordRepo.getRecordWithAsset('asset-del-dialog-1'), isNull);
+
+        final taskRow = await (db.select(db.tasks)
+              ..where((t) => t.recordId.equals('task-del-dialog-1')))
+            .getSingle();
+        expect(taskRow.status, 'cancelled');
+
+        final billRow = await (db.select(db.bills)
+              ..where((b) => b.recordId.equals('bill-del-dialog-1')))
+            .getSingle();
+        expect(billRow.paymentStatus, 'paused');
+        expect(billRow.autoLogPayment, isFalse);
+
+        await flush(tester);
+      },
+    );
+
+    testWidgets(
+      'unchecking linked task guardrail in AssetDetailSheet delete dialog keeps task pending while pausing auto-log bill',
+      (tester) async {
+        tester.view.physicalSize = const Size(430, 932);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() => tester.view.resetPhysicalSize());
+
+        final now = DateTime.utc(2026, 5, 1);
+        final created = await recordRepo.createAssetRecord(
+          record: Record(
+            id: 'asset-del-dialog-2',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            categoryId: 'cat-vehicles',
+            recordType: 'asset',
+            title: 'Honda Click 160',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          asset: const Asset(recordId: 'asset-del-dialog-2', brand: 'Honda'),
+        );
+
+        await taskRepo.createTaskRecord(
+          record: Record(
+            id: 'task-del-dialog-2',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'task',
+            title: 'Renew LTO Registration',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          task: const TaskItem(
+            recordId: 'task-del-dialog-2',
+            status: 'pending',
+            assetRecordId: 'asset-del-dialog-2',
+          ),
+        );
+
+        await billRepo.createBillRecord(
+          record: Record(
+            id: 'bill-del-dialog-2',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'bill',
+            title: 'Scooter Parking Subscription',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          bill: BillItem(
+            recordId: 'bill-del-dialog-2',
+            amountDueMinor: 120000,
+            dueDate: DateTime.utc(2026, 6, 1),
+            paymentStatus: 'unpaid',
+            recurrenceCycle: 'monthly',
+            autoLogPayment: true,
+            linkedAssetRecordId: 'asset-del-dialog-2',
+          ),
+        );
+
+        await tester.pumpWidget(
+          buildApp(Scaffold(body: AssetDetailSheet(item: created))),
+        );
+        await tester.pumpAndSettle();
+
+        final moveToTrashBtn = find.text('Move to Trash');
+        await tester.ensureVisible(moveToTrashBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(moveToTrashBtn);
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+        await tester.pumpAndSettle();
+
+        // Uncheck cancel-tasks checkbox, leave pause-bills checked
+        final taskCheckboxFinder = find.byKey(const Key('asset_delete_cancel_tasks_checkbox'));
+        await tester.tap(taskCheckboxFinder);
+        await tester.pumpAndSettle();
+        expect(tester.widget<CheckboxListTile>(taskCheckboxFinder).value, isFalse);
+
+        await tester.tap(find.widgetWithText(ElevatedButton, 'Move to Trash'));
+        await tester.pumpAndSettle();
+
+        expect(await recordRepo.getRecordWithAsset('asset-del-dialog-2'), isNull);
+
+        final taskRow = await (db.select(db.tasks)
+              ..where((t) => t.recordId.equals('task-del-dialog-2')))
+            .getSingle();
+        expect(taskRow.status, 'pending');
+
+        final billRow = await (db.select(db.bills)
+              ..where((b) => b.recordId.equals('bill-del-dialog-2')))
+            .getSingle();
+        expect(billRow.paymentStatus, 'paused');
+        expect(billRow.autoLogPayment, isFalse);
 
         await flush(tester);
       },

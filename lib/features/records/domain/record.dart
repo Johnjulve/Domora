@@ -460,7 +460,15 @@ abstract class RecordRepository {
   });
 
   /// Soft deletes a record by setting its `deletedAt` timestamp.
-  Future<void> softDeleteRecord(String recordId);
+  ///
+  /// When deleting an asset, optional guardrails can atomically cancel linked
+  /// active pending/in-progress tasks and/or pause linked active unpaid/overdue
+  /// auto-logging bills within the same transaction.
+  Future<void> softDeleteRecord(
+    String recordId, {
+    bool cancelLinkedPendingTasks = false,
+    bool pauseLinkedAutoLogBills = false,
+  });
 
   /// Retrieves or creates a custom field definition for a given workspace and optional category.
   Future<FieldDefinition> getOrCreateFieldDefinition({

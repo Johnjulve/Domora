@@ -2,6 +2,7 @@ import 'package:drift/drift.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../../core/database/app_database.dart';
+import '../../tasks/domain/task_item.dart';
 import '../domain/record.dart';
 
 /// Drift-backed implementation of [RecordRepository].
@@ -198,6 +199,10 @@ class RecordRepositoryImpl implements RecordRepository {
         );
       }
 
+      final existingAssetRow = await (_db.select(_db.assets)
+            ..where((a) => a.recordId.equals(record.id)))
+          .getSingleOrNull();
+
       final now = DateTime.now().toUtc();
 
       // Update only editable Record attributes; preserve locked categoryId & recordType.
@@ -243,7 +248,83 @@ class RecordRepositoryImpl implements RecordRepository {
           now: now,
         );
       }
+
+      if (asset.nextPmsOdometerTarget != null ||
+          asset.nextPmsDueDate != null ||
+          existingAssetRow?.nextPmsDueDate != null) {
+        await _syncPendingPmsTasksInternal(
+          workspaceId: existingRecord.workspaceId,
+          assetRecordId: record.id,
+          assetTitle: record.title,
+          nextPmsOdometerTarget: asset.nextPmsOdometerTarget,
+          nextPmsDueDate: asset.nextPmsDueDate,
+          previousNextPmsDueDate: existingAssetRow?.nextPmsDueDate,
+          now: now,
+        );
+      }
     });
+  }
+
+  static int? _toEpochSeconds(DateTime? value) =>
+      value == null ? null : value.toUtc().millisecondsSinceEpoch ~/ 1000;
+
+  Future<void> _syncPendingPmsTasksInternal({
+    required String workspaceId,
+    required String assetRecordId,
+    required String assetTitle,
+    required int? nextPmsOdometerTarget,
+    required DateTime? nextPmsDueDate,
+    required DateTime? previousNextPmsDueDate,
+    required DateTime now,
+  }) async {
+    final pendingPmsRows = await (_db.select(_db.records).join([
+      innerJoin(_db.tasks, _db.tasks.recordId.equalsExp(_db.records.id)),
+    ])
+          ..where(
+            _db.records.recordType.equals('task') &
+                _db.records.deletedAt.isNull() &
+                _db.records.workspaceId.equals(workspaceId) &
+                _db.tasks.assetRecordId.equals(assetRecordId) &
+                _db.tasks.taskKind.equals(TaskItem.pmsKind) &
+                _db.tasks.status.isIn(const ['pending', 'in_progress']),
+          ))
+        .get();
+
+    if (pendingPmsRows.isEmpty) return;
+
+    final targetDueDate = nextPmsDueDate?.toUtc();
+    final targetDueSeconds = _toEpochSeconds(targetDueDate);
+    final shouldSyncDueDate = targetDueDate != null || previousNextPmsDueDate != null;
+
+    for (final row in pendingPmsRows) {
+      final taskRecord = row.readTable(_db.records);
+      final taskRow = row.readTable(_db.tasks);
+
+      final targetTitle =
+          taskRecord.title.startsWith('Next PMS') && nextPmsOdometerTarget != null
+              ? 'Next PMS ($nextPmsOdometerTarget km) - $assetTitle'
+              : taskRecord.title;
+
+      final dueDateChanged =
+          shouldSyncDueDate && _toEpochSeconds(taskRow.dueDate) != targetDueSeconds;
+      final titleChanged = taskRecord.title != targetTitle;
+      if (!dueDateChanged && !titleChanged) continue;
+
+      if (dueDateChanged) {
+        await (_db.update(_db.tasks)..where((t) => t.recordId.equals(taskRecord.id))).write(
+          TasksCompanion(dueDate: Value(targetDueDate)),
+        );
+      }
+
+      await (_db.update(_db.records)
+            ..where((r) => r.id.equals(taskRecord.id) & r.deletedAt.isNull()))
+          .write(
+        RecordsCompanion(
+          title: titleChanged ? Value(targetTitle) : const Value.absent(),
+          updatedAt: Value(now),
+        ),
+      );
+    }
   }
 
   Future<String> _upsertCustomFieldValueInternal({
@@ -326,14 +407,104 @@ class RecordRepositoryImpl implements RecordRepository {
   }
 
   @override
-  Future<void> softDeleteRecord(String recordId) async {
-    final now = DateTime.now().toUtc();
-    await (_db.update(_db.records)..where((r) => r.id.equals(recordId))).write(
-      RecordsCompanion(
-        deletedAt: Value(now),
-        updatedAt: Value(now),
+  Future<void> softDeleteRecord(
+    String recordId, {
+    bool cancelLinkedPendingTasks = false,
+    bool pauseLinkedAutoLogBills = false,
+  }) async {
+    await _db.transaction(() async {
+      final activeRecord = await (_db.select(_db.records)
+            ..where((r) => r.id.equals(recordId) & r.deletedAt.isNull()))
+          .getSingleOrNull();
+      if (activeRecord == null) return;
+
+      final now = DateTime.now().toUtc();
+      await (_db.update(_db.records)..where((r) => r.id.equals(recordId))).write(
+        RecordsCompanion(
+          deletedAt: Value(now),
+          updatedAt: Value(now),
+        ),
+      );
+
+      if (activeRecord.recordType != 'asset') return;
+
+      if (cancelLinkedPendingTasks) {
+        await _cancelLinkedPendingTasksInternal(
+          workspaceId: activeRecord.workspaceId,
+          assetRecordId: recordId,
+          now: now,
+        );
+      }
+
+      if (pauseLinkedAutoLogBills) {
+        await _pauseLinkedAutoLogBillsInternal(
+          workspaceId: activeRecord.workspaceId,
+          assetRecordId: recordId,
+          now: now,
+        );
+      }
+    });
+  }
+
+  Future<void> _cancelLinkedPendingTasksInternal({
+    required String workspaceId,
+    required String assetRecordId,
+    required DateTime now,
+  }) async {
+    final linkedTaskRows = await (_db.select(_db.tasks).join([
+      innerJoin(_db.records, _db.records.id.equalsExp(_db.tasks.recordId)),
+    ])
+          ..where(
+            _db.records.recordType.equals('task') &
+                _db.records.deletedAt.isNull() &
+                _db.records.workspaceId.equals(workspaceId) &
+                _db.tasks.assetRecordId.equals(assetRecordId) &
+                _db.tasks.status.isIn(const ['pending', 'in_progress']),
+          ))
+        .get();
+
+    if (linkedTaskRows.isEmpty) return;
+
+    final taskIds =
+        linkedTaskRows.map((row) => row.readTable(_db.tasks).recordId).toList();
+    await (_db.update(_db.tasks)..where((t) => t.recordId.isIn(taskIds)))
+        .write(const TasksCompanion(status: Value('cancelled')));
+    await (_db.update(_db.records)
+          ..where((r) => r.id.isIn(taskIds) & r.deletedAt.isNull()))
+        .write(RecordsCompanion(updatedAt: Value(now)));
+  }
+
+  Future<void> _pauseLinkedAutoLogBillsInternal({
+    required String workspaceId,
+    required String assetRecordId,
+    required DateTime now,
+  }) async {
+    final linkedBillRows = await (_db.select(_db.bills).join([
+      innerJoin(_db.records, _db.records.id.equalsExp(_db.bills.recordId)),
+    ])
+          ..where(
+            _db.records.recordType.equals('bill') &
+                _db.records.deletedAt.isNull() &
+                _db.records.workspaceId.equals(workspaceId) &
+                _db.bills.linkedAssetRecordId.equals(assetRecordId) &
+                _db.bills.autoLogPayment.equals(true) &
+                _db.bills.paymentStatus.isIn(const ['unpaid', 'overdue']),
+          ))
+        .get();
+
+    if (linkedBillRows.isEmpty) return;
+
+    final billIds =
+        linkedBillRows.map((row) => row.readTable(_db.bills).recordId).toList();
+    await (_db.update(_db.bills)..where((b) => b.recordId.isIn(billIds))).write(
+      const BillsCompanion(
+        paymentStatus: Value('paused'),
+        autoLogPayment: Value(false),
       ),
     );
+    await (_db.update(_db.records)
+          ..where((r) => r.id.isIn(billIds) & r.deletedAt.isNull()))
+        .write(RecordsCompanion(updatedAt: Value(now)));
   }
 
   @override

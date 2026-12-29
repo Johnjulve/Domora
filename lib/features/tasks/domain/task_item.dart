@@ -74,6 +74,88 @@ enum TaskStatus {
 class TaskItem {
   static const String pmsKind = 'pms';
 
+  /// Advances [anchor] by one recurrence period according to [recurrenceRule].
+  ///
+  /// Supports `'daily'`, `'weekly'`, `'monthly'`, `'quarterly'`,
+  /// `'semi_annual'`, and `'yearly'` (case-insensitive, whitespace-trimmed).
+  /// Clamps end-of-month dates (e.g. Jan 31 -> Feb 28/29; Aug 31 -> Feb 28/29;
+  /// Feb 29 -> Feb 28) and preserves [anchor.isUtc] and time-of-day components.
+  /// Returns `null` for `null`, empty, `'none'`, or unsupported rules.
+  static DateTime? advanceRecurrenceDate(DateTime anchor, String? recurrenceRule) {
+    final normalized = recurrenceRule?.trim().toLowerCase();
+    if (normalized == null || normalized.isEmpty || normalized == 'none') {
+      return null;
+    }
+
+    switch (normalized) {
+      case 'daily':
+        return _buildDate(
+          anchor.isUtc,
+          anchor.year,
+          anchor.month,
+          anchor.day + 1,
+          anchor,
+        );
+      case 'weekly':
+        return _buildDate(
+          anchor.isUtc,
+          anchor.year,
+          anchor.month,
+          anchor.day + 7,
+          anchor,
+        );
+      case 'monthly':
+        return _addMonthsClamped(anchor, 1);
+      case 'quarterly':
+        return _addMonthsClamped(anchor, 3);
+      case 'semi_annual':
+        return _addMonthsClamped(anchor, 6);
+      case 'yearly':
+        return _addMonthsClamped(anchor, 12);
+      default:
+        return null;
+    }
+  }
+
+  static DateTime _addMonthsClamped(DateTime anchor, int months) {
+    final zeroBasedMonth = (anchor.month - 1) + months;
+    final targetYear = anchor.year + (zeroBasedMonth ~/ 12);
+    final targetMonth = (zeroBasedMonth % 12) + 1;
+    final maxDays = DateTime.utc(targetYear, targetMonth + 1, 0).day;
+    final targetDay = anchor.day > maxDays ? maxDays : anchor.day;
+    return _buildDate(anchor.isUtc, targetYear, targetMonth, targetDay, anchor);
+  }
+
+  static DateTime _buildDate(
+    bool isUtc,
+    int year,
+    int month,
+    int day,
+    DateTime template,
+  ) {
+    return isUtc
+        ? DateTime.utc(
+            year,
+            month,
+            day,
+            template.hour,
+            template.minute,
+            template.second,
+            template.millisecond,
+            template.microsecond,
+          )
+        : DateTime(
+            year,
+            month,
+            day,
+            template.hour,
+            template.minute,
+            template.second,
+            template.millisecond,
+            template.microsecond,
+          );
+  }
+
   final String recordId;
   final DateTime? dueDate;
   final String priority; // 'low', 'medium', 'high', 'urgent'
