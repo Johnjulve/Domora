@@ -8,6 +8,8 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/utils/currency_formatter.dart';
+import '../../bills/domain/bill_item.dart';
+import '../../bills/presentation/add_bill_sheet.dart';
 import '../../categories/domain/category.dart';
 import '../../records/domain/record.dart';
 import '../../records/presentation/widgets/asset_picker_sheet.dart';
@@ -57,6 +59,7 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
   late DateTime _transactionDate;
   String? _paymentMethod = 'card';
   String? _selectedAssetRecordId;
+  String? _selectedBillRecordId;
   bool _isMoreDetailsExpanded = false;
   bool _isSubmitting = false;
 
@@ -82,6 +85,10 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
       widget.prioritizeAssetLink ||
       widget.initialAssetRecordId != null ||
       _expenseCategory == ExpenseCategory.maintenance.value;
+
+  bool get _isBillRelatedCategory =>
+      _expenseCategory == ExpenseCategory.utility.value ||
+      _expenseCategory == ExpenseCategory.subscription.value;
 
   String? _matchBuiltInExpenseSubCategoryId(ExpenseCategory cat, List<Category> subCategories) {
     final valueLower = cat.value.toLowerCase();
@@ -123,6 +130,7 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
       final normalized = sub.name.trim().toLowerCase();
       if (normalized.isEmpty || seenNormalized.contains(normalized)) continue;
       if (sub.id == 'cat-sub-general-expense' && normalized == 'general expense') continue;
+      if (sub.id == 'cat-sub-bill' && normalized == 'bill') continue;
       seenNormalized.add(normalized);
       options.add(
         _ExpenseCategoryOption(
@@ -207,6 +215,7 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
   Future<void> _submit(
     List<RecordWithAsset> activeAssets,
     List<_ExpenseCategoryOption> categoryOptions,
+    List<RecordWithBill> eligibleBills,
   ) async {
     if (!_formKey.currentState!.validate()) return;
 
@@ -224,6 +233,72 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
       if (mounted) setState(() => _isSubmitting = false);
       return;
     }
+
+    final selectedBill = _selectedBillRecordId == null
+        ? null
+        : eligibleBills.where((b) => b.record.id == _selectedBillRecordId).firstOrNull;
+    if (selectedBill != null) {
+      try {
+        await ref.read(billRepositoryProvider).markBillAsPaid(
+              billRecordId: selectedBill.record.id,
+              paidAt: DateTime.utc(
+                _transactionDate.year,
+                _transactionDate.month,
+                _transactionDate.day,
+              ),
+              paymentMethod: _paymentMethod,
+              amountMinor: amountMinor,
+              expenseTitle: title,
+              expenseDescription: notes.isNotEmpty ? notes : null,
+              linkedAssetRecordId: _selectedAssetRecordId,
+              allowAdditionalPaymentWhenPaid: true,
+            );
+        ref.invalidate(activeRecordsStreamProvider);
+        ref.invalidate(dashboardRecordsStreamProvider);
+        ref.invalidate(activeBillsStreamProvider);
+        ref.invalidate(dashboardBillsStreamProvider);
+        ref.invalidate(upcomingBillsStreamProvider);
+        ref.invalidate(workspaceTotalUnpaidBillsProvider);
+        ref.invalidate(workspaceTotalUnpaidBillsByCurrencyProvider);
+        ref.invalidate(activeExpensesStreamProvider);
+        ref.invalidate(dashboardExpensesStreamProvider);
+        ref.invalidate(workspaceTotalExpensesProvider);
+        ref.invalidate(workspaceTotalExpensesByCurrencyProvider);
+        ref.invalidate(billPaymentHistoryStreamProvider(selectedBill.record.id));
+        final effectiveAssetId =
+            _selectedAssetRecordId ?? selectedBill.bill.linkedAssetRecordId;
+        if (effectiveAssetId != null) {
+          ref.invalidate(assetExpensesStreamProvider(effectiveAssetId));
+          ref.invalidate(assetTotalExpensesProvider(effectiveAssetId));
+          ref.invalidate(assetTotalExpensesByCurrencyProvider(effectiveAssetId));
+        }
+      } catch (e) {
+        if (mounted) {
+          setState(() => _isSubmitting = false);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Failed to save expense: $e'),
+              backgroundColor: AppColors.statusDangerStroke,
+            ),
+          );
+        }
+        return;
+      }
+
+      if (!mounted) return;
+      final messenger = ScaffoldMessenger.of(context);
+      Navigator.of(context).pop(true);
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            'Logged payment under "${selectedBill.record.title}" (${CurrencyFormatter.formatMinor(amountMinor, currencyCode: CurrencyFormatter.normalizeCurrencyCode(selectedBill.bill.currencyCode))})',
+          ),
+          backgroundColor: primaryColor,
+        ),
+      );
+      return;
+    }
+
     final selectedAsset = _selectedAssetRecordId == null
         ? null
         : activeAssets.where((a) => a.record.id == _selectedAssetRecordId).firstOrNull;
@@ -344,6 +419,15 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
     final subCategoriesAsync = ref.watch(billsExpensesSubCategoriesStreamProvider);
     final subCategories = subCategoriesAsync.asData?.value ?? const <Category>[];
     final categoryOptions = _buildCategoryOptions(subCategories);
+    final allBills = ref.watch(dashboardBillsStreamProvider).asData?.value ?? const <RecordWithBill>[];
+    final eligibleBills = allBills
+        .where((b) => !b.bill.isPaused && !b.bill.isCancelled)
+        .toList();
+    final selectedBill = _selectedBillRecordId == null
+        ? null
+        : eligibleBills.where((b) => b.record.id == _selectedBillRecordId).firstOrNull;
+    final effectiveCurrency =
+        CurrencyFormatter.normalizeCurrencyCode(selectedBill?.bill.currencyCode);
 
     final selectedAsset = _selectedAssetRecordId == null
         ? null
@@ -432,7 +516,14 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
                     );
                   }).toList(),
                   onChanged: (val) {
-                    if (val != null) setState(() => _expenseCategory = val);
+                    if (val == null) return;
+                    setState(() {
+                      _expenseCategory = val;
+                      if (val != ExpenseCategory.utility.value &&
+                          val != ExpenseCategory.subscription.value) {
+                        _selectedBillRecordId = null;
+                      }
+                    });
                   },
                 ),
                 if (subCategoriesAsync.hasError) ...[
@@ -441,6 +532,114 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
                     'Custom categories unavailable: ${subCategoriesAsync.error}',
                     style: AppTypography.caption.copyWith(color: AppColors.statusDangerStroke),
                   ),
+                ],
+                if (_isBillRelatedCategory) ...[
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String?>(
+                    key: const Key('expense_link_bill_dropdown'),
+                    isExpanded: true,
+                    dropdownColor: context.surfaceCard,
+                    initialValue: selectedBill?.record.id,
+                    decoration: InputDecoration(
+                      labelText: 'Link to Bill / Subscription (Optional)',
+                      filled: true,
+                      fillColor: context.surfaceContainerLow,
+                    ),
+                    items: [
+                      DropdownMenuItem<String?>(
+                        value: null,
+                        child: Text(
+                          'None (Standalone Expense)',
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: context.textPrimary),
+                        ),
+                      ),
+                      for (final b in eligibleBills)
+                        DropdownMenuItem<String?>(
+                          value: b.record.id,
+                          child: Text(
+                            '${b.record.title} (${(b.bill.isPastDue && b.bill.paymentStatus != BillPaymentStatus.paid.value && !b.bill.isPaused && !b.bill.isCancelled) ? 'OVERDUE' : b.bill.paymentStatus.toUpperCase()})',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: context.textPrimary),
+                          ),
+                        ),
+                    ],
+                    onChanged: (val) {
+                      setState(() {
+                        _selectedBillRecordId = val;
+                        if (val != null) {
+                          final picked =
+                              eligibleBills.where((b) => b.record.id == val).firstOrNull;
+                          if (picked != null) {
+                            if (_titleController.text.trim().isEmpty) {
+                              _titleController.text = 'Paid: ${picked.record.title}';
+                            }
+                            if (_amountController.text.trim().isEmpty &&
+                                picked.bill.amountDueMinor > 0) {
+                              _amountController.text = CurrencyFormatter.formatMinorNumber(
+                                picked.bill.amountDueMinor,
+                              );
+                            }
+                          }
+                        }
+                      });
+                    },
+                  ),
+                  if (selectedBill == null) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: context.surfaceContainerLow,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: context.borderSubtle),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'Need a due date or recurring tracking?',
+                              style: AppTypography.caption.copyWith(color: context.textSecondary),
+                            ),
+                          ),
+                          TextButton(
+                            key: const Key('expense_switch_to_bill_button'),
+                            style: TextButton.styleFrom(
+                              foregroundColor: context.brandAccent,
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            onPressed: () {
+                              final navigator = Navigator.of(context);
+                              final parentContext = navigator.context;
+                              final initialUtilityType =
+                                  _expenseCategory == ExpenseCategory.subscription.value
+                                      ? UtilityType.subscription.value
+                                      : UtilityType.electricity.value;
+                              final trimmedTitle = _titleController.text.trim();
+                              final trimmedAmount = _amountController.text.trim();
+                              final assetId = _selectedAssetRecordId;
+                              navigator.pop();
+                              showModalBottomSheet<bool>(
+                                context: parentContext,
+                                isScrollControlled: true,
+                                backgroundColor: Colors.transparent,
+                                builder: (_) => AddBillSheet(
+                                  initialUtilityType: initialUtilityType,
+                                  initialTitle: trimmedTitle.isEmpty ? null : trimmedTitle,
+                                  initialAmountText:
+                                      trimmedAmount.isEmpty ? null : trimmedAmount,
+                                  initialAssetRecordId: assetId,
+                                ),
+                              );
+                            },
+                            child: const Text('Add as Bill'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ],
                 const SizedBox(height: 12),
                 Row(
@@ -454,7 +653,7 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
                         inputFormatters: const [ThousandsSeparatorInputFormatter()],
                         decoration: InputDecoration(
-                          labelText: 'Amount (${AppConstants.defaultCurrency}) *',
+                          labelText: 'Amount ($effectiveCurrency) *',
                           hintText: 'e.g. 1,250.00',
                           filled: true,
                           fillColor: context.surfaceContainerLow,
@@ -526,7 +725,9 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
                     backgroundColor: Theme.of(context).colorScheme.primary,
                     foregroundColor: Theme.of(context).colorScheme.onPrimary,
                   ),
-                  onPressed: _isSubmitting ? null : () => _submit(activeAssets, categoryOptions),
+                  onPressed: _isSubmitting
+                      ? null
+                      : () => _submit(activeAssets, categoryOptions, eligibleBills),
                   child: _isSubmitting
                       ? const SizedBox(
                           height: 20,
