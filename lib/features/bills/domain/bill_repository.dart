@@ -23,6 +23,22 @@ abstract class BillRepository {
     required String billRecordId,
     required DateTime paidAt,
     String? paymentMethod,
+    int? amountMinor,
+    String? expenseTitle,
+    String? expenseDescription,
+    String? linkedAssetRecordId,
+    bool allowAdditionalPaymentWhenPaid = false,
+  });
+
+  /// Starts a new unpaid billing cycle on an active bill (such as a variable
+  /// utility bill whose amount and due date change each cycle) while preserving
+  /// prior payment history, `paidAt`, and `linkedExpenseRecordId`.
+  Future<RecordWithBill> startNewBillCycle({
+    required String billRecordId,
+    required int amountDueMinor,
+    DateTime? dueDate,
+    DateTime? billingPeriodStart,
+    DateTime? billingPeriodEnd,
   });
 
   /// Atomically auto-logs all due cycles for active recurring bills with

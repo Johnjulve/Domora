@@ -14,7 +14,7 @@ class _BillPaymentExpense {
   final String workspaceId;
   final String? categoryId;
   final String billRecordId;
-  final String billTitle;
+  final String expenseTitle;
   final String description;
   final int amountMinor;
   final String currencyCode;
@@ -27,7 +27,7 @@ class _BillPaymentExpense {
     required this.workspaceId,
     required this.categoryId,
     required this.billRecordId,
-    required this.billTitle,
+    required this.expenseTitle,
     required this.description,
     required this.amountMinor,
     required this.currencyCode,
@@ -64,6 +64,12 @@ class BillRepositoryImpl implements BillRepository {
 
   DateTime? _normalizeCalendarDate(DateTime? dt) => dt == null ? null : _calendarDate(dt);
 
+  void _validateBillingPeriod(DateTime? start, DateTime? end) {
+    if (start != null && end != null && start.isAfter(end)) {
+      throw ArgumentError('billingPeriodStart cannot be after billingPeriodEnd');
+    }
+  }
+
   String _formatIsoDate(DateTime dt) =>
       '${dt.year.toString().padLeft(4, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
 
@@ -81,7 +87,7 @@ class BillRepositoryImpl implements BillRepository {
             workspaceId: Value(payment.workspaceId),
             categoryId: Value(payment.categoryId),
             recordType: const Value('expense'),
-            title: Value('Paid: ${payment.billTitle}'),
+            title: Value(payment.expenseTitle),
             description: Value(payment.description),
             status: const Value('active'),
             createdAt: Value(nowUtc),
@@ -113,6 +119,9 @@ class BillRepositoryImpl implements BillRepository {
     requireNonNegativeInt(bill.amountDueMinor, 'amountDueMinor');
     final normalizedCycle = _normalizeRecurrenceCycle(bill.recurrenceCycle);
     final normalizedDueDate = _normalizeCalendarDate(bill.dueDate);
+    final normalizedPeriodStart = _normalizeCalendarDate(bill.billingPeriodStart);
+    final normalizedPeriodEnd = _normalizeCalendarDate(bill.billingPeriodEnd);
+    _validateBillingPeriod(normalizedPeriodStart, normalizedPeriodEnd);
     final effectiveAutoLog =
         normalizedCycle != null && normalizedDueDate != null && bill.autoLogPayment;
 
@@ -156,8 +165,8 @@ class BillRepositoryImpl implements BillRepository {
               utilityType: Value(bill.utilityType),
               providerName: Value(bill.providerName),
               accountNumber: Value(bill.accountNumber),
-              billingPeriodStart: Value(_normalizeCalendarDate(bill.billingPeriodStart)),
-              billingPeriodEnd: Value(_normalizeCalendarDate(bill.billingPeriodEnd)),
+              billingPeriodStart: Value(normalizedPeriodStart),
+              billingPeriodEnd: Value(normalizedPeriodEnd),
               dueDate: Value(normalizedDueDate),
               amountDueMinor: Value(bill.amountDueMinor),
               currencyCode: Value(bill.currencyCode),
@@ -190,8 +199,22 @@ class BillRepositoryImpl implements BillRepository {
     requireNonNegativeInt(bill.amountDueMinor, 'amountDueMinor');
     final normalizedCycle = _normalizeRecurrenceCycle(bill.recurrenceCycle);
     final normalizedDueDate = _normalizeCalendarDate(bill.dueDate);
-    final effectiveAutoLog =
-        normalizedCycle != null && normalizedDueDate != null && bill.autoLogPayment;
+    final normalizedPeriodStart = _normalizeCalendarDate(bill.billingPeriodStart);
+    final normalizedPeriodEnd = _normalizeCalendarDate(bill.billingPeriodEnd);
+    _validateBillingPeriod(normalizedPeriodStart, normalizedPeriodEnd);
+    var effectivePaymentStatus = bill.paymentStatus;
+    if (normalizedCycle != null &&
+        effectivePaymentStatus == BillPaymentStatus.paid.value) {
+      effectivePaymentStatus = BillPaymentStatus.unpaid.value;
+    } else if (normalizedCycle == null &&
+        (effectivePaymentStatus == BillPaymentStatus.paused.value ||
+            effectivePaymentStatus == BillPaymentStatus.cancelled.value)) {
+      effectivePaymentStatus = BillPaymentStatus.unpaid.value;
+    }
+    final effectiveAutoLog = normalizedCycle != null &&
+        normalizedDueDate != null &&
+        effectivePaymentStatus != BillPaymentStatus.cancelled.value &&
+        bill.autoLogPayment;
 
     return _db.transaction(() async {
       final existingBillRecord = await (_db.select(_db.records)
@@ -239,12 +262,12 @@ class BillRepositoryImpl implements BillRepository {
           utilityType: Value(bill.utilityType),
           providerName: Value(bill.providerName),
           accountNumber: Value(bill.accountNumber),
-          billingPeriodStart: Value(_normalizeCalendarDate(bill.billingPeriodStart)),
-          billingPeriodEnd: Value(_normalizeCalendarDate(bill.billingPeriodEnd)),
+          billingPeriodStart: Value(normalizedPeriodStart),
+          billingPeriodEnd: Value(normalizedPeriodEnd),
           dueDate: Value(normalizedDueDate),
           amountDueMinor: Value(bill.amountDueMinor),
           currencyCode: Value(bill.currencyCode),
-          paymentStatus: Value(bill.paymentStatus),
+          paymentStatus: Value(effectivePaymentStatus),
           paidAt: Value(bill.paidAt?.toUtc()),
           recurrenceCycle: Value(normalizedCycle),
           autoLogPayment: Value(effectiveAutoLog),
@@ -263,7 +286,20 @@ class BillRepositoryImpl implements BillRepository {
     required String billRecordId,
     required DateTime paidAt,
     String? paymentMethod,
+    int? amountMinor,
+    String? expenseTitle,
+    String? expenseDescription,
+    String? linkedAssetRecordId,
+    bool allowAdditionalPaymentWhenPaid = false,
   }) async {
+    if (amountMinor != null && amountMinor <= 0) {
+      throw ArgumentError.value(
+        amountMinor,
+        'amountMinor',
+        'Must be greater than zero',
+      );
+    }
+
     return _db.transaction(() async {
       final existing = await getBillById(billRecordId);
       if (existing == null) {
@@ -275,37 +311,72 @@ class BillRepositoryImpl implements BillRepository {
         );
       }
 
+      if (linkedAssetRecordId != null) {
+        await requireActiveLinkedRecord(
+          _db,
+          recordId: linkedAssetRecordId,
+          expectedWorkspaceId: existing.record.workspaceId,
+          expectedRecordType: 'asset',
+          fieldName: 'linkedAssetRecordId',
+        );
+      }
+
+      final effectiveAmountMinor = amountMinor ?? existing.bill.amountDueMinor;
+      final wasAlreadyPaid =
+          existing.bill.paymentStatus == BillPaymentStatus.paid.value;
       final paidAtUtc = paidAt.toUtc();
       final paidDay = _calendarDate(paidAt);
       final dueDate = existing.bill.dueDate;
-      final isLate = dueDate != null && paidDay.isAfter(_calendarDate(dueDate));
-      final providerInfo = existing.bill.providerName != null
-          ? ' (${existing.bill.providerName})'
-          : '';
-      final description = isLate
-          ? 'Manual payment for ${existing.record.title} — Paid late (due ${_formatIsoDate(dueDate)})'
-          : 'Manual payment for ${existing.record.title}$providerInfo';
+      final isLate = !wasAlreadyPaid &&
+          dueDate != null &&
+          paidDay.isAfter(_calendarDate(dueDate));
+
+      final resolvedExpenseTitle =
+          expenseTitle != null && expenseTitle.trim().isNotEmpty
+              ? expenseTitle.trim()
+              : 'Paid: ${existing.record.title}';
+
+      final trimmedCustomDesc = expenseDescription?.trim() ?? '';
+      final String description;
+      if (trimmedCustomDesc.isNotEmpty) {
+        if (isLate && !trimmedCustomDesc.contains('Paid late')) {
+          description =
+              '$trimmedCustomDesc — Paid late (due ${_formatIsoDate(dueDate)})';
+        } else {
+          description = trimmedCustomDesc;
+        }
+      } else {
+        final providerInfo = existing.bill.providerName != null
+            ? ' (${existing.bill.providerName})'
+            : '';
+        description = isLate
+            ? 'Manual payment for ${existing.record.title} — Paid late (due ${_formatIsoDate(dueDate)})'
+            : 'Manual payment for ${existing.record.title}$providerInfo';
+      }
 
       final priorLatestExpense = await _getLatestLinkedExpense(billRecordId);
       final priorLatestPaidAtUtc =
           priorLatestExpense?.transactionDate.toUtc() ?? existing.bill.paidAt?.toUtc();
 
-      final shouldInsertExpense =
-          existing.bill.isRecurring || existing.bill.linkedExpenseRecordId == null;
+      final shouldInsertExpense = existing.bill.isRecurring ||
+          !wasAlreadyPaid ||
+          existing.bill.linkedExpenseRecordId == null ||
+          allowAdditionalPaymentWhenPaid;
       final expenseRecordId = shouldInsertExpense
           ? await _insertLinkedBillExpense(
               _BillPaymentExpense(
                 workspaceId: existing.record.workspaceId,
                 categoryId: existing.record.categoryId,
                 billRecordId: billRecordId,
-                billTitle: existing.record.title,
+                expenseTitle: resolvedExpenseTitle,
                 description: description,
-                amountMinor: existing.bill.amountDueMinor,
+                amountMinor: effectiveAmountMinor,
                 currencyCode: existing.bill.currencyCode,
                 transactionDate: paidAtUtc,
                 paymentMethod: paymentMethod ?? 'bank_transfer',
                 expenseCategory: _expenseCategoryForUtilityType(existing.bill.utilityType),
-                linkedAssetRecordId: existing.bill.linkedAssetRecordId,
+                linkedAssetRecordId:
+                    linkedAssetRecordId ?? existing.bill.linkedAssetRecordId,
               ),
             )
           : existing.bill.linkedExpenseRecordId!;
@@ -320,8 +391,60 @@ class BillRepositoryImpl implements BillRepository {
         priorLatestPaidAtUtc: priorLatestPaidAtUtc,
         latestPaidAtUtc: latestPaidAtUtc,
         latestExpenseRecordId: latestExpenseRecordId,
+        updatedAmountDueMinor: (!existing.bill.isRecurring &&
+                !wasAlreadyPaid &&
+                amountMinor != null)
+            ? effectiveAmountMinor
+            : null,
       );
       await (_db.update(_db.bills)..where((b) => b.recordId.equals(billRecordId))).write(companion);
+      await (_db.update(_db.records)..where((r) => r.id.equals(billRecordId))).write(
+        RecordsCompanion(updatedAt: Value(DateTime.now().toUtc())),
+      );
+
+      return (await getBillById(billRecordId))!;
+    });
+  }
+
+  @override
+  Future<RecordWithBill> startNewBillCycle({
+    required String billRecordId,
+    required int amountDueMinor,
+    DateTime? dueDate,
+    DateTime? billingPeriodStart,
+    DateTime? billingPeriodEnd,
+  }) async {
+    if (amountDueMinor <= 0) {
+      throw ArgumentError.value(
+        amountDueMinor,
+        'amountDueMinor',
+        'Must be greater than zero',
+      );
+    }
+    final normalizedPeriodStart = _normalizeCalendarDate(billingPeriodStart);
+    final normalizedPeriodEnd = _normalizeCalendarDate(billingPeriodEnd);
+    _validateBillingPeriod(normalizedPeriodStart, normalizedPeriodEnd);
+
+    return _db.transaction(() async {
+      final existing = await getBillById(billRecordId);
+      if (existing == null) {
+        throw ArgumentError('Bill with record ID $billRecordId not found');
+      }
+      if (existing.bill.isPaused || existing.bill.isCancelled) {
+        throw StateError(
+          'Cannot start a new cycle for ${existing.bill.paymentStatus} bill "$billRecordId"; resume it first.',
+        );
+      }
+
+      await (_db.update(_db.bills)..where((b) => b.recordId.equals(billRecordId))).write(
+        BillsCompanion(
+          amountDueMinor: Value(amountDueMinor),
+          dueDate: Value(_normalizeCalendarDate(dueDate)),
+          billingPeriodStart: Value(normalizedPeriodStart),
+          billingPeriodEnd: Value(normalizedPeriodEnd),
+          paymentStatus: const Value('unpaid'),
+        ),
+      );
       await (_db.update(_db.records)..where((r) => r.id.equals(billRecordId))).write(
         RecordsCompanion(updatedAt: Value(DateTime.now().toUtc())),
       );
@@ -352,12 +475,16 @@ class BillRepositoryImpl implements BillRepository {
     required DateTime? priorLatestPaidAtUtc,
     required DateTime latestPaidAtUtc,
     required String latestExpenseRecordId,
+    int? updatedAmountDueMinor,
   }) {
     if (!bill.isRecurring) {
       return BillsCompanion(
         paymentStatus: const Value('paid'),
         paidAt: Value(latestPaidAtUtc),
         linkedExpenseRecordId: Value(latestExpenseRecordId),
+        amountDueMinor: updatedAmountDueMinor != null
+            ? Value(updatedAmountDueMinor)
+            : const Value.absent(),
       );
     }
 
@@ -489,7 +616,7 @@ class BillRepositoryImpl implements BillRepository {
             workspaceId: rec.workspaceId,
             categoryId: rec.categoryId,
             billRecordId: rec.id,
-            billTitle: rec.title,
+            expenseTitle: 'Paid: ${rec.title}',
             description: 'Auto-logged payment for ${rec.title} (due $dateKey)',
             amountMinor: billEntity.amountDueMinor,
             currencyCode: billEntity.currencyCode,
@@ -727,9 +854,16 @@ class BillRepositoryImpl implements BillRepository {
         }
       }
 
+      final shouldRevertOneTimeToUnpaid = !bill.isRecurring &&
+          !bill.isPaused &&
+          !bill.isCancelled &&
+          (remainingLatest == null ||
+              (bill.paymentStatus == BillPaymentStatus.paid.value &&
+                  deletedExpense.recordId == bill.linkedExpenseRecordId));
+
       await (_db.update(_db.bills)..where((b) => b.recordId.equals(billRecordId))).write(
         BillsCompanion(
-          paymentStatus: (!bill.isRecurring && remainingLatest == null)
+          paymentStatus: shouldRevertOneTimeToUnpaid
               ? const Value('unpaid')
               : const Value.absent(),
           dueDate: Value(updatedDueDate),
