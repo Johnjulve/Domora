@@ -6,9 +6,12 @@ import '../../../core/services/notification_service.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/app_typography.dart';
+import '../../bills/domain/bill_item.dart';
+import '../../bills/presentation/bill_detail_sheet.dart';
 import '../../tasks/domain/task_item.dart';
 import '../../tasks/domain/task_reminder_helper.dart';
 import '../domain/expense_item.dart';
+import 'add_expense_sheet.dart';
 
 class ExpenseDetailSheet extends ConsumerStatefulWidget {
   final RecordWithExpense item;
@@ -23,9 +26,9 @@ class _ExpenseDetailSheetState extends ConsumerState<ExpenseDetailSheet> {
   bool _isDeleting = false;
   bool _isDialogOpen = false;
 
-  Future<List<RecordWithTask>> _findCandidatePmsTasks() async {
-    final record = widget.item.record;
-    final expense = widget.item.expense;
+  Future<List<RecordWithTask>> _findCandidatePmsTasks(RecordWithExpense currentItem) async {
+    final record = currentItem.record;
+    final expense = currentItem.expense;
     final taskRepo = ref.read(taskRepositoryProvider);
     final byId = <String, RecordWithTask>{};
 
@@ -97,13 +100,31 @@ class _ExpenseDetailSheetState extends ConsumerState<ExpenseDetailSheet> {
     }
   }
 
-  Future<void> _handleDeleteTap() async {
+  Future<void> _handleEditExpense(RecordWithExpense currentItem) async {
+    await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => AddExpenseSheet(existingItem: currentItem),
+    );
+  }
+
+  Future<void> _openLinkedBill(RecordWithBill linkedBill) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => BillDetailSheet(item: linkedBill),
+    );
+  }
+
+  Future<void> _handleDeleteTap(RecordWithExpense currentItem) async {
     if (_isDeleting || _isDialogOpen) return;
     setState(() => _isDialogOpen = true);
 
     List<RecordWithTask> candidatePmsTasks;
     try {
-      candidatePmsTasks = await _findCandidatePmsTasks();
+      candidatePmsTasks = await _findCandidatePmsTasks(currentItem);
     } catch (e) {
       if (!mounted) return;
       setState(() => _isDialogOpen = false);
@@ -115,9 +136,9 @@ class _ExpenseDetailSheetState extends ConsumerState<ExpenseDetailSheet> {
     final decision = await showDialog<({bool removePms})>(
       context: context,
       builder: (_) => _ConfirmDeleteExpenseDialog(
-        expenseTitle: widget.item.record.title,
+        expenseTitle: currentItem.record.title,
         candidatePmsTasks: candidatePmsTasks,
-        isBillLinked: widget.item.expense.linkedBillRecordId != null,
+        isBillLinked: currentItem.expense.linkedBillRecordId != null,
       ),
     );
 
@@ -128,12 +149,14 @@ class _ExpenseDetailSheetState extends ConsumerState<ExpenseDetailSheet> {
 
     final candidateIds = candidatePmsTasks.map((t) => t.record.id).toList();
     await _executeDelete(
+      currentItem: currentItem,
       candidateTaskIds: candidateIds,
       removePms: decision.removePms && candidateIds.isNotEmpty,
     );
   }
 
   Future<void> _executeDelete({
+    required RecordWithExpense currentItem,
     required List<String> candidateTaskIds,
     required bool removePms,
   }) async {
@@ -144,7 +167,7 @@ class _ExpenseDetailSheetState extends ConsumerState<ExpenseDetailSheet> {
 
     try {
       await container.read(expenseRepositoryProvider).softDeleteExpense(
-            widget.item.record.id,
+            currentItem.record.id,
             linkedTaskRecordIdsToDelete: removePms ? candidateTaskIds : const [],
             clearAssetNextPmsTarget: removePms,
           );
@@ -156,8 +179,8 @@ class _ExpenseDetailSheetState extends ConsumerState<ExpenseDetailSheet> {
       }
       _invalidateAfterDelete(
         container,
-        widget.item.expense.linkedAssetRecordId,
-        widget.item.expense.linkedBillRecordId,
+        currentItem.expense.linkedAssetRecordId,
+        currentItem.expense.linkedBillRecordId,
       );
 
       if (!mounted) return;
@@ -167,8 +190,8 @@ class _ExpenseDetailSheetState extends ConsumerState<ExpenseDetailSheet> {
         SnackBar(
           content: Text(
             removePms
-                ? 'Moved "${widget.item.record.title}" and scheduled Next PMS to trash'
-                : 'Moved "${widget.item.record.title}" to trash',
+                ? 'Moved "${currentItem.record.title}" and scheduled Next PMS to trash'
+                : 'Moved "${currentItem.record.title}" to trash',
             style: TextStyle(color: colorScheme.onPrimary),
           ),
           backgroundColor: colorScheme.primary,
@@ -195,12 +218,28 @@ class _ExpenseDetailSheetState extends ConsumerState<ExpenseDetailSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final record = widget.item.record;
-    final expense = widget.item.expense;
+    final liveExpenses = ref.watch(dashboardExpensesStreamProvider).asData?.value;
+    final currentItem = liveExpenses
+            ?.where((e) => e.record.id == widget.item.record.id)
+            .firstOrNull ??
+        widget.item;
+    final record = currentItem.record;
+    final expense = currentItem.expense;
     final category = ExpenseCategory.fromString(expense.expenseCategory);
     final sheetBg = Theme.of(context).bottomSheetTheme.backgroundColor ?? context.surfaceCard;
     final dangerForeground =
         context.isDarkMode ? AppColors.statusDangerStroke : AppColors.statusDangerText;
+
+    final linkedBillId = expense.linkedBillRecordId;
+    RecordWithBill? linkedBill;
+    if (linkedBillId != null) {
+      final allBills = ref.watch(dashboardBillsStreamProvider).asData?.value;
+      linkedBill = allBills?.where((b) => b.record.id == linkedBillId).firstOrNull;
+    }
+
+    final displayDate = expense.linkedBillRecordId != null
+        ? expense.transactionDate.toUtc()
+        : expense.transactionDate.toLocal();
 
     return Container(
       decoration: BoxDecoration(
@@ -232,6 +271,12 @@ class _ExpenseDetailSheetState extends ConsumerState<ExpenseDetailSheet> {
                     ),
                   ),
                   IconButton(
+                    key: const Key('expense_detail_edit_button'),
+                    tooltip: 'Edit expense',
+                    icon: Icon(Icons.mode_edit_outlined, color: context.textSecondary),
+                    onPressed: _isDeleting ? null : () => _handleEditExpense(currentItem),
+                  ),
+                  IconButton(
                     icon: Icon(Icons.close, color: context.textSecondary),
                     onPressed: _isDeleting ? null : () => Navigator.of(context).pop(),
                   ),
@@ -250,7 +295,7 @@ class _ExpenseDetailSheetState extends ConsumerState<ExpenseDetailSheet> {
                       _buildDetailRow(
                         context,
                         'Transaction Date',
-                        '${expense.transactionDate.year}-${expense.transactionDate.month.toString().padLeft(2, '0')}-${expense.transactionDate.day.toString().padLeft(2, '0')}',
+                        '${displayDate.year}-${displayDate.month.toString().padLeft(2, '0')}-${displayDate.day.toString().padLeft(2, '0')}',
                       ),
                       if (expense.paymentMethod != null) ...[
                         const Divider(),
@@ -260,13 +305,75 @@ class _ExpenseDetailSheetState extends ConsumerState<ExpenseDetailSheet> {
                           expense.paymentMethod!.toUpperCase(),
                         ),
                       ],
-                      if (widget.item.linkedAssetTitle != null) ...[
+                      if (expense.odometerReading != null) ...[
                         const Divider(),
-                        _buildDetailRow(context, 'Linked Asset', widget.item.linkedAssetTitle!),
+                        _buildDetailRow(context, 'Odometer', '${expense.odometerReading} km'),
                       ],
-                      if (widget.item.linkedTaskTitle != null) ...[
+                      if (linkedBill != null) ...[
                         const Divider(),
-                        _buildDetailRow(context, 'Linked Task', widget.item.linkedTaskTitle!),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 8.0),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                'Linked Bill',
+                                style: AppTypography.bodySecondary
+                                    .copyWith(color: context.textSecondary),
+                              ),
+                              const SizedBox(width: 12),
+                              Flexible(
+                                child: InkWell(
+                                  key: const Key('expense_linked_bill_link'),
+                                  borderRadius: BorderRadius.circular(6),
+                                  onTap: () => _openLinkedBill(linkedBill!),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 4,
+                                      vertical: 2,
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Flexible(
+                                          child: Text(
+                                            linkedBill.record.title,
+                                            style: TextStyle(
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w600,
+                                              color: context.brandAccent,
+                                              decoration: TextDecoration.underline,
+                                              decorationColor: context.brandAccent,
+                                            ),
+                                            textAlign: TextAlign.end,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 2),
+                                        Icon(
+                                          Icons.chevron_right_rounded,
+                                          size: 16,
+                                          color: context.brandAccent,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ] else if (currentItem.linkedBillTitle != null) ...[
+                        const Divider(),
+                        _buildDetailRow(context, 'Linked Bill', currentItem.linkedBillTitle!),
+                      ],
+                      if (currentItem.linkedAssetTitle != null) ...[
+                        const Divider(),
+                        _buildDetailRow(context, 'Linked Asset', currentItem.linkedAssetTitle!),
+                      ],
+                      if (currentItem.linkedTaskTitle != null) ...[
+                        const Divider(),
+                        _buildDetailRow(context, 'Linked Task', currentItem.linkedTaskTitle!),
                       ],
                       if (record.description != null && record.description!.isNotEmpty) ...[
                         const Divider(),
@@ -285,7 +392,9 @@ class _ExpenseDetailSheetState extends ConsumerState<ExpenseDetailSheet> {
                   padding: const EdgeInsets.symmetric(vertical: 12),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                 ),
-                onPressed: (_isDeleting || _isDialogOpen) ? null : _handleDeleteTap,
+                onPressed: (_isDeleting || _isDialogOpen)
+                    ? null
+                    : () => _handleDeleteTap(currentItem),
                 icon: _isDeleting
                     ? SizedBox(
                         width: 18,

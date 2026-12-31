@@ -63,6 +63,14 @@ abstract class ExpenseRepository {
     required ExpenseItem expense,
   });
 
+  /// Atomically updates an existing expense record and synchronizes any affected
+  /// linked bills (payment history, paidAt, linkedExpenseRecordId, status) and
+  /// linked vehicle odometer readings.
+  Future<void> updateExpenseRecord({
+    required Record record,
+    required ExpenseItem expense,
+  });
+
   /// Returns the latest active maintenance log with an odometer reading for [assetRecordId],
   /// optionally excluding [excludeExpenseRecordId].
   Future<PmsMaintenanceAnchor?> getLatestMaintenanceAnchor(

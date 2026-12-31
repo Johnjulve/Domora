@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
@@ -34,6 +35,7 @@ class AddExpenseSheet extends ConsumerStatefulWidget {
   final String? initialExpenseCategory;
   final bool prioritizeAssetLink;
   final bool expandNotesByDefault;
+  final RecordWithExpense? existingItem;
 
   const AddExpenseSheet({
     super.key,
@@ -42,6 +44,7 @@ class AddExpenseSheet extends ConsumerStatefulWidget {
     this.initialExpenseCategory,
     this.prioritizeAssetLink = false,
     this.expandNotesByDefault = false,
+    this.existingItem,
   });
 
   @override
@@ -49,6 +52,15 @@ class AddExpenseSheet extends ConsumerStatefulWidget {
 }
 
 class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
+  static const List<({String value, String label})> _standardPaymentMethods = [
+    (value: 'card', label: 'Credit/Debit Card'),
+    (value: 'cash', label: 'Cash'),
+    (value: 'bank_transfer', label: 'Bank Transfer'),
+    (value: 'e_wallet', label: 'E-Wallet'),
+    (value: 'auto_debit', label: 'Auto-Debit'),
+    (value: 'other', label: 'Other'),
+  ];
+
   final _formKey = GlobalKey<FormState>();
   final _titleController = TextEditingController();
   final _amountController = TextEditingController();
@@ -63,13 +75,47 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
   bool _isMoreDetailsExpanded = false;
   bool _isSubmitting = false;
 
+  bool get _isEditMode => widget.existingItem != null;
+
   @override
   void initState() {
     super.initState();
-    _expenseCategory = widget.initialExpenseCategory ?? ExpenseCategory.maintenance.value;
-    _transactionDate = DateTime.now();
-    _selectedAssetRecordId = widget.initialAssetRecordId;
-    _isMoreDetailsExpanded = widget.expandNotesByDefault;
+    final existing = widget.existingItem;
+    if (existing != null) {
+      final record = existing.record;
+      final expense = existing.expense;
+      _titleController.text = record.title;
+      _amountController.text = CurrencyFormatter.formatMinorNumber(expense.amountMinor);
+      _notesController.text = record.description ?? '';
+      if (expense.odometerReading != null) {
+        _odometerController.text = expense.odometerReading.toString();
+      }
+      _expenseCategory = expense.expenseCategory;
+      _selectedAssetRecordId = expense.linkedAssetRecordId;
+      _selectedBillRecordId = expense.linkedBillRecordId;
+      _paymentMethod = expense.paymentMethod;
+      final tx = expense.transactionDate;
+      if (expense.linkedBillRecordId != null) {
+        final utc = tx.toUtc();
+        _transactionDate = DateTime(utc.year, utc.month, utc.day);
+      } else {
+        final local = tx.toLocal();
+        _transactionDate = DateTime(local.year, local.month, local.day);
+      }
+      final hasNonDefaultPayment =
+          expense.paymentMethod != null && expense.paymentMethod != 'card';
+      final hasNonProminentAsset =
+          !_shouldShowAssetProminently && _selectedAssetRecordId != null;
+      _isMoreDetailsExpanded = widget.expandNotesByDefault ||
+          _notesController.text.trim().isNotEmpty ||
+          hasNonDefaultPayment ||
+          hasNonProminentAsset;
+    } else {
+      _expenseCategory = widget.initialExpenseCategory ?? ExpenseCategory.maintenance.value;
+      _transactionDate = DateTime.now();
+      _selectedAssetRecordId = widget.initialAssetRecordId;
+      _isMoreDetailsExpanded = widget.expandNotesByDefault;
+    }
   }
 
   @override
@@ -157,13 +203,17 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
   }
 
   Future<void> _pickDate(BuildContext context) async {
+    final defaultFirst = DateTime(2000);
+    final defaultLast = DateTime.now().add(const Duration(days: 365));
+    final firstDate = _transactionDate.isBefore(defaultFirst) ? _transactionDate : defaultFirst;
+    final lastDate = _transactionDate.isAfter(defaultLast) ? _transactionDate : defaultLast;
     final picked = await showDatePicker(
       context: context,
       initialDate: _transactionDate,
-      firstDate: DateTime(2000),
-      lastDate: DateTime.now().add(const Duration(days: 365)),
+      firstDate: firstDate,
+      lastDate: lastDate,
     );
-    if (picked != null) {
+    if (picked != null && mounted) {
       setState(() => _transactionDate = picked);
     }
   }
@@ -212,18 +262,151 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
     );
   }
 
+  Future<void> _submitEdit({
+    required RecordWithExpense existing,
+    required ExpenseRepository repo,
+    required DateTime now,
+    required String title,
+    required String notes,
+    required int amountMinor,
+    required RecordWithBill? selectedBill,
+    required bool hasLoadedBills,
+    required String? effectiveLinkedAssetId,
+    required int? parsedOdometer,
+    required _ExpenseCategoryOption? matchedOption,
+    required Color primaryColor,
+    required Color onPrimaryColor,
+  }) async {
+    final effectiveLinkedBillId =
+        selectedBill?.record.id ?? (hasLoadedBills ? null : _selectedBillRecordId);
+    final effectiveCurrency = selectedBill != null
+        ? CurrencyFormatter.normalizeCurrencyCode(selectedBill.bill.currencyCode)
+        : CurrencyFormatter.normalizeCurrencyCode(existing.expense.currencyCode);
+    final resolvedCategoryId = matchedOption?.subCategoryId ??
+        (_expenseCategory == existing.expense.expenseCategory
+            ? existing.record.categoryId
+            : null);
+    final effectiveTransactionDate = effectiveLinkedBillId != null
+        ? DateTime.utc(
+            _transactionDate.year,
+            _transactionDate.month,
+            _transactionDate.day,
+          )
+        : DateTime(
+            _transactionDate.year,
+            _transactionDate.month,
+            _transactionDate.day,
+          );
+
+    try {
+      await repo.updateExpenseRecord(
+        record: Record(
+          id: existing.record.id,
+          workspaceId: existing.record.workspaceId,
+          categoryId: resolvedCategoryId,
+          recordType: existing.record.recordType,
+          title: title,
+          description: notes.isNotEmpty ? notes : null,
+          status: existing.record.status,
+          createdAt: existing.record.createdAt,
+          updatedAt: now,
+          archivedAt: existing.record.archivedAt,
+          deletedAt: existing.record.deletedAt,
+        ),
+        expense: ExpenseItem(
+          recordId: existing.record.id,
+          amountMinor: amountMinor,
+          currencyCode: effectiveCurrency,
+          transactionDate: effectiveTransactionDate,
+          paymentMethod: _paymentMethod,
+          expenseCategory: _expenseCategory,
+          linkedAssetRecordId: effectiveLinkedAssetId,
+          linkedTaskRecordId: existing.expense.linkedTaskRecordId,
+          linkedBillRecordId: effectiveLinkedBillId,
+          odometerReading: parsedOdometer,
+        ),
+      );
+
+      ref.invalidate(activeRecordsStreamProvider);
+      ref.invalidate(dashboardRecordsStreamProvider);
+      ref.invalidate(activeExpensesStreamProvider);
+      ref.invalidate(dashboardExpensesStreamProvider);
+      ref.invalidate(workspaceTotalExpensesProvider);
+      ref.invalidate(workspaceTotalExpensesByCurrencyProvider);
+      ref.invalidate(activeAssetsStreamProvider);
+
+      final affectedAssetIds = <String>{
+        ?existing.expense.linkedAssetRecordId,
+        ?effectiveLinkedAssetId,
+      };
+      for (final assetId in affectedAssetIds) {
+        ref.invalidate(assetExpensesStreamProvider(assetId));
+        ref.invalidate(assetTotalExpensesProvider(assetId));
+        ref.invalidate(assetTotalExpensesByCurrencyProvider(assetId));
+      }
+
+      ref.invalidate(activeBillsStreamProvider);
+      ref.invalidate(dashboardBillsStreamProvider);
+      ref.invalidate(upcomingBillsStreamProvider);
+      ref.invalidate(workspaceTotalUnpaidBillsProvider);
+      ref.invalidate(workspaceTotalUnpaidBillsByCurrencyProvider);
+
+      final affectedBillIds = <String>{
+        ?existing.expense.linkedBillRecordId,
+        ?effectiveLinkedBillId,
+      };
+      for (final billId in affectedBillIds) {
+        ref.invalidate(billPaymentHistoryStreamProvider(billId));
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isSubmitting = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Failed to update expense: $e',
+              style: const TextStyle(color: Colors.white),
+            ),
+            backgroundColor: AppColors.statusDangerStroke,
+          ),
+        );
+      }
+      return;
+    }
+
+    if (!mounted) return;
+    final wasNewlyLinkedToBill = selectedBill != null &&
+        effectiveLinkedBillId != existing.expense.linkedBillRecordId;
+    final messenger = ScaffoldMessenger.of(context);
+    Navigator.of(context).pop(true);
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          wasNewlyLinkedToBill
+              ? 'Linked "$title" to "${selectedBill.record.title}"'
+              : 'Updated expense: $title',
+          style: TextStyle(color: onPrimaryColor),
+        ),
+        backgroundColor: primaryColor,
+      ),
+    );
+  }
+
   Future<void> _submit(
     List<RecordWithAsset> activeAssets,
     List<_ExpenseCategoryOption> categoryOptions,
-    List<RecordWithBill> eligibleBills,
-  ) async {
+    List<RecordWithBill> eligibleBills, {
+    required bool hasLoadedAssets,
+    required bool hasLoadedBills,
+  }) async {
     if (!_formKey.currentState!.validate()) return;
 
     setState(() => _isSubmitting = true);
 
-    final primaryColor = Theme.of(context).colorScheme.primary;
+    final colorScheme = Theme.of(context).colorScheme;
+    final primaryColor = colorScheme.primary;
+    final onPrimaryColor = colorScheme.onPrimary;
     final repo = ref.read(expenseRepositoryProvider);
-    final recordId = const Uuid().v4();
     final now = DateTime.now().toUtc();
     final title = _titleController.text.trim();
     final notes = _notesController.text.trim();
@@ -237,6 +420,39 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
     final selectedBill = _selectedBillRecordId == null
         ? null
         : eligibleBills.where((b) => b.record.id == _selectedBillRecordId).firstOrNull;
+    final selectedAsset = _selectedAssetRecordId == null
+        ? null
+        : activeAssets.where((a) => a.record.id == _selectedAssetRecordId).firstOrNull;
+    final effectiveLinkedAssetId =
+        selectedAsset?.record.id ?? (hasLoadedAssets ? null : _selectedAssetRecordId);
+    final canKeepOdometer = _expenseCategory == ExpenseCategory.maintenance.value &&
+        (_isVehicleAsset(selectedAsset) ||
+            (_isEditMode && !hasLoadedAssets && effectiveLinkedAssetId != null));
+    final parsedOdometer =
+        canKeepOdometer ? int.tryParse(_odometerController.text.trim()) : null;
+    final matchedOption = categoryOptions.where((o) => o.value == _expenseCategory).firstOrNull;
+
+    final existing = widget.existingItem;
+    if (existing != null) {
+      await _submitEdit(
+        existing: existing,
+        repo: repo,
+        now: now,
+        title: title,
+        notes: notes,
+        amountMinor: amountMinor,
+        selectedBill: selectedBill,
+        hasLoadedBills: hasLoadedBills,
+        effectiveLinkedAssetId: effectiveLinkedAssetId,
+        parsedOdometer: parsedOdometer,
+        matchedOption: matchedOption,
+        primaryColor: primaryColor,
+        onPrimaryColor: onPrimaryColor,
+      );
+      return;
+    }
+
+    final recordId = const Uuid().v4();
     if (selectedBill != null) {
       try {
         await ref.read(billRepositoryProvider).markBillAsPaid(
@@ -250,7 +466,7 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
               amountMinor: amountMinor,
               expenseTitle: title,
               expenseDescription: notes.isNotEmpty ? notes : null,
-              linkedAssetRecordId: _selectedAssetRecordId,
+              linkedAssetRecordId: effectiveLinkedAssetId,
               allowAdditionalPaymentWhenPaid: true,
             );
         ref.invalidate(activeRecordsStreamProvider);
@@ -266,7 +482,7 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
         ref.invalidate(workspaceTotalExpensesByCurrencyProvider);
         ref.invalidate(billPaymentHistoryStreamProvider(selectedBill.record.id));
         final effectiveAssetId =
-            _selectedAssetRecordId ?? selectedBill.bill.linkedAssetRecordId;
+            effectiveLinkedAssetId ?? selectedBill.bill.linkedAssetRecordId;
         if (effectiveAssetId != null) {
           ref.invalidate(assetExpensesStreamProvider(effectiveAssetId));
           ref.invalidate(assetTotalExpensesProvider(effectiveAssetId));
@@ -277,7 +493,10 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
           setState(() => _isSubmitting = false);
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text('Failed to save expense: $e'),
+              content: Text(
+                'Failed to save expense: $e',
+                style: const TextStyle(color: Colors.white),
+              ),
               backgroundColor: AppColors.statusDangerStroke,
             ),
           );
@@ -292,20 +511,13 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
         SnackBar(
           content: Text(
             'Logged payment under "${selectedBill.record.title}" (${CurrencyFormatter.formatMinor(amountMinor, currencyCode: CurrencyFormatter.normalizeCurrencyCode(selectedBill.bill.currencyCode))})',
+            style: TextStyle(color: onPrimaryColor),
           ),
           backgroundColor: primaryColor,
         ),
       );
       return;
     }
-
-    final selectedAsset = _selectedAssetRecordId == null
-        ? null
-        : activeAssets.where((a) => a.record.id == _selectedAssetRecordId).firstOrNull;
-    final parsedOdometer = _isVehicleAsset(selectedAsset)
-        ? int.tryParse(_odometerController.text.trim())
-        : null;
-    final matchedOption = categoryOptions.where((o) => o.value == _expenseCategory).firstOrNull;
 
     // 1. Persist the primary expense record first
     try {
@@ -327,7 +539,7 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
           transactionDate: _transactionDate,
           paymentMethod: _paymentMethod,
           expenseCategory: _expenseCategory,
-          linkedAssetRecordId: _selectedAssetRecordId,
+          linkedAssetRecordId: effectiveLinkedAssetId,
           linkedTaskRecordId: widget.initialTaskRecordId,
           odometerReading: parsedOdometer,
         ),
@@ -337,7 +549,10 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
         setState(() => _isSubmitting = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Failed to save expense: $e'),
+            content: Text(
+              'Failed to save expense: $e',
+              style: const TextStyle(color: Colors.white),
+            ),
             backgroundColor: AppColors.statusDangerStroke,
           ),
         );
@@ -406,6 +621,7 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
               : skippedPms
                   ? 'Maintenance logged. PMS schedule unchanged to keep the current targets.'
                   : 'Logged expense: $title (${CurrencyFormatter.formatMinor(amountMinor, currencyCode: AppConstants.defaultCurrency)})',
+          style: TextStyle(color: onPrimaryColor),
         ),
         backgroundColor: primaryColor,
       ),
@@ -419,21 +635,34 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
     final subCategoriesAsync = ref.watch(billsExpensesSubCategoriesStreamProvider);
     final subCategories = subCategoriesAsync.asData?.value ?? const <Category>[];
     final categoryOptions = _buildCategoryOptions(subCategories);
-    final allBills = ref.watch(dashboardBillsStreamProvider).asData?.value ?? const <RecordWithBill>[];
-    final eligibleBills = allBills
-        .where((b) => !b.bill.isPaused && !b.bill.isCancelled)
-        .toList();
+    final billsAsync = ref.watch(dashboardBillsStreamProvider);
+    final allBills = billsAsync.asData?.value ?? const <RecordWithBill>[];
+    final existingLinkedBillId = widget.existingItem?.expense.linkedBillRecordId;
+    final eligibleBills = allBills.where((b) {
+      if (!b.bill.isPaused && !b.bill.isCancelled) return true;
+      return existingLinkedBillId != null && b.record.id == existingLinkedBillId;
+    }).toList();
     final selectedBill = _selectedBillRecordId == null
         ? null
         : eligibleBills.where((b) => b.record.id == _selectedBillRecordId).firstOrNull;
-    final effectiveCurrency =
-        CurrencyFormatter.normalizeCurrencyCode(selectedBill?.bill.currencyCode);
+    final effectiveCurrency = selectedBill != null
+        ? CurrencyFormatter.normalizeCurrencyCode(selectedBill.bill.currencyCode)
+        : _isEditMode
+            ? CurrencyFormatter.normalizeCurrencyCode(widget.existingItem!.expense.currencyCode)
+            : AppConstants.defaultCurrency;
 
     final selectedAsset = _selectedAssetRecordId == null
         ? null
         : activeAssets.where((a) => a.record.id == _selectedAssetRecordId).firstOrNull;
     final showOdometer =
         _expenseCategory == ExpenseCategory.maintenance.value && _isVehicleAsset(selectedAsset);
+    final isMaintenanceTitle = _isEditMode
+        ? (_expenseCategory == ExpenseCategory.maintenance.value &&
+            (widget.prioritizeAssetLink || _selectedAssetRecordId != null))
+        : widget.prioritizeAssetLink;
+    final headerTitle = _isEditMode
+        ? (isMaintenanceTitle ? 'Edit Maintenance' : 'Edit Expense')
+        : (isMaintenanceTitle ? 'Log Maintenance' : 'Log Expense');
 
     return Container(
       decoration: BoxDecoration(
@@ -464,7 +693,7 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
                   children: [
                     Expanded(
                       child: Text(
-                        widget.prioritizeAssetLink ? 'Log Maintenance' : 'Log Expense',
+                        headerTitle,
                         style: AppTypography.sectionTitle.copyWith(color: context.textPrimary),
                       ),
                     ),
@@ -486,7 +715,7 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
                     filled: true,
                     fillColor: context.surfaceContainerLow,
                   ),
-                  autofocus: true,
+                  autofocus: !_isEditMode,
                   validator: (val) {
                     if (val == null || val.trim().isEmpty) {
                       return 'Title is required';
@@ -533,7 +762,7 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
                     style: AppTypography.caption.copyWith(color: AppColors.statusDangerStroke),
                   ),
                 ],
-                if (_isBillRelatedCategory) ...[
+                if (_isBillRelatedCategory || _selectedBillRecordId != null) ...[
                   const SizedBox(height: 12),
                   DropdownButtonFormField<String?>(
                     key: const Key('expense_link_bill_dropdown'),
@@ -585,7 +814,7 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
                       });
                     },
                   ),
-                  if (selectedBill == null) ...[
+                  if (!_isEditMode && selectedBill == null) ...[
                     const SizedBox(height: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -706,6 +935,7 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
                       controller: _odometerController,
                       style: TextStyle(color: context.textPrimary),
                       keyboardType: TextInputType.number,
+                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                       decoration: InputDecoration(
                         labelText: 'Odometer at Service (km)',
                         hintText: selectedAsset?.asset?.odometerReading != null
@@ -715,6 +945,15 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
                         filled: true,
                         fillColor: context.surfaceContainerLow,
                       ),
+                      validator: (val) {
+                        final trimmed = val?.trim() ?? '';
+                        if (trimmed.isEmpty) return null;
+                        final parsed = int.tryParse(trimmed);
+                        if (parsed == null || parsed < 0) {
+                          return 'Enter a valid whole number';
+                        }
+                        return null;
+                      },
                     ),
                   ),
                 ],
@@ -727,14 +966,20 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
                   ),
                   onPressed: _isSubmitting
                       ? null
-                      : () => _submit(activeAssets, categoryOptions, eligibleBills),
+                      : () => _submit(
+                            activeAssets,
+                            categoryOptions,
+                            eligibleBills,
+                            hasLoadedAssets: assetsAsync.hasValue,
+                            hasLoadedBills: billsAsync.hasValue,
+                          ),
                   child: _isSubmitting
                       ? const SizedBox(
                           height: 20,
                           width: 20,
                           child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                         )
-                      : const Text('Save Expense'),
+                      : Text(_isEditMode ? 'Save Changes' : 'Save Expense'),
                 ),
               ],
             ),
@@ -746,7 +991,21 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
 
   Widget _buildMoreDetailsDrawer(BuildContext context) {
     final hasExtraData = _notesController.text.trim().isNotEmpty ||
+        (_paymentMethod != null && _paymentMethod != 'card') ||
         (!_shouldShowAssetProminently && _selectedAssetRecordId != null);
+    final paymentMethodItems = <DropdownMenuItem<String>>[
+      for (final method in _standardPaymentMethods)
+        DropdownMenuItem(
+          value: method.value,
+          child: Text(method.label, style: TextStyle(color: context.textPrimary)),
+        ),
+      if (_paymentMethod != null &&
+          !_standardPaymentMethods.any((m) => m.value == _paymentMethod))
+        DropdownMenuItem(
+          value: _paymentMethod,
+          child: Text(_paymentMethod!, style: TextStyle(color: context.textPrimary)),
+        ),
+    ];
 
     return Container(
       decoration: BoxDecoration(
@@ -809,6 +1068,7 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
                 children: [
                   const SizedBox(height: 4),
                   DropdownButtonFormField<String>(
+                    key: const Key('expense_payment_method_dropdown'),
                     isExpanded: true,
                     dropdownColor: context.surfaceCard,
                     initialValue: _paymentMethod,
@@ -817,28 +1077,7 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
                       filled: true,
                       fillColor: context.surfaceCard,
                     ),
-                    items: [
-                      DropdownMenuItem(
-                        value: 'card',
-                        child: Text('Credit/Debit Card', style: TextStyle(color: context.textPrimary)),
-                      ),
-                      DropdownMenuItem(
-                        value: 'cash',
-                        child: Text('Cash', style: TextStyle(color: context.textPrimary)),
-                      ),
-                      DropdownMenuItem(
-                        value: 'bank_transfer',
-                        child: Text('Bank Transfer', style: TextStyle(color: context.textPrimary)),
-                      ),
-                      DropdownMenuItem(
-                        value: 'e_wallet',
-                        child: Text('E-Wallet', style: TextStyle(color: context.textPrimary)),
-                      ),
-                      DropdownMenuItem(
-                        value: 'other',
-                        child: Text('Other', style: TextStyle(color: context.textPrimary)),
-                      ),
-                    ],
+                    items: paymentMethodItems,
                     onChanged: (val) => setState(() => _paymentMethod = val),
                   ),
                   const SizedBox(height: 10),

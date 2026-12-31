@@ -5,6 +5,7 @@ import '../../../core/database/app_database.dart';
 import '../../../core/database/record_link_guard.dart';
 import '../../../core/utils/currency_formatter.dart';
 import '../../bills/data/bill_repository_impl.dart';
+import '../../bills/domain/bill_item.dart';
 import '../../records/data/record_repository_impl.dart';
 import '../../records/domain/record.dart';
 import '../../tasks/data/task_repository_impl.dart';
@@ -80,6 +81,273 @@ class ExpenseRepositoryImpl implements ExpenseRepository {
         }
       }
     });
+  }
+
+  @override
+  Future<void> updateExpenseRecord({
+    required Record record,
+    required ExpenseItem expense,
+  }) async {
+    await _db.transaction(() async {
+      if (expense.recordId != record.id) {
+        throw ArgumentError.value(
+          expense.recordId,
+          'expense.recordId',
+          'Expense recordId must match record.id (${record.id})',
+        );
+      }
+      requireNonNegativeInt(expense.amountMinor, 'amountMinor');
+      requireNonNegativeInt(expense.odometerReading, 'odometerReading');
+
+      final existingRecord = await (_db.select(_db.records)
+            ..where(
+              (r) =>
+                  r.id.equals(record.id) &
+                  r.recordType.equals('expense') &
+                  r.deletedAt.isNull(),
+            ))
+          .getSingleOrNull();
+      final existingExpense = await (_db.select(_db.expenses)
+            ..where((e) => e.recordId.equals(record.id)))
+          .getSingleOrNull();
+
+      if (existingRecord == null || existingExpense == null) {
+        throw StateError('Active expense record not found: ${record.id}');
+      }
+
+      if (expense.linkedAssetRecordId != null) {
+        await requireActiveLinkedRecord(
+          _db,
+          recordId: expense.linkedAssetRecordId!,
+          expectedWorkspaceId: existingRecord.workspaceId,
+          expectedRecordType: 'asset',
+          fieldName: 'linkedAssetRecordId',
+        );
+      }
+      if (expense.linkedTaskRecordId != null) {
+        await requireActiveLinkedRecord(
+          _db,
+          recordId: expense.linkedTaskRecordId!,
+          expectedWorkspaceId: existingRecord.workspaceId,
+          expectedRecordType: 'task',
+          fieldName: 'linkedTaskRecordId',
+        );
+      }
+      if (expense.linkedBillRecordId != null) {
+        await requireActiveLinkedRecord(
+          _db,
+          recordId: expense.linkedBillRecordId!,
+          expectedWorkspaceId: existingRecord.workspaceId,
+          expectedRecordType: 'bill',
+          fieldName: 'linkedBillRecordId',
+        );
+      }
+
+      final oldBillId = existingExpense.linkedBillRecordId;
+      final newBillId = expense.linkedBillRecordId;
+      if (newBillId != null) {
+        final targetBill = await (_db.select(_db.bills)
+              ..where((b) => b.recordId.equals(newBillId)))
+            .getSingleOrNull();
+        if (targetBill == null) {
+          throw StateError('Active bill record not found: $newBillId');
+        }
+        if (newBillId != oldBillId &&
+            (targetBill.paymentStatus == BillPaymentStatus.paused.value ||
+                targetBill.paymentStatus == BillPaymentStatus.cancelled.value)) {
+          throw StateError('Cannot link expense to a paused or cancelled bill');
+        }
+        final normalizedExpenseCurrency =
+            CurrencyFormatter.normalizeCurrencyCode(expense.currencyCode);
+        final normalizedBillCurrency =
+            CurrencyFormatter.normalizeCurrencyCode(targetBill.currencyCode);
+        if (normalizedExpenseCurrency != normalizedBillCurrency) {
+          throw ArgumentError(
+            'Expense currency ($normalizedExpenseCurrency) must match linked bill currency ($normalizedBillCurrency)',
+          );
+        }
+      }
+
+      final now = DateTime.now().toUtc();
+      await (_db.update(_db.records)..where((r) => r.id.equals(record.id))).write(
+        RecordsCompanion(
+          title: Value(record.title),
+          description: Value(record.description),
+          categoryId: Value(record.categoryId),
+          status: Value(record.status),
+          updatedAt: Value(now),
+        ),
+      );
+
+      await (_db.update(_db.expenses)..where((e) => e.recordId.equals(record.id))).write(
+        ExpensesCompanion(
+          amountMinor: Value(expense.amountMinor),
+          currencyCode: Value(CurrencyFormatter.normalizeCurrencyCode(expense.currencyCode)),
+          transactionDate: Value(expense.transactionDate.toUtc()),
+          paymentMethod: Value(expense.paymentMethod),
+          expenseCategory: Value(expense.expenseCategory),
+          linkedAssetRecordId: Value(expense.linkedAssetRecordId),
+          linkedTaskRecordId: Value(expense.linkedTaskRecordId),
+          linkedBillRecordId: Value(expense.linkedBillRecordId),
+          odometerReading: Value(expense.odometerReading),
+        ),
+      );
+
+      await _syncBillsAfterExpenseUpdate(
+        expenseRecordId: record.id,
+        updatedAmountMinor: expense.amountMinor,
+        oldBillId: oldBillId,
+        newBillId: newBillId,
+        now: now,
+      );
+
+      final oldAssetId = existingExpense.linkedAssetRecordId;
+      final oldOdometer = existingExpense.odometerReading;
+      final newAssetId = expense.linkedAssetRecordId;
+      final newOdometer = expense.odometerReading;
+
+      if (oldAssetId != null &&
+          oldOdometer != null &&
+          (oldAssetId != newAssetId || oldOdometer != newOdometer)) {
+        await _rollbackAssetOdometerIfMatches(
+          assetRecordId: oldAssetId,
+          deletedOdometerReading: oldOdometer,
+          now: now,
+        );
+      }
+
+      if (newAssetId != null && newOdometer != null) {
+        final currentAsset = await (_db.select(_db.assets)
+              ..where((a) => a.recordId.equals(newAssetId)))
+            .getSingleOrNull();
+        if (currentAsset != null &&
+            (currentAsset.odometerReading == null ||
+                newOdometer > currentAsset.odometerReading!)) {
+          await (_db.update(_db.assets)..where((a) => a.recordId.equals(newAssetId))).write(
+            AssetsCompanion(odometerReading: Value(newOdometer)),
+          );
+          await (_db.update(_db.records)
+                ..where((r) => r.id.equals(newAssetId) & r.deletedAt.isNull()))
+              .write(RecordsCompanion(updatedAt: Value(now)));
+        }
+      }
+    });
+  }
+
+  Future<ExpenseEntity?> _getLatestActiveLinkedExpense(String billRecordId) async {
+    final row = await (_db.select(_db.records).join([
+      innerJoin(_db.expenses, _db.expenses.recordId.equalsExp(_db.records.id)),
+    ])
+          ..where(
+            _db.records.recordType.equals('expense') &
+                _db.records.deletedAt.isNull() &
+                _db.expenses.linkedBillRecordId.equals(billRecordId),
+          )
+          ..orderBy([
+            OrderingTerm(expression: _db.expenses.transactionDate, mode: OrderingMode.desc),
+            OrderingTerm(expression: _db.records.createdAt, mode: OrderingMode.desc),
+          ])
+          ..limit(1))
+        .getSingleOrNull();
+    return row?.readTable(_db.expenses);
+  }
+
+  Future<BillEntity?> _getActiveBill(String billRecordId) async {
+    final row = await (_db.select(_db.records).join([
+      innerJoin(_db.bills, _db.bills.recordId.equalsExp(_db.records.id)),
+    ])
+          ..where(
+            _db.records.id.equals(billRecordId) &
+                _db.records.recordType.equals('bill') &
+                _db.records.deletedAt.isNull(),
+          ))
+        .getSingleOrNull();
+    return row?.readTable(_db.bills);
+  }
+
+  Future<void> _syncBillsAfterExpenseUpdate({
+    required String expenseRecordId,
+    required int updatedAmountMinor,
+    required String? oldBillId,
+    required String? newBillId,
+    required DateTime now,
+  }) async {
+    if (oldBillId != null && oldBillId != newBillId) {
+      final oldBill = await _getActiveBill(oldBillId);
+      if (oldBill != null) {
+        final remainingLatest = await _getLatestActiveLinkedExpense(oldBillId);
+        final isRecurring =
+            BillRecurrenceCycle.fromString(oldBill.recurrenceCycle).isRecurring;
+        final isPausedOrCancelled =
+            oldBill.paymentStatus == BillPaymentStatus.paused.value ||
+                oldBill.paymentStatus == BillPaymentStatus.cancelled.value;
+        final shouldRevertToUnpaid = !isRecurring &&
+            !isPausedOrCancelled &&
+            (remainingLatest == null ||
+                (oldBill.paymentStatus == BillPaymentStatus.paid.value &&
+                    oldBill.linkedExpenseRecordId == expenseRecordId));
+
+        await (_db.update(_db.bills)..where((b) => b.recordId.equals(oldBillId))).write(
+          BillsCompanion(
+            paidAt: Value(remainingLatest?.transactionDate.toUtc()),
+            linkedExpenseRecordId: Value(remainingLatest?.recordId),
+            paymentStatus:
+                shouldRevertToUnpaid ? const Value('unpaid') : const Value.absent(),
+          ),
+        );
+        await (_db.update(_db.records)..where((r) => r.id.equals(oldBillId))).write(
+          RecordsCompanion(updatedAt: Value(now)),
+        );
+      }
+    }
+
+    if (newBillId != null && newBillId != oldBillId) {
+      final newBill = await _getActiveBill(newBillId);
+      if (newBill != null) {
+        final latest = await _getLatestActiveLinkedExpense(newBillId);
+        final isRecurring =
+            BillRecurrenceCycle.fromString(newBill.recurrenceCycle).isRecurring;
+        final shouldMarkPaid = !isRecurring &&
+            (newBill.paymentStatus == BillPaymentStatus.unpaid.value ||
+                newBill.paymentStatus == BillPaymentStatus.overdue.value) &&
+            latest?.recordId == expenseRecordId;
+
+        await (_db.update(_db.bills)..where((b) => b.recordId.equals(newBillId))).write(
+          BillsCompanion(
+            paidAt: Value(latest?.transactionDate.toUtc()),
+            linkedExpenseRecordId: Value(latest?.recordId),
+            paymentStatus: shouldMarkPaid ? const Value('paid') : const Value.absent(),
+            amountDueMinor: shouldMarkPaid ? Value(updatedAmountMinor) : const Value.absent(),
+          ),
+        );
+        await (_db.update(_db.records)..where((r) => r.id.equals(newBillId))).write(
+          RecordsCompanion(updatedAt: Value(now)),
+        );
+      }
+    }
+
+    if (newBillId != null && newBillId == oldBillId) {
+      final bill = await _getActiveBill(newBillId);
+      if (bill != null) {
+        final latest = await _getLatestActiveLinkedExpense(newBillId);
+        final isRecurring =
+            BillRecurrenceCycle.fromString(bill.recurrenceCycle).isRecurring;
+        final syncAmount = !isRecurring &&
+            bill.paymentStatus == BillPaymentStatus.paid.value &&
+            latest?.recordId == expenseRecordId;
+
+        await (_db.update(_db.bills)..where((b) => b.recordId.equals(newBillId))).write(
+          BillsCompanion(
+            paidAt: Value(latest?.transactionDate.toUtc()),
+            linkedExpenseRecordId: Value(latest?.recordId),
+            amountDueMinor: syncAmount ? Value(updatedAmountMinor) : const Value.absent(),
+          ),
+        );
+        await (_db.update(_db.records)..where((r) => r.id.equals(newBillId))).write(
+          RecordsCompanion(updatedAt: Value(now)),
+        );
+      }
+    }
   }
 
   @override
