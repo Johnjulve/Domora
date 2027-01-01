@@ -362,6 +362,7 @@ class _ActivityHistoryScreenState extends ConsumerState<ActivityHistoryScreen> {
           _DateSectionHeader(
             label: sections[i].label,
             itemCount: sections[i].entries.length,
+            totalsByCurrency: sections[i].totalsByCurrency,
           ),
           const SizedBox(height: 8),
           for (var j = 0; j < sections[i].entries.length; j++) ...[
@@ -707,6 +708,22 @@ class _DateSection {
     required this.label,
     required this.entries,
   });
+
+  Map<String, int> get totalsByCurrency => _computeCurrencyTotals(entries);
+}
+
+Map<String, int> _computeCurrencyTotals(Iterable<_ActivityHistoryEntry> entries) {
+  final totalsByCurrency = <String, int>{};
+  for (final entry in entries) {
+    final amountMinor = entry.amountMinor;
+    if (amountMinor == null) continue;
+    final rawCode = entry.currencyCode?.trim();
+    final code = (rawCode == null || rawCode.isEmpty)
+        ? AppConstants.defaultCurrency
+        : rawCode.toUpperCase();
+    totalsByCurrency[code] = (totalsByCurrency[code] ?? 0) + amountMinor;
+  }
+  return totalsByCurrency;
 }
 
 class _ActivitySearchField extends StatelessWidget {
@@ -882,14 +899,7 @@ class _TransactionsSummaryCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final totalsByCurrency = <String, int>{};
-    for (final tx in transactions) {
-      final rawCode = tx.currencyCode?.trim();
-      final code = (rawCode == null || rawCode.isEmpty)
-          ? AppConstants.defaultCurrency
-          : rawCode.toUpperCase();
-      totalsByCurrency[code] = (totalsByCurrency[code] ?? 0) + (tx.amountMinor ?? 0);
-    }
+    final totalsByCurrency = _computeCurrencyTotals(transactions);
 
     final sortedCodes = totalsByCurrency.keys.toList()..sort();
     final countLabel =
@@ -987,17 +997,34 @@ class _TransactionsSummaryCard extends StatelessWidget {
 class _DateSectionHeader extends StatelessWidget {
   final String label;
   final int itemCount;
+  final Map<String, int> totalsByCurrency;
 
   const _DateSectionHeader({
     required this.label,
     required this.itemCount,
+    this.totalsByCurrency = const {},
   });
 
   @override
   Widget build(BuildContext context) {
+    String? formattedTotals;
+    if (totalsByCurrency.isNotEmpty) {
+      final sortedCodes = totalsByCurrency.keys.toList()..sort();
+      formattedTotals = sortedCodes
+          .map(
+            (code) => CurrencyFormatter.formatMinor(
+              totalsByCurrency[code]!,
+              currencyCode: code,
+            ),
+          )
+          .join(' · ');
+    }
+
     return Row(
+      key: Key('date_section_header_${label.toLowerCase().replaceAll(' ', '_')}'),
       children: [
-        Expanded(
+        Flexible(
+          fit: FlexFit.tight,
           child: Text(
             label,
             style: AppTypography.caption.copyWith(
@@ -1009,10 +1036,40 @@ class _DateSectionHeader extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
           ),
         ),
-        Text(
-          '$itemCount',
-          style: AppTypography.caption.copyWith(color: context.textTertiary),
-        ),
+        const SizedBox(width: 12),
+        if (formattedTotals != null)
+          Flexible(
+            flex: 2,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                Flexible(
+                  child: Text(
+                    formattedTotals,
+                    style: AppTypography.caption.copyWith(
+                      color: context.brandAccent,
+                      fontWeight: FontWeight.w700,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.end,
+                  ),
+                ),
+                Text(
+                  ' · $itemCount',
+                  style: AppTypography.caption.copyWith(
+                    color: context.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          )
+        else
+          Text(
+            '$itemCount',
+            style: AppTypography.caption.copyWith(color: context.textTertiary),
+          ),
       ],
     );
   }

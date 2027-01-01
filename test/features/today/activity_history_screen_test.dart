@@ -637,5 +637,134 @@ void main() {
         expect(find.text('Cloud Storage Annual'), findsOneWidget);
       },
     );
+
+    testWidgets(
+      '10. Date section headers display per-currency transaction totals alongside count and omit totals for non-transaction sections',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 1200);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final todayCoffee = RecordWithExpense(
+          record: makeRecord(
+            id: 'exp-today-1',
+            type: 'expense',
+            title: 'Morning Coffee',
+            updatedAt: todayLate,
+          ),
+          expense: ExpenseItem(
+            recordId: 'exp-today-1',
+            amountMinor: 10000, // PHP 100.00
+            currencyCode: 'php',
+            transactionDate: todayLate,
+            expenseCategory: 'household',
+          ),
+        );
+
+        final todayLunch = RecordWithExpense(
+          record: makeRecord(
+            id: 'exp-today-2',
+            type: 'expense',
+            title: 'Lunch',
+            updatedAt: todayEarly,
+          ),
+          expense: ExpenseItem(
+            recordId: 'exp-today-2',
+            amountMinor: 8000, // PHP 80.00
+            currencyCode: 'PHP',
+            transactionDate: todayEarly,
+            expenseCategory: 'household',
+          ),
+        );
+
+        final yesterdayPhp = RecordWithExpense(
+          record: makeRecord(
+            id: 'exp-yest-php',
+            type: 'expense',
+            title: 'Groceries',
+            updatedAt: yesterday,
+          ),
+          expense: ExpenseItem(
+            recordId: 'exp-yest-php',
+            amountMinor: 18000, // PHP 180.00
+            currencyCode: 'PHP',
+            transactionDate: yesterday,
+            expenseCategory: 'household',
+          ),
+        );
+
+        final yesterdayUsd = RecordWithExpense(
+          record: makeRecord(
+            id: 'exp-yest-usd',
+            type: 'expense',
+            title: 'App Store Purchase',
+            updatedAt: yesterday.subtract(const Duration(hours: 1)),
+          ),
+          expense: ExpenseItem(
+            recordId: 'exp-yest-usd',
+            amountMinor: 500, // USD 5.00
+            currencyCode: 'usd',
+            transactionDate: yesterday.subtract(const Duration(hours: 1)),
+            expenseCategory: 'subscription',
+          ),
+        );
+
+        await tester.pumpWidget(
+          buildSubject(
+            expenses: [todayCoffee, todayLunch, yesterdayPhp, yesterdayUsd],
+            bills: const [],
+            tasks: [taskItem], // in "This Week"
+            records: const [],
+            documents: const [],
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Today: single currency summed (PHP 100.00 + PHP 80.00 = PHP 180.00) + count 2
+        final todayHeader = find.byKey(const Key('date_section_header_today'));
+        expect(todayHeader, findsOneWidget);
+        expect(
+          find.descendant(of: todayHeader, matching: find.text('PHP 180.00')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: todayHeader, matching: find.text(' · 2')),
+          findsOneWidget,
+        );
+
+        // Yesterday: mixed currencies kept separate and sorted alphabetically + count 2
+        final yesterdayHeader = find.byKey(const Key('date_section_header_yesterday'));
+        expect(yesterdayHeader, findsOneWidget);
+        expect(
+          find.descendant(
+            of: yesterdayHeader,
+            matching: find.text('PHP 180.00 · USD 5.00'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: yesterdayHeader, matching: find.text(' · 2')),
+          findsOneWidget,
+        );
+
+        // This Week: task-only section shows only the count without any currency total
+        final thisWeekHeader = find.byKey(const Key('date_section_header_this_week'));
+        expect(thisWeekHeader, findsOneWidget);
+        expect(
+          find.descendant(of: thisWeekHeader, matching: find.text('1')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: thisWeekHeader, matching: find.textContaining('PHP')),
+          findsNothing,
+        );
+        expect(
+          find.descendant(of: thisWeekHeader, matching: find.textContaining('USD')),
+          findsNothing,
+        );
+
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }
