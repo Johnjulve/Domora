@@ -5,6 +5,7 @@ import 'package:domora/core/providers/database_providers.dart';
 import 'package:domora/core/theme/app_theme.dart';
 import 'package:domora/features/bills/domain/bill_item.dart';
 import 'package:domora/features/bills/presentation/bill_detail_sheet.dart';
+import 'package:domora/features/expenses/domain/date_range_filter.dart';
 import 'package:domora/features/expenses/domain/expense_item.dart';
 import 'package:domora/features/expenses/presentation/expense_detail_sheet.dart';
 import 'package:domora/features/records/domain/record.dart';
@@ -180,6 +181,7 @@ void main() {
 
   Widget buildSubject({
     ActivityHistoryFilter initialFilter = ActivityHistoryFilter.all,
+    DateRangeFilter? initialDateRange,
     ThemeMode themeMode = ThemeMode.light,
     List<RecordWithExpense>? expenses,
     List<RecordWithBill>? bills,
@@ -214,6 +216,7 @@ void main() {
         themeMode: themeMode,
         home: ActivityHistoryScreen(
           initialFilter: initialFilter,
+          initialDateRange: initialDateRange,
           referenceDate: referenceDate,
         ),
       ),
@@ -369,7 +372,7 @@ void main() {
     testWidgets(
       '4. Search bar filters items by title and amount and recovers from empty search with Clear filters',
       (tester) async {
-        tester.view.physicalSize = const Size(420, 900);
+        tester.view.physicalSize = const Size(420, 1200);
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.reset);
 
@@ -582,6 +585,56 @@ void main() {
         expect(find.text('All (7)'), findsOneWidget);
         expect(find.byKey(const Key('transactions_summary_card')), findsNothing);
         expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '9. Date-range chip filtering, initialDateRange, summary range label, and Clear filters work together',
+      (tester) async {
+        tester.view.physicalSize = const Size(420, 1000);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          buildSubject(
+            initialFilter: ActivityHistoryFilter.transactions,
+            initialDateRange: const DateRangeFilter.preset(DateRangePreset.thisMonth),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Only Dec 2026 expenses visible (PHP 4,250 + 6,500 = 10,750); Nov USD expense hidden
+        expect(find.byKey(const Key('transactions_summary_range_label')), findsOneWidget);
+        expect(find.text('December 2026'), findsOneWidget);
+        expect(find.text('2 transactions'), findsOneWidget);
+        expect(find.text('PHP 10,750.00'), findsOneWidget);
+        expect(find.text('Cloud Storage Annual'), findsNothing);
+
+        // Tap Last Month chip -> only Nov USD expense visible
+        final lastMonthChip = find.byKey(const Key('activity_date_range_lastMonth'));
+        await tester.ensureVisible(lastMonthChip);
+        await tester.tap(lastMonthChip);
+        await tester.pumpAndSettle();
+
+        expect(find.text('November 2026'), findsWidgets);
+        expect(find.text('1 transaction'), findsOneWidget);
+        expect(find.text('Cloud Storage Annual'), findsOneWidget);
+        expect(find.text('Meralco Dec Payment'), findsNothing);
+
+        // Search something non-matching and tap Clear filters -> resets date range to All Time
+        await tester.enterText(
+          find.byKey(const Key('activity_history_search_field')),
+          'does-not-exist',
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Clear filters'), findsOneWidget);
+
+        await tester.tap(find.text('Clear filters'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('All (7)'), findsOneWidget);
+        expect(find.text('Meralco Dec Payment'), findsOneWidget);
+        expect(find.text('Cloud Storage Annual'), findsOneWidget);
       },
     );
   });

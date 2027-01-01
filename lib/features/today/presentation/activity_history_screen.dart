@@ -9,6 +9,7 @@ import '../../../core/theme/app_typography.dart';
 import '../../../core/utils/currency_formatter.dart';
 import '../../bills/domain/bill_item.dart';
 import '../../bills/presentation/bill_detail_sheet.dart';
+import '../../expenses/domain/date_range_filter.dart';
 import '../../expenses/domain/expense_item.dart';
 import '../../expenses/presentation/expense_detail_sheet.dart';
 import '../../records/domain/record.dart';
@@ -65,11 +66,13 @@ enum ActivityHistoryFilter {
 /// Complete chronological history of all workspace records and financial transactions.
 class ActivityHistoryScreen extends ConsumerStatefulWidget {
   final ActivityHistoryFilter initialFilter;
+  final DateRangeFilter? initialDateRange;
   final DateTime? referenceDate;
 
   const ActivityHistoryScreen({
     super.key,
     this.initialFilter = ActivityHistoryFilter.all,
+    this.initialDateRange,
     this.referenceDate,
   });
 
@@ -79,6 +82,7 @@ class ActivityHistoryScreen extends ConsumerStatefulWidget {
 
 class _ActivityHistoryScreenState extends ConsumerState<ActivityHistoryScreen> {
   late ActivityHistoryFilter _selectedFilter;
+  late DateRangeFilter _selectedDateRange;
   bool _hasSwitchedFromInitial = false;
   late final TextEditingController _searchController;
   String _searchQuery = '';
@@ -87,6 +91,7 @@ class _ActivityHistoryScreenState extends ConsumerState<ActivityHistoryScreen> {
   void initState() {
     super.initState();
     _selectedFilter = widget.initialFilter;
+    _selectedDateRange = widget.initialDateRange ?? const DateRangeFilter.allTime();
     _searchController = TextEditingController();
   }
 
@@ -112,6 +117,33 @@ class _ActivityHistoryScreenState extends ConsumerState<ActivityHistoryScreen> {
     });
   }
 
+  void _selectDateRange(DateRangeFilter filter) {
+    setState(() {
+      _selectedDateRange = filter;
+    });
+  }
+
+  Future<void> _pickCustomDateRange(DateTime effectiveNow) async {
+    final bounds = _selectedDateRange.resolveBounds(effectiveNow);
+    final initialRange = (bounds.start != null && bounds.end != null)
+        ? DateTimeRange(start: bounds.start!, end: bounds.end!)
+        : DateTimeRange(
+            start: effectiveNow.subtract(const Duration(days: 29)),
+            end: effectiveNow,
+          );
+    final picked = await showDateRangePicker(
+      context: context,
+      firstDate: DateTime(2000),
+      lastDate: DateTime(effectiveNow.year + 1, 12, 31),
+      initialDateRange: initialRange,
+    );
+    if (picked != null && mounted) {
+      _selectDateRange(
+        DateRangeFilter.custom(start: picked.start, end: picked.end),
+      );
+    }
+  }
+
   void _clearSearch() {
     _searchController.clear();
     setState(() {
@@ -124,6 +156,7 @@ class _ActivityHistoryScreenState extends ConsumerState<ActivityHistoryScreen> {
     setState(() {
       _searchQuery = '';
       _selectedFilter = ActivityHistoryFilter.all;
+      _selectedDateRange = const DateRangeFilter.allTime();
       if (widget.initialFilter != ActivityHistoryFilter.all) {
         _hasSwitchedFromInitial = true;
       }
@@ -218,10 +251,16 @@ class _ActivityHistoryScreenState extends ConsumerState<ActivityHistoryScreen> {
       documents: documents,
     );
 
+    final dateMatched = _selectedDateRange.preset == DateRangePreset.allTime
+        ? allEntries
+        : allEntries
+            .where((e) => _selectedDateRange.matches(e.eventDate, now: effectiveNow))
+            .toList();
+
     final normalizedQuery = _searchQuery.trim().toLowerCase();
     final searchMatched = normalizedQuery.isEmpty
-        ? allEntries
-        : allEntries.where((e) => e.searchableText.contains(normalizedQuery)).toList();
+        ? dateMatched
+        : dateMatched.where((e) => e.searchableText.contains(normalizedQuery)).toList();
 
     final counts = _computeCategoryCounts(searchMatched);
     final visibleEntries = _selectedFilter == ActivityHistoryFilter.all
@@ -231,6 +270,9 @@ class _ActivityHistoryScreenState extends ConsumerState<ActivityHistoryScreen> {
     final sections = _groupByDateSection(visibleEntries, effectiveNow);
     final showTransactionSummary =
         _selectedFilter == ActivityHistoryFilter.transactions && visibleEntries.isNotEmpty;
+    final activeRangeLabel = _selectedDateRange.preset == DateRangePreset.allTime
+        ? null
+        : _selectedDateRange.formatLabel(effectiveNow);
 
     return Column(
       children: [
@@ -249,6 +291,18 @@ class _ActivityHistoryScreenState extends ConsumerState<ActivityHistoryScreen> {
           onSelected: _selectFilter,
         ),
         const SizedBox(height: 8),
+        _ActivityDateRangeChipBar(
+          selectedDateRange: _selectedDateRange,
+          referenceDate: effectiveNow,
+          onSelectPreset: (preset) {
+            if (preset == DateRangePreset.custom) {
+              _pickCustomDateRange(effectiveNow);
+            } else {
+              _selectDateRange(DateRangeFilter.preset(preset));
+            }
+          },
+        ),
+        const SizedBox(height: 8),
         Expanded(
           child: RefreshIndicator(
             color: context.brandAccent,
@@ -259,6 +313,7 @@ class _ActivityHistoryScreenState extends ConsumerState<ActivityHistoryScreen> {
               visibleEntries: visibleEntries,
               sections: sections,
               showTransactionSummary: showTransactionSummary,
+              activeRangeLabel: activeRangeLabel,
             ),
           ),
         ),
@@ -272,10 +327,12 @@ class _ActivityHistoryScreenState extends ConsumerState<ActivityHistoryScreen> {
     required List<_ActivityHistoryEntry> visibleEntries,
     required List<_DateSection> sections,
     required bool showTransactionSummary,
+    required String? activeRangeLabel,
   }) {
     if (visibleEntries.isEmpty) {
-      final hasActiveFilter =
-          _searchQuery.trim().isNotEmpty || _selectedFilter != ActivityHistoryFilter.all;
+      final hasActiveFilter = _searchQuery.trim().isNotEmpty ||
+          _selectedFilter != ActivityHistoryFilter.all ||
+          _selectedDateRange.preset != DateRangePreset.allTime;
       return ListView(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 40),
@@ -294,7 +351,10 @@ class _ActivityHistoryScreenState extends ConsumerState<ActivityHistoryScreen> {
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
       children: [
         if (showTransactionSummary) ...[
-          _TransactionsSummaryCard(transactions: visibleEntries),
+          _TransactionsSummaryCard(
+            transactions: visibleEntries,
+            rangeLabel: activeRangeLabel,
+          ),
           const SizedBox(height: 16),
         ],
         for (var i = 0; i < sections.length; i++) ...[
@@ -742,10 +802,83 @@ class _ActivityFilterChipBar extends StatelessWidget {
   }
 }
 
+class _ActivityDateRangeChipBar extends StatelessWidget {
+  final DateRangeFilter selectedDateRange;
+  final DateTime referenceDate;
+  final ValueChanged<DateRangePreset> onSelectPreset;
+
+  const _ActivityDateRangeChipBar({
+    required this.selectedDateRange,
+    required this.referenceDate,
+    required this.onSelectPreset,
+  });
+
+  static const List<DateRangePreset> _orderedPresets = [
+    DateRangePreset.allTime,
+    DateRangePreset.thisMonth,
+    DateRangePreset.lastMonth,
+    DateRangePreset.last30Days,
+    DateRangePreset.last3Months,
+    DateRangePreset.thisYear,
+    DateRangePreset.custom,
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 36,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        child: Row(
+          children: [
+            for (var index = 0; index < _orderedPresets.length; index++) ...[
+              if (index > 0) const SizedBox(width: 6),
+              _buildChip(context, _orderedPresets[index]),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildChip(BuildContext context, DateRangePreset preset) {
+    final isSelected = selectedDateRange.preset == preset;
+    final label = (preset == DateRangePreset.custom && isSelected)
+        ? selectedDateRange.formatLabel(referenceDate)
+        : preset.label;
+
+    return ChoiceChip(
+      key: Key('activity_date_range_${preset.name}'),
+      label: Text(label),
+      selected: isSelected,
+      showCheckmark: false,
+      visualDensity: VisualDensity.compact,
+      onSelected: (_) => onSelectPreset(preset),
+      backgroundColor: context.surfaceContainerLow,
+      selectedColor: context.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary,
+      side: BorderSide(
+        color: isSelected
+            ? (context.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary)
+            : context.borderSubtle,
+      ),
+      shape: const StadiumBorder(),
+      labelStyle: AppTypography.caption.copyWith(
+        fontWeight: FontWeight.w600,
+        color: isSelected ? Colors.white : context.textSecondary,
+      ),
+    );
+  }
+}
+
 class _TransactionsSummaryCard extends StatelessWidget {
   final List<_ActivityHistoryEntry> transactions;
+  final String? rangeLabel;
 
-  const _TransactionsSummaryCard({required this.transactions});
+  const _TransactionsSummaryCard({
+    required this.transactions,
+    this.rangeLabel,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -791,11 +924,26 @@ class _TransactionsSummaryCard extends StatelessWidget {
               ),
               const SizedBox(width: 10),
               Expanded(
-                child: Text(
-                  'Transaction Summary',
-                  style: AppTypography.cardTitle.copyWith(color: context.textPrimary),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Transaction Summary',
+                      style: AppTypography.cardTitle.copyWith(color: context.textPrimary),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    if (rangeLabel != null) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        rangeLabel!,
+                        key: const Key('transactions_summary_range_label'),
+                        style: AppTypography.caption.copyWith(color: context.textSecondary),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
+                  ],
                 ),
               ),
               Text(
