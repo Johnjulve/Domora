@@ -15,6 +15,7 @@ import '../../expenses/domain/expense_item.dart';
 import '../../expenses/presentation/add_expense_sheet.dart';
 import '../../expenses/presentation/expense_detail_sheet.dart';
 import '../../tasks/domain/task_item.dart';
+import '../../today/presentation/activity_history_screen.dart';
 import '../../vault/domain/document_item.dart';
 import '../domain/record.dart';
 import 'widgets/add_asset_sheet.dart';
@@ -127,6 +128,12 @@ class _RecordsScreenState extends ConsumerState<RecordsScreen>
       appBar: AppBar(
         title: const Text('Life Records'),
         actions: [
+          IconButton(
+            key: const Key('records_transaction_history_button'),
+            icon: Icon(Icons.history_rounded, color: context.textSecondary),
+            tooltip: 'Transaction History',
+            onPressed: () => _openTransactionHistory(context),
+          ),
           IconButton(
             key: const Key('records_quick_add_button'),
             icon: Icon(Icons.add_circle_outline, color: context.brandAccent),
@@ -635,7 +642,10 @@ class _RecordsScreenState extends ConsumerState<RecordsScreen>
     required List<RecordWithAsset> taggedAssets,
   }) {
     const sectionId = CategoryRepositoryImpl.billsExpensesCategoryId;
-    final children = _groupBillsExpensesWidgets(context, data, taggedAssets);
+    final children = [
+      ..._groupBillsExpensesWidgets(context, data, taggedAssets),
+      _buildBillsHistoryFooter(context),
+    ];
 
     return RecordSectionCard(
       sectionId: sectionId,
@@ -645,6 +655,49 @@ class _RecordsScreenState extends ConsumerState<RecordsScreen>
       isExpanded: !_collapsedSectionIds.contains(sectionId),
       onToggle: () => _toggleSection(sectionId),
       children: children,
+    );
+  }
+
+  Widget _buildBillsHistoryFooter(BuildContext context) {
+    return InkWell(
+      key: const Key('bills_expenses_view_history_button'),
+      onTap: () => _openTransactionHistory(context),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 44),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Row(
+            children: [
+              Icon(Icons.history_rounded, size: 16, color: context.brandAccent),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'View Transaction History',
+                  style: AppTypography.bodySecondary.copyWith(
+                    color: context.brandAccent,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 18,
+                color: context.textSecondary,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openTransactionHistory(BuildContext context) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => const ActivityHistoryScreen(
+          initialFilter: ActivityHistoryFilter.transactions,
+        ),
+      ),
     );
   }
 
