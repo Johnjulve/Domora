@@ -438,6 +438,14 @@ class RecordRepositoryImpl implements RecordRepository {
         ),
       );
 
+      if (activeRecord.recordType == 'bill') {
+        await _cancelLinkedBillDueTasksInternal(
+          billRecordId: recordId,
+          now: now,
+        );
+        return;
+      }
+
       if (activeRecord.recordType != 'asset') return;
 
       if (cancelLinkedPendingTasks) {
@@ -456,6 +464,33 @@ class RecordRepositoryImpl implements RecordRepository {
         );
       }
     });
+  }
+
+  Future<void> _cancelLinkedBillDueTasksInternal({
+    required String billRecordId,
+    required DateTime now,
+  }) async {
+    final linkedTaskRows = await (_db.select(_db.tasks).join([
+      innerJoin(_db.records, _db.records.id.equalsExp(_db.tasks.recordId)),
+    ])
+          ..where(
+            _db.records.recordType.equals('task') &
+                _db.records.deletedAt.isNull() &
+                _db.tasks.linkedBillRecordId.equals(billRecordId) &
+                _db.tasks.taskKind.equals(TaskItem.billDueKind) &
+                _db.tasks.status.isIn(const ['pending', 'in_progress']),
+          ))
+        .get();
+
+    if (linkedTaskRows.isEmpty) return;
+
+    final taskIds =
+        linkedTaskRows.map((row) => row.readTable(_db.tasks).recordId).toList();
+    await (_db.update(_db.tasks)..where((t) => t.recordId.isIn(taskIds)))
+        .write(const TasksCompanion(status: Value('cancelled')));
+    await (_db.update(_db.records)
+          ..where((r) => r.id.isIn(taskIds) & r.deletedAt.isNull()))
+        .write(RecordsCompanion(updatedAt: Value(now)));
   }
 
   Future<void> _cancelLinkedPendingTasksInternal({

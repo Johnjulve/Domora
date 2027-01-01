@@ -212,6 +212,7 @@ void main() {
         );
 
         await tester.ensureVisible(find.text('Save Bill'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Save Bill'));
         await tester.pumpAndSettle();
 
@@ -617,6 +618,7 @@ void main() {
           '189.00',
         );
         await tester.ensureVisible(find.text('Save Bill'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Save Bill'));
         await tester.pumpAndSettle();
 

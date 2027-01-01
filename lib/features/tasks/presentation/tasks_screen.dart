@@ -9,6 +9,7 @@ import '../../../core/services/notification_service.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/app_typography.dart';
+import '../../bills/presentation/bill_detail_sheet.dart';
 import '../../records/domain/record.dart';
 import '../../records/presentation/widgets/asset_picker_sheet.dart';
 import '../domain/task_item.dart';
@@ -366,7 +367,70 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
   Future<void> _toggleTask(BuildContext context, RecordWithTask item) async {
     final messenger = ScaffoldMessenger.of(context);
 
+    if (!item.task.isCompleted &&
+        item.task.isBillDueTask &&
+        item.task.linkedBillRecordId != null) {
+      final action = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: ctx.surfaceCard,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppTheme.cardRadius),
+            side: BorderSide(color: ctx.borderSubtle),
+          ),
+          title: Text(
+            'Complete Bill Reminder?',
+            style: AppTypography.cardTitle.copyWith(color: ctx.textPrimary),
+          ),
+          content: Text(
+            'Open the linked bill to enter the exact amount and log payment (which automatically completes this task), or mark only the task done.',
+            style: AppTypography.bodyPrimary.copyWith(color: ctx.textPrimary),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: Text('Cancel', style: TextStyle(color: ctx.textSecondary)),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop('done_only'),
+              child: Text('Mark Task Done Only', style: TextStyle(color: ctx.textSecondary)),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Theme.of(ctx).colorScheme.primary,
+                foregroundColor: Theme.of(ctx).colorScheme.onPrimary,
+              ),
+              onPressed: () => Navigator.of(ctx).pop('open_bill'),
+              child: const Text('Open Bill to Pay'),
+            ),
+          ],
+        ),
+      );
+
+      if (action == 'open_bill') {
+        final billItem = await ref
+            .read(billRepositoryProvider)
+            .getBillById(item.task.linkedBillRecordId!);
+        if (!context.mounted) return;
+        if (billItem == null) {
+          messenger.showSnackBar(
+            const SnackBar(content: Text('Linked bill could not be found.')),
+          );
+          return;
+        }
+        await showModalBottomSheet<void>(
+          context: context,
+          isScrollControlled: true,
+          backgroundColor: Colors.transparent,
+          builder: (_) => BillDetailSheet(item: billItem),
+        );
+        return;
+      }
+      if (action != 'done_only') return;
+    }
+
     try {
+      if (!context.mounted) return;
       await completeTaskWithPmsGuard(context: context, ref: ref, item: item);
     } catch (e) {
       messenger.showSnackBar(

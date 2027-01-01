@@ -77,7 +77,8 @@ class TaskRepositoryImpl implements TaskRepository {
 
       if (existingTask.status != 'completed' &&
           status == 'completed' &&
-          existingTask.taskKind != TaskItem.pmsKind) {
+          existingTask.taskKind != TaskItem.pmsKind &&
+          existingTask.taskKind != TaskItem.billDueKind) {
         await _spawnNextRecurringOccurrenceIfNeeded(
           existingRecord: existingRecord,
           existingTask: existingTask,
@@ -440,6 +441,7 @@ class TaskRepositoryImpl implements TaskRepository {
       recurrenceRule: entity.recurrenceRule,
       taskKind: entity.taskKind,
       assetRecordId: entity.assetRecordId,
+      linkedBillRecordId: entity.linkedBillRecordId,
     );
   }
 
@@ -469,6 +471,7 @@ class TaskRepositoryImpl implements TaskRepository {
       recurrenceRule: Value(task.recurrenceRule),
       taskKind: Value(task.taskKind),
       assetRecordId: Value(task.assetRecordId),
+      linkedBillRecordId: Value(task.linkedBillRecordId),
     );
   }
 }

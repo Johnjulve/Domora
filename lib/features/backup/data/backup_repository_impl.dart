@@ -130,6 +130,7 @@ class BackupRepositoryImpl implements BackupRepository {
           'recurrenceRule': t.recurrenceRule,
           'taskKind': t.taskKind,
           'assetRecordId': t.assetRecordId,
+          'linkedBillRecordId': t.linkedBillRecordId,
         }).toList();
 
     final documentsJson = documentRows.map((d) => {
@@ -169,6 +170,8 @@ class BackupRepositoryImpl implements BackupRepository {
           'paidAt': b.paidAt?.toIso8601String(),
           'recurrenceCycle': b.recurrenceCycle,
           'autoLogPayment': b.autoLogPayment,
+          'taskReminderEnabled': b.taskReminderEnabled,
+          'taskReminderDaysBefore': b.taskReminderDaysBefore,
           'linkedAssetRecordId': b.linkedAssetRecordId,
           'linkedExpenseRecordId': b.linkedExpenseRecordId,
         }).toList();
@@ -509,6 +512,7 @@ class BackupRepositoryImpl implements BackupRepository {
                 recurrenceRule: Value(t['recurrenceRule'] as String?),
                 taskKind: Value(taskKind),
                 assetRecordId: Value(t['assetRecordId'] as String?),
+                linkedBillRecordId: Value(t['linkedBillRecordId'] as String?),
               ),
             );
       }
@@ -577,6 +581,8 @@ class BackupRepositoryImpl implements BackupRepository {
                       parsedDueDate != null &&
                       (b['autoLogPayment'] as bool? ?? false),
                 ),
+                taskReminderEnabled: Value(b['taskReminderEnabled'] as bool? ?? true),
+                taskReminderDaysBefore: Value(b['taskReminderDaysBefore'] as int? ?? 5),
                 linkedAssetRecordId: Value(b['linkedAssetRecordId'] as String?),
                 linkedExpenseRecordId: Value(b['linkedExpenseRecordId'] as String?),
               ),

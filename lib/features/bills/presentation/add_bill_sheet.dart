@@ -63,6 +63,8 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
   late String _utilityType;
   late BillRecurrenceCycle _recurrenceCycle;
   late bool _autoLogPayment;
+  late bool _taskReminderEnabled;
+  late int _taskReminderDaysBefore;
   String _selectedCurrency = AppConstants.defaultCurrency;
   DateTime? _dueDate;
   DateTime? _billingPeriodStart;
@@ -89,6 +91,8 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
       _utilityType = bill.utilityType;
       _recurrenceCycle = bill.recurrenceCycleEnum;
       _autoLogPayment = bill.isCancelled ? false : bill.autoLogPayment;
+      _taskReminderEnabled = bill.taskReminderEnabled;
+      _taskReminderDaysBefore = bill.taskReminderDaysBefore;
       _dueDate = bill.dueDate != null
           ? DateTime(bill.dueDate!.year, bill.dueDate!.month, bill.dueDate!.day)
           : null;
@@ -121,6 +125,8 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
       _recurrenceCycle =
           isInitialSubscription ? BillRecurrenceCycle.monthly : BillRecurrenceCycle.none;
       _autoLogPayment = isInitialSubscription;
+      _taskReminderEnabled = true;
+      _taskReminderDaysBefore = 5;
       _dueDate = DateTime.now().add(const Duration(days: 7));
       _selectedAssetRecordId = widget.initialAssetRecordId;
       _isMoreDetailsExpanded = widget.initialAssetRecordId != null;
@@ -379,12 +385,17 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
             recurrenceCycle:
                 isRecurring ? _recurrenceCycle.value : null,
             autoLogPayment: effectiveAutoLog,
+            taskReminderEnabled: _taskReminderEnabled,
+            taskReminderDaysBefore: _taskReminderDaysBefore,
             linkedAssetRecordId: _selectedAssetRecordId,
             linkedExpenseRecordId: existing.bill.linkedExpenseRecordId,
           ),
         );
 
-        if (effectiveAutoLog && isActiveBill && !existing.bill.isCancelled) {
+        if (isRecurring &&
+            isActiveBill &&
+            !existing.bill.isCancelled &&
+            (effectiveAutoLog || _taskReminderEnabled)) {
           await repo.processDueSubscriptions(existing.record.workspaceId);
         }
         _invalidateBillAndExpenseProviders(billRecordId: existing.record.id);
@@ -425,11 +436,13 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
           recurrenceCycle:
               _recurrenceCycle == BillRecurrenceCycle.none ? null : _recurrenceCycle.value,
           autoLogPayment: shouldAutoLog,
+          taskReminderEnabled: _taskReminderEnabled,
+          taskReminderDaysBefore: _taskReminderDaysBefore,
           linkedAssetRecordId: _selectedAssetRecordId,
         ),
       );
 
-      if (shouldAutoLog) {
+      if (isRecurring && (shouldAutoLog || _taskReminderEnabled)) {
         final loggedCount =
             await repo.processDueSubscriptions(AppConstants.defaultWorkspaceId);
         if (loggedCount > 0) {
@@ -594,6 +607,8 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
                 if (_recurrenceCycle != BillRecurrenceCycle.none) ...[
                   const SizedBox(height: 10),
                   _buildAutoLogToggleCard(context),
+                  const SizedBox(height: 10),
+                  _buildTaskReminderCard(context),
                 ],
                 const SizedBox(height: 12),
 
@@ -769,6 +784,80 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
             value: canAutoLog && _autoLogPayment,
             onChanged: canAutoLog ? (val) => setState(() => _autoLogPayment = val) : null,
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTaskReminderCard(BuildContext context) {
+    const leadDayOptions = [1, 3, 5, 7];
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: context.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: context.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Remind in Tasks before due date',
+                      style: AppTypography.cardTitle.copyWith(
+                        fontSize: 13,
+                        color: context.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Creates a linked task in Tasks & Cadence ahead of each renewal.',
+                      style: AppTypography.caption.copyWith(color: context.textSecondary),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Switch(
+                key: const Key('bill_task_reminder_switch'),
+                value: _taskReminderEnabled,
+                onChanged: (val) => setState(() => _taskReminderEnabled = val),
+              ),
+            ],
+          ),
+          if (_taskReminderEnabled) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: leadDayOptions.map((days) {
+                final selected = _taskReminderDaysBefore == days;
+                return ChoiceChip(
+                  key: Key('bill_task_reminder_days_$days'),
+                  label: Text('$days ${days == 1 ? 'day' : 'days'} before'),
+                  selected: selected,
+                  onSelected: (_) => setState(() => _taskReminderDaysBefore = days),
+                  labelStyle: AppTypography.caption.copyWith(
+                    color: selected ? AppColors.brandOnPrimary : context.textPrimary,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  ),
+                  selectedColor:
+                      context.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary,
+                  backgroundColor: context.surfaceCard,
+                  side: BorderSide(
+                    color: selected
+                        ? (context.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary)
+                        : context.borderSubtle,
+                  ),
+                );
+              }).toList(),
+            ),
+          ],
         ],
       ),
     );

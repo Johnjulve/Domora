@@ -7,6 +7,7 @@ import '../../../core/utils/currency_formatter.dart';
 import '../../categories/domain/category.dart';
 import '../../expenses/domain/expense_item.dart';
 import '../../records/domain/record.dart';
+import '../../tasks/domain/task_item.dart';
 import '../domain/bill_item.dart';
 import '../domain/bill_repository.dart';
 
@@ -174,6 +175,8 @@ class BillRepositoryImpl implements BillRepository {
               paidAt: Value(bill.paidAt?.toUtc()),
               recurrenceCycle: Value(normalizedCycle),
               autoLogPayment: Value(effectiveAutoLog),
+              taskReminderEnabled: Value(bill.taskReminderEnabled),
+              taskReminderDaysBefore: Value(bill.taskReminderDaysBefore),
               linkedAssetRecordId: Value(bill.linkedAssetRecordId),
               linkedExpenseRecordId: Value(bill.linkedExpenseRecordId),
             ),
@@ -271,10 +274,37 @@ class BillRepositoryImpl implements BillRepository {
           paidAt: Value(bill.paidAt?.toUtc()),
           recurrenceCycle: Value(normalizedCycle),
           autoLogPayment: Value(effectiveAutoLog),
+          taskReminderEnabled: Value(bill.taskReminderEnabled),
+          taskReminderDaysBefore: Value(bill.taskReminderDaysBefore),
           linkedAssetRecordId: Value(bill.linkedAssetRecordId),
           linkedExpenseRecordId: Value(bill.linkedExpenseRecordId),
         ),
       );
+
+      final syncNow = DateTime.now().toUtc();
+      final isBillActiveUnpaid =
+          effectivePaymentStatus == BillPaymentStatus.unpaid.value ||
+          effectivePaymentStatus == BillPaymentStatus.overdue.value;
+      if (!bill.taskReminderEnabled ||
+          normalizedCycle == null ||
+          !isBillActiveUnpaid ||
+          normalizedDueDate == null) {
+        await _cancelPendingBillDueTasks(record.id, syncNow);
+      } else {
+        final todayUtc = _calendarDate(DateTime.now());
+        if (normalizedDueDate.difference(todayUtc).inDays > bill.taskReminderDaysBefore) {
+          await _cancelPendingBillDueTasks(record.id, syncNow);
+        } else {
+          await _syncPendingBillDueTasks(
+            billRecordId: record.id,
+            previousBillTitle: existingBillRecord.title,
+            newBillTitle: record.title,
+            newDueDate: normalizedDueDate,
+            todayUtc: todayUtc,
+            now: syncNow,
+          );
+        }
+      }
 
       final fetched = await getBillById(record.id);
       return fetched!;
@@ -397,10 +427,17 @@ class BillRepositoryImpl implements BillRepository {
             ? effectiveAmountMinor
             : null,
       );
+      final nowUtc = DateTime.now().toUtc();
       await (_db.update(_db.bills)..where((b) => b.recordId.equals(billRecordId))).write(companion);
       await (_db.update(_db.records)..where((r) => r.id.equals(billRecordId))).write(
-        RecordsCompanion(updatedAt: Value(DateTime.now().toUtc())),
+        RecordsCompanion(updatedAt: Value(nowUtc)),
       );
+
+      final dueDateAdvanced =
+          companion.dueDate.present && companion.dueDate.value != existing.bill.dueDate;
+      if (!existing.bill.isRecurring || dueDateAdvanced) {
+        await _completePendingBillDueTasks(billRecordId, nowUtc);
+      }
 
       return (await getBillById(billRecordId))!;
     });
@@ -570,8 +607,176 @@ class BillRepositoryImpl implements BillRepository {
         );
       }
 
+      await _generateUpcomingBillDueTasks(
+        workspaceId: workspaceId,
+        todayUtc: referenceDay,
+        nowUtc: updatedAtUtc,
+      );
+
       return totalNewlyLogged;
     });
+  }
+
+  Future<void> _generateUpcomingBillDueTasks({
+    required String workspaceId,
+    required DateTime todayUtc,
+    required DateTime nowUtc,
+  }) async {
+    final reminderQuery = _db.select(_db.records).join([
+      innerJoin(_db.bills, _db.bills.recordId.equalsExp(_db.records.id)),
+    ])
+      ..where(_db.records.workspaceId.equals(workspaceId))
+      ..where(_db.records.recordType.equals('bill'))
+      ..where(_db.records.deletedAt.isNull())
+      ..where(_db.bills.taskReminderEnabled.equals(true))
+      ..where(_db.bills.recurrenceCycle.isNotNull())
+      ..where(_db.bills.paymentStatus.isIn(const ['unpaid', 'overdue']))
+      ..where(_db.bills.dueDate.isNotNull());
+
+    final rows = await reminderQuery.get();
+    for (final row in rows) {
+      final rec = row.readTable(_db.records);
+      final billEntity = row.readTable(_db.bills);
+      final cycle = BillRecurrenceCycle.fromString(billEntity.recurrenceCycle);
+      if (!cycle.isRecurring || billEntity.dueDate == null) continue;
+
+      final dueUtc = _calendarDate(billEntity.dueDate!.toUtc());
+      if (dueUtc.difference(todayUtc).inDays > billEntity.taskReminderDaysBefore) {
+        continue;
+      }
+
+      final existingTasks = await (_db.select(_db.tasks).join([
+        innerJoin(_db.records, _db.records.id.equalsExp(_db.tasks.recordId)),
+      ])
+            ..where(
+              _db.records.recordType.equals('task') &
+                  _db.records.deletedAt.isNull() &
+                  _db.tasks.taskKind.equals(TaskItem.billDueKind) &
+                  _db.tasks.linkedBillRecordId.equals(billEntity.recordId) &
+                  _db.tasks.status.isIn(const ['pending', 'in_progress']),
+            )
+            ..limit(1))
+          .get();
+
+      if (existingTasks.isNotEmpty) continue;
+
+      final taskRecordId = _uuid.v4();
+      await _db.into(_db.records).insert(
+            RecordsCompanion(
+              id: Value(taskRecordId),
+              workspaceId: Value(workspaceId),
+              categoryId: Value(rec.categoryId),
+              recordType: const Value('task'),
+              title: Value('Pay ${rec.title}'),
+              status: const Value('active'),
+              createdAt: Value(nowUtc),
+              updatedAt: Value(nowUtc),
+            ),
+          );
+      await _db.into(_db.tasks).insert(
+            TasksCompanion(
+              recordId: Value(taskRecordId),
+              dueDate: Value(billEntity.dueDate),
+              priority: Value(dueUtc.isBefore(todayUtc) ? 'high' : 'medium'),
+              status: const Value('pending'),
+              taskKind: const Value(TaskItem.billDueKind),
+              linkedBillRecordId: Value(billEntity.recordId),
+            ),
+          );
+    }
+  }
+
+  Future<void> _completePendingBillDueTasks(String billRecordId, DateTime now) async {
+    final rows = await (_db.select(_db.tasks).join([
+      innerJoin(_db.records, _db.records.id.equalsExp(_db.tasks.recordId)),
+    ])
+          ..where(
+            _db.records.recordType.equals('task') &
+                _db.records.deletedAt.isNull() &
+                _db.tasks.taskKind.equals(TaskItem.billDueKind) &
+                _db.tasks.linkedBillRecordId.equals(billRecordId) &
+                _db.tasks.status.isIn(const ['pending', 'in_progress']),
+          ))
+        .get();
+    if (rows.isEmpty) return;
+
+    final taskIds = rows.map((r) => r.readTable(_db.tasks).recordId).toList();
+    await (_db.update(_db.tasks)..where((t) => t.recordId.isIn(taskIds))).write(
+      TasksCompanion(
+        status: const Value('completed'),
+        completedAt: Value(now),
+      ),
+    );
+    await (_db.update(_db.records)
+          ..where((r) => r.id.isIn(taskIds) & r.deletedAt.isNull()))
+        .write(RecordsCompanion(updatedAt: Value(now)));
+  }
+
+  Future<void> _cancelPendingBillDueTasks(String billRecordId, DateTime now) async {
+    final rows = await (_db.select(_db.tasks).join([
+      innerJoin(_db.records, _db.records.id.equalsExp(_db.tasks.recordId)),
+    ])
+          ..where(
+            _db.records.recordType.equals('task') &
+                _db.records.deletedAt.isNull() &
+                _db.tasks.taskKind.equals(TaskItem.billDueKind) &
+                _db.tasks.linkedBillRecordId.equals(billRecordId) &
+                _db.tasks.status.isIn(const ['pending', 'in_progress']),
+          ))
+        .get();
+    if (rows.isEmpty) return;
+
+    final taskIds = rows.map((r) => r.readTable(_db.tasks).recordId).toList();
+    await (_db.update(_db.tasks)..where((t) => t.recordId.isIn(taskIds))).write(
+      const TasksCompanion(status: Value('cancelled')),
+    );
+    await (_db.update(_db.records)
+          ..where((r) => r.id.isIn(taskIds) & r.deletedAt.isNull()))
+        .write(RecordsCompanion(updatedAt: Value(now)));
+  }
+
+  Future<void> _syncPendingBillDueTasks({
+    required String billRecordId,
+    required String previousBillTitle,
+    required String newBillTitle,
+    required DateTime newDueDate,
+    required DateTime todayUtc,
+    required DateTime now,
+  }) async {
+    final rows = await (_db.select(_db.tasks).join([
+      innerJoin(_db.records, _db.records.id.equalsExp(_db.tasks.recordId)),
+    ])
+          ..where(
+            _db.records.recordType.equals('task') &
+                _db.records.deletedAt.isNull() &
+                _db.tasks.taskKind.equals(TaskItem.billDueKind) &
+                _db.tasks.linkedBillRecordId.equals(billRecordId) &
+                _db.tasks.status.isIn(const ['pending', 'in_progress']),
+          ))
+        .get();
+    if (rows.isEmpty) return;
+
+    final defaultOldTitle = 'Pay $previousBillTitle';
+    final defaultNewTitle = 'Pay $newBillTitle';
+    final newPriority = newDueDate.isBefore(todayUtc) ? 'high' : 'medium';
+
+    for (final row in rows) {
+      final taskRec = row.readTable(_db.records);
+      await (_db.update(_db.tasks)..where((t) => t.recordId.equals(taskRec.id))).write(
+        TasksCompanion(
+          dueDate: Value(newDueDate),
+          priority: Value(newPriority),
+        ),
+      );
+      await (_db.update(_db.records)
+            ..where((r) => r.id.equals(taskRec.id) & r.deletedAt.isNull()))
+          .write(
+        RecordsCompanion(
+          title: taskRec.title == defaultOldTitle ? Value(defaultNewTitle) : const Value.absent(),
+          updatedAt: Value(now),
+        ),
+      );
+    }
   }
 
   Future<int> _processSingleDueBill({
@@ -654,6 +859,7 @@ class BillRepositoryImpl implements BillRepository {
     await (_db.update(_db.records)..where((r) => r.id.equals(rec.id))).write(
       RecordsCompanion(updatedAt: Value(updatedAtUtc)),
     );
+    await _completePendingBillDueTasks(rec.id, updatedAtUtc);
 
     return newlyLogged;
   }
@@ -672,6 +878,7 @@ class BillRepositoryImpl implements BillRepository {
       await (_db.update(_db.records)..where((r) => r.id.equals(billRecordId))).write(
         RecordsCompanion(updatedAt: Value(now)),
       );
+      await _cancelPendingBillDueTasks(billRecordId, now);
       return (await getBillById(billRecordId))!;
     });
   }
@@ -693,6 +900,7 @@ class BillRepositoryImpl implements BillRepository {
       await (_db.update(_db.records)..where((r) => r.id.equals(billRecordId))).write(
         RecordsCompanion(updatedAt: Value(now)),
       );
+      await _cancelPendingBillDueTasks(billRecordId, now);
       return (await getBillById(billRecordId))!;
     });
   }
@@ -1048,12 +1256,16 @@ class BillRepositoryImpl implements BillRepository {
 
   @override
   Future<void> softDeleteBillRecord(String recordId) async {
-    await (_db.update(_db.records)..where((r) => r.id.equals(recordId))).write(
-      RecordsCompanion(
-        deletedAt: Value(DateTime.now().toUtc()),
-        updatedAt: Value(DateTime.now().toUtc()),
-      ),
-    );
+    await _db.transaction(() async {
+      final now = DateTime.now().toUtc();
+      await (_db.update(_db.records)..where((r) => r.id.equals(recordId))).write(
+        RecordsCompanion(
+          deletedAt: Value(now),
+          updatedAt: Value(now),
+        ),
+      );
+      await _cancelPendingBillDueTasks(recordId, now);
+    });
   }
 
   RecordWithBill _mapRowToRecordWithBill(
@@ -1095,6 +1307,8 @@ class BillRepositoryImpl implements BillRepository {
         paidAt: billEntity.paidAt?.toUtc(),
         recurrenceCycle: billEntity.recurrenceCycle,
         autoLogPayment: billEntity.autoLogPayment,
+        taskReminderEnabled: billEntity.taskReminderEnabled,
+        taskReminderDaysBefore: billEntity.taskReminderDaysBefore,
         linkedAssetRecordId: billEntity.linkedAssetRecordId,
         linkedExpenseRecordId: billEntity.linkedExpenseRecordId,
       ),

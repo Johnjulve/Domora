@@ -579,6 +579,14 @@ class _BillDetailSheetState extends ConsumerState<BillDetailSheet> {
                 'Payment Mode',
                 bill.autoLogPayment ? 'Auto-log ON' : 'Manual',
               ),
+              const Divider(),
+              _buildDetailRow(
+                context,
+                'Task Reminder',
+                bill.taskReminderEnabled
+                    ? '${bill.taskReminderDaysBefore} ${bill.taskReminderDaysBefore == 1 ? 'day' : 'days'} before due'
+                    : 'Off',
+              ),
             ],
             if (bill.providerName != null) ...[
               const Divider(),

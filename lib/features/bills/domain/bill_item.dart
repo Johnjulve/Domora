@@ -163,6 +163,8 @@ class BillItem {
   final DateTime? paidAt;
   final String? recurrenceCycle;
   final bool autoLogPayment;
+  final bool taskReminderEnabled;
+  final int taskReminderDaysBefore;
   final String? linkedAssetRecordId;
   final String? linkedExpenseRecordId;
 
@@ -180,6 +182,8 @@ class BillItem {
     this.paidAt,
     this.recurrenceCycle,
     this.autoLogPayment = false,
+    this.taskReminderEnabled = true,
+    this.taskReminderDaysBefore = 5,
     this.linkedAssetRecordId,
     this.linkedExpenseRecordId,
   });
@@ -240,6 +244,8 @@ class BillItem {
     DateTime? paidAt,
     String? recurrenceCycle,
     bool? autoLogPayment,
+    bool? taskReminderEnabled,
+    int? taskReminderDaysBefore,
     String? linkedAssetRecordId,
     String? linkedExpenseRecordId,
   }) {
@@ -257,6 +263,8 @@ class BillItem {
       paidAt: paidAt ?? this.paidAt,
       recurrenceCycle: recurrenceCycle ?? this.recurrenceCycle,
       autoLogPayment: autoLogPayment ?? this.autoLogPayment,
+      taskReminderEnabled: taskReminderEnabled ?? this.taskReminderEnabled,
+      taskReminderDaysBefore: taskReminderDaysBefore ?? this.taskReminderDaysBefore,
       linkedAssetRecordId: linkedAssetRecordId ?? this.linkedAssetRecordId,
       linkedExpenseRecordId: linkedExpenseRecordId ?? this.linkedExpenseRecordId,
     );
@@ -280,6 +288,8 @@ class BillItem {
           paidAt == other.paidAt &&
           recurrenceCycle == other.recurrenceCycle &&
           autoLogPayment == other.autoLogPayment &&
+          taskReminderEnabled == other.taskReminderEnabled &&
+          taskReminderDaysBefore == other.taskReminderDaysBefore &&
           linkedAssetRecordId == other.linkedAssetRecordId &&
           linkedExpenseRecordId == other.linkedExpenseRecordId;
 
@@ -298,6 +308,8 @@ class BillItem {
         paidAt,
         recurrenceCycle,
         autoLogPayment,
+        taskReminderEnabled,
+        taskReminderDaysBefore,
         linkedAssetRecordId,
         linkedExpenseRecordId,
       );

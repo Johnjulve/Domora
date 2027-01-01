@@ -2912,6 +2912,20 @@ class $TasksTable extends Tasks with TableInfo<$TasksTable, TaskEntity> {
       'REFERENCES records (id) ON DELETE SET NULL',
     ),
   );
+  static const VerificationMeta _linkedBillRecordIdMeta =
+      const VerificationMeta('linkedBillRecordId');
+  @override
+  late final GeneratedColumn<String> linkedBillRecordId =
+      GeneratedColumn<String>(
+        'linked_bill_record_id',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+        defaultConstraints: GeneratedColumn.constraintIsAlways(
+          'REFERENCES records (id) ON DELETE SET NULL',
+        ),
+      );
   @override
   List<GeneratedColumn> get $columns => [
     recordId,
@@ -2922,6 +2936,7 @@ class $TasksTable extends Tasks with TableInfo<$TasksTable, TaskEntity> {
     recurrenceRule,
     taskKind,
     assetRecordId,
+    linkedBillRecordId,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -2994,6 +3009,15 @@ class $TasksTable extends Tasks with TableInfo<$TasksTable, TaskEntity> {
         ),
       );
     }
+    if (data.containsKey('linked_bill_record_id')) {
+      context.handle(
+        _linkedBillRecordIdMeta,
+        linkedBillRecordId.isAcceptableOrUnknown(
+          data['linked_bill_record_id']!,
+          _linkedBillRecordIdMeta,
+        ),
+      );
+    }
     return context;
   }
 
@@ -3035,6 +3059,10 @@ class $TasksTable extends Tasks with TableInfo<$TasksTable, TaskEntity> {
         DriftSqlType.string,
         data['${effectivePrefix}asset_record_id'],
       ),
+      linkedBillRecordId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}linked_bill_record_id'],
+      ),
     );
   }
 
@@ -3053,6 +3081,7 @@ class TaskEntity extends DataClass implements Insertable<TaskEntity> {
   final String? recurrenceRule;
   final String? taskKind;
   final String? assetRecordId;
+  final String? linkedBillRecordId;
   const TaskEntity({
     required this.recordId,
     this.dueDate,
@@ -3062,6 +3091,7 @@ class TaskEntity extends DataClass implements Insertable<TaskEntity> {
     this.recurrenceRule,
     this.taskKind,
     this.assetRecordId,
+    this.linkedBillRecordId,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -3083,6 +3113,9 @@ class TaskEntity extends DataClass implements Insertable<TaskEntity> {
     }
     if (!nullToAbsent || assetRecordId != null) {
       map['asset_record_id'] = Variable<String>(assetRecordId);
+    }
+    if (!nullToAbsent || linkedBillRecordId != null) {
+      map['linked_bill_record_id'] = Variable<String>(linkedBillRecordId);
     }
     return map;
   }
@@ -3107,6 +3140,9 @@ class TaskEntity extends DataClass implements Insertable<TaskEntity> {
       assetRecordId: assetRecordId == null && nullToAbsent
           ? const Value.absent()
           : Value(assetRecordId),
+      linkedBillRecordId: linkedBillRecordId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(linkedBillRecordId),
     );
   }
 
@@ -3124,6 +3160,9 @@ class TaskEntity extends DataClass implements Insertable<TaskEntity> {
       recurrenceRule: serializer.fromJson<String?>(json['recurrenceRule']),
       taskKind: serializer.fromJson<String?>(json['taskKind']),
       assetRecordId: serializer.fromJson<String?>(json['assetRecordId']),
+      linkedBillRecordId: serializer.fromJson<String?>(
+        json['linkedBillRecordId'],
+      ),
     );
   }
   @override
@@ -3138,6 +3177,7 @@ class TaskEntity extends DataClass implements Insertable<TaskEntity> {
       'recurrenceRule': serializer.toJson<String?>(recurrenceRule),
       'taskKind': serializer.toJson<String?>(taskKind),
       'assetRecordId': serializer.toJson<String?>(assetRecordId),
+      'linkedBillRecordId': serializer.toJson<String?>(linkedBillRecordId),
     };
   }
 
@@ -3150,6 +3190,7 @@ class TaskEntity extends DataClass implements Insertable<TaskEntity> {
     Value<String?> recurrenceRule = const Value.absent(),
     Value<String?> taskKind = const Value.absent(),
     Value<String?> assetRecordId = const Value.absent(),
+    Value<String?> linkedBillRecordId = const Value.absent(),
   }) => TaskEntity(
     recordId: recordId ?? this.recordId,
     dueDate: dueDate.present ? dueDate.value : this.dueDate,
@@ -3163,6 +3204,9 @@ class TaskEntity extends DataClass implements Insertable<TaskEntity> {
     assetRecordId: assetRecordId.present
         ? assetRecordId.value
         : this.assetRecordId,
+    linkedBillRecordId: linkedBillRecordId.present
+        ? linkedBillRecordId.value
+        : this.linkedBillRecordId,
   );
   TaskEntity copyWithCompanion(TasksCompanion data) {
     return TaskEntity(
@@ -3180,6 +3224,9 @@ class TaskEntity extends DataClass implements Insertable<TaskEntity> {
       assetRecordId: data.assetRecordId.present
           ? data.assetRecordId.value
           : this.assetRecordId,
+      linkedBillRecordId: data.linkedBillRecordId.present
+          ? data.linkedBillRecordId.value
+          : this.linkedBillRecordId,
     );
   }
 
@@ -3193,7 +3240,8 @@ class TaskEntity extends DataClass implements Insertable<TaskEntity> {
           ..write('completedAt: $completedAt, ')
           ..write('recurrenceRule: $recurrenceRule, ')
           ..write('taskKind: $taskKind, ')
-          ..write('assetRecordId: $assetRecordId')
+          ..write('assetRecordId: $assetRecordId, ')
+          ..write('linkedBillRecordId: $linkedBillRecordId')
           ..write(')'))
         .toString();
   }
@@ -3208,6 +3256,7 @@ class TaskEntity extends DataClass implements Insertable<TaskEntity> {
     recurrenceRule,
     taskKind,
     assetRecordId,
+    linkedBillRecordId,
   );
   @override
   bool operator ==(Object other) =>
@@ -3220,7 +3269,8 @@ class TaskEntity extends DataClass implements Insertable<TaskEntity> {
           other.completedAt == this.completedAt &&
           other.recurrenceRule == this.recurrenceRule &&
           other.taskKind == this.taskKind &&
-          other.assetRecordId == this.assetRecordId);
+          other.assetRecordId == this.assetRecordId &&
+          other.linkedBillRecordId == this.linkedBillRecordId);
 }
 
 class TasksCompanion extends UpdateCompanion<TaskEntity> {
@@ -3232,6 +3282,7 @@ class TasksCompanion extends UpdateCompanion<TaskEntity> {
   final Value<String?> recurrenceRule;
   final Value<String?> taskKind;
   final Value<String?> assetRecordId;
+  final Value<String?> linkedBillRecordId;
   final Value<int> rowid;
   const TasksCompanion({
     this.recordId = const Value.absent(),
@@ -3242,6 +3293,7 @@ class TasksCompanion extends UpdateCompanion<TaskEntity> {
     this.recurrenceRule = const Value.absent(),
     this.taskKind = const Value.absent(),
     this.assetRecordId = const Value.absent(),
+    this.linkedBillRecordId = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   TasksCompanion.insert({
@@ -3253,6 +3305,7 @@ class TasksCompanion extends UpdateCompanion<TaskEntity> {
     this.recurrenceRule = const Value.absent(),
     this.taskKind = const Value.absent(),
     this.assetRecordId = const Value.absent(),
+    this.linkedBillRecordId = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : recordId = Value(recordId);
   static Insertable<TaskEntity> custom({
@@ -3264,6 +3317,7 @@ class TasksCompanion extends UpdateCompanion<TaskEntity> {
     Expression<String>? recurrenceRule,
     Expression<String>? taskKind,
     Expression<String>? assetRecordId,
+    Expression<String>? linkedBillRecordId,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -3275,6 +3329,8 @@ class TasksCompanion extends UpdateCompanion<TaskEntity> {
       if (recurrenceRule != null) 'recurrence_rule': recurrenceRule,
       if (taskKind != null) 'task_kind': taskKind,
       if (assetRecordId != null) 'asset_record_id': assetRecordId,
+      if (linkedBillRecordId != null)
+        'linked_bill_record_id': linkedBillRecordId,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -3288,6 +3344,7 @@ class TasksCompanion extends UpdateCompanion<TaskEntity> {
     Value<String?>? recurrenceRule,
     Value<String?>? taskKind,
     Value<String?>? assetRecordId,
+    Value<String?>? linkedBillRecordId,
     Value<int>? rowid,
   }) {
     return TasksCompanion(
@@ -3299,6 +3356,7 @@ class TasksCompanion extends UpdateCompanion<TaskEntity> {
       recurrenceRule: recurrenceRule ?? this.recurrenceRule,
       taskKind: taskKind ?? this.taskKind,
       assetRecordId: assetRecordId ?? this.assetRecordId,
+      linkedBillRecordId: linkedBillRecordId ?? this.linkedBillRecordId,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -3330,6 +3388,9 @@ class TasksCompanion extends UpdateCompanion<TaskEntity> {
     if (assetRecordId.present) {
       map['asset_record_id'] = Variable<String>(assetRecordId.value);
     }
+    if (linkedBillRecordId.present) {
+      map['linked_bill_record_id'] = Variable<String>(linkedBillRecordId.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -3347,6 +3408,7 @@ class TasksCompanion extends UpdateCompanion<TaskEntity> {
           ..write('recurrenceRule: $recurrenceRule, ')
           ..write('taskKind: $taskKind, ')
           ..write('assetRecordId: $assetRecordId, ')
+          ..write('linkedBillRecordId: $linkedBillRecordId, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -4708,6 +4770,31 @@ class $BillsTable extends Bills with TableInfo<$BillsTable, BillEntity> {
     ),
     defaultValue: const Constant(false),
   );
+  static const VerificationMeta _taskReminderEnabledMeta =
+      const VerificationMeta('taskReminderEnabled');
+  @override
+  late final GeneratedColumn<bool> taskReminderEnabled = GeneratedColumn<bool>(
+    'task_reminder_enabled',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("task_reminder_enabled" IN (0, 1))',
+    ),
+    defaultValue: const Constant(true),
+  );
+  static const VerificationMeta _taskReminderDaysBeforeMeta =
+      const VerificationMeta('taskReminderDaysBefore');
+  @override
+  late final GeneratedColumn<int> taskReminderDaysBefore = GeneratedColumn<int>(
+    'task_reminder_days_before',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(5),
+  );
   static const VerificationMeta _linkedAssetRecordIdMeta =
       const VerificationMeta('linkedAssetRecordId');
   @override
@@ -4751,6 +4838,8 @@ class $BillsTable extends Bills with TableInfo<$BillsTable, BillEntity> {
     paidAt,
     recurrenceCycle,
     autoLogPayment,
+    taskReminderEnabled,
+    taskReminderDaysBefore,
     linkedAssetRecordId,
     linkedExpenseRecordId,
   ];
@@ -4878,6 +4967,24 @@ class $BillsTable extends Bills with TableInfo<$BillsTable, BillEntity> {
         ),
       );
     }
+    if (data.containsKey('task_reminder_enabled')) {
+      context.handle(
+        _taskReminderEnabledMeta,
+        taskReminderEnabled.isAcceptableOrUnknown(
+          data['task_reminder_enabled']!,
+          _taskReminderEnabledMeta,
+        ),
+      );
+    }
+    if (data.containsKey('task_reminder_days_before')) {
+      context.handle(
+        _taskReminderDaysBeforeMeta,
+        taskReminderDaysBefore.isAcceptableOrUnknown(
+          data['task_reminder_days_before']!,
+          _taskReminderDaysBeforeMeta,
+        ),
+      );
+    }
     if (data.containsKey('linked_asset_record_id')) {
       context.handle(
         _linkedAssetRecordIdMeta,
@@ -4957,6 +5064,14 @@ class $BillsTable extends Bills with TableInfo<$BillsTable, BillEntity> {
         DriftSqlType.bool,
         data['${effectivePrefix}auto_log_payment'],
       )!,
+      taskReminderEnabled: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}task_reminder_enabled'],
+      )!,
+      taskReminderDaysBefore: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}task_reminder_days_before'],
+      )!,
       linkedAssetRecordId: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}linked_asset_record_id'],
@@ -4988,6 +5103,8 @@ class BillEntity extends DataClass implements Insertable<BillEntity> {
   final DateTime? paidAt;
   final String? recurrenceCycle;
   final bool autoLogPayment;
+  final bool taskReminderEnabled;
+  final int taskReminderDaysBefore;
   final String? linkedAssetRecordId;
   final String? linkedExpenseRecordId;
   const BillEntity({
@@ -5004,6 +5121,8 @@ class BillEntity extends DataClass implements Insertable<BillEntity> {
     this.paidAt,
     this.recurrenceCycle,
     required this.autoLogPayment,
+    required this.taskReminderEnabled,
+    required this.taskReminderDaysBefore,
     this.linkedAssetRecordId,
     this.linkedExpenseRecordId,
   });
@@ -5037,6 +5156,8 @@ class BillEntity extends DataClass implements Insertable<BillEntity> {
       map['recurrence_cycle'] = Variable<String>(recurrenceCycle);
     }
     map['auto_log_payment'] = Variable<bool>(autoLogPayment);
+    map['task_reminder_enabled'] = Variable<bool>(taskReminderEnabled);
+    map['task_reminder_days_before'] = Variable<int>(taskReminderDaysBefore);
     if (!nullToAbsent || linkedAssetRecordId != null) {
       map['linked_asset_record_id'] = Variable<String>(linkedAssetRecordId);
     }
@@ -5075,6 +5196,8 @@ class BillEntity extends DataClass implements Insertable<BillEntity> {
           ? const Value.absent()
           : Value(recurrenceCycle),
       autoLogPayment: Value(autoLogPayment),
+      taskReminderEnabled: Value(taskReminderEnabled),
+      taskReminderDaysBefore: Value(taskReminderDaysBefore),
       linkedAssetRecordId: linkedAssetRecordId == null && nullToAbsent
           ? const Value.absent()
           : Value(linkedAssetRecordId),
@@ -5107,6 +5230,12 @@ class BillEntity extends DataClass implements Insertable<BillEntity> {
       paidAt: serializer.fromJson<DateTime?>(json['paidAt']),
       recurrenceCycle: serializer.fromJson<String?>(json['recurrenceCycle']),
       autoLogPayment: serializer.fromJson<bool>(json['autoLogPayment']),
+      taskReminderEnabled: serializer.fromJson<bool>(
+        json['taskReminderEnabled'],
+      ),
+      taskReminderDaysBefore: serializer.fromJson<int>(
+        json['taskReminderDaysBefore'],
+      ),
       linkedAssetRecordId: serializer.fromJson<String?>(
         json['linkedAssetRecordId'],
       ),
@@ -5132,6 +5261,8 @@ class BillEntity extends DataClass implements Insertable<BillEntity> {
       'paidAt': serializer.toJson<DateTime?>(paidAt),
       'recurrenceCycle': serializer.toJson<String?>(recurrenceCycle),
       'autoLogPayment': serializer.toJson<bool>(autoLogPayment),
+      'taskReminderEnabled': serializer.toJson<bool>(taskReminderEnabled),
+      'taskReminderDaysBefore': serializer.toJson<int>(taskReminderDaysBefore),
       'linkedAssetRecordId': serializer.toJson<String?>(linkedAssetRecordId),
       'linkedExpenseRecordId': serializer.toJson<String?>(
         linkedExpenseRecordId,
@@ -5153,6 +5284,8 @@ class BillEntity extends DataClass implements Insertable<BillEntity> {
     Value<DateTime?> paidAt = const Value.absent(),
     Value<String?> recurrenceCycle = const Value.absent(),
     bool? autoLogPayment,
+    bool? taskReminderEnabled,
+    int? taskReminderDaysBefore,
     Value<String?> linkedAssetRecordId = const Value.absent(),
     Value<String?> linkedExpenseRecordId = const Value.absent(),
   }) => BillEntity(
@@ -5177,6 +5310,9 @@ class BillEntity extends DataClass implements Insertable<BillEntity> {
         ? recurrenceCycle.value
         : this.recurrenceCycle,
     autoLogPayment: autoLogPayment ?? this.autoLogPayment,
+    taskReminderEnabled: taskReminderEnabled ?? this.taskReminderEnabled,
+    taskReminderDaysBefore:
+        taskReminderDaysBefore ?? this.taskReminderDaysBefore,
     linkedAssetRecordId: linkedAssetRecordId.present
         ? linkedAssetRecordId.value
         : this.linkedAssetRecordId,
@@ -5219,6 +5355,12 @@ class BillEntity extends DataClass implements Insertable<BillEntity> {
       autoLogPayment: data.autoLogPayment.present
           ? data.autoLogPayment.value
           : this.autoLogPayment,
+      taskReminderEnabled: data.taskReminderEnabled.present
+          ? data.taskReminderEnabled.value
+          : this.taskReminderEnabled,
+      taskReminderDaysBefore: data.taskReminderDaysBefore.present
+          ? data.taskReminderDaysBefore.value
+          : this.taskReminderDaysBefore,
       linkedAssetRecordId: data.linkedAssetRecordId.present
           ? data.linkedAssetRecordId.value
           : this.linkedAssetRecordId,
@@ -5244,6 +5386,8 @@ class BillEntity extends DataClass implements Insertable<BillEntity> {
           ..write('paidAt: $paidAt, ')
           ..write('recurrenceCycle: $recurrenceCycle, ')
           ..write('autoLogPayment: $autoLogPayment, ')
+          ..write('taskReminderEnabled: $taskReminderEnabled, ')
+          ..write('taskReminderDaysBefore: $taskReminderDaysBefore, ')
           ..write('linkedAssetRecordId: $linkedAssetRecordId, ')
           ..write('linkedExpenseRecordId: $linkedExpenseRecordId')
           ..write(')'))
@@ -5265,6 +5409,8 @@ class BillEntity extends DataClass implements Insertable<BillEntity> {
     paidAt,
     recurrenceCycle,
     autoLogPayment,
+    taskReminderEnabled,
+    taskReminderDaysBefore,
     linkedAssetRecordId,
     linkedExpenseRecordId,
   );
@@ -5285,6 +5431,8 @@ class BillEntity extends DataClass implements Insertable<BillEntity> {
           other.paidAt == this.paidAt &&
           other.recurrenceCycle == this.recurrenceCycle &&
           other.autoLogPayment == this.autoLogPayment &&
+          other.taskReminderEnabled == this.taskReminderEnabled &&
+          other.taskReminderDaysBefore == this.taskReminderDaysBefore &&
           other.linkedAssetRecordId == this.linkedAssetRecordId &&
           other.linkedExpenseRecordId == this.linkedExpenseRecordId);
 }
@@ -5303,6 +5451,8 @@ class BillsCompanion extends UpdateCompanion<BillEntity> {
   final Value<DateTime?> paidAt;
   final Value<String?> recurrenceCycle;
   final Value<bool> autoLogPayment;
+  final Value<bool> taskReminderEnabled;
+  final Value<int> taskReminderDaysBefore;
   final Value<String?> linkedAssetRecordId;
   final Value<String?> linkedExpenseRecordId;
   final Value<int> rowid;
@@ -5320,6 +5470,8 @@ class BillsCompanion extends UpdateCompanion<BillEntity> {
     this.paidAt = const Value.absent(),
     this.recurrenceCycle = const Value.absent(),
     this.autoLogPayment = const Value.absent(),
+    this.taskReminderEnabled = const Value.absent(),
+    this.taskReminderDaysBefore = const Value.absent(),
     this.linkedAssetRecordId = const Value.absent(),
     this.linkedExpenseRecordId = const Value.absent(),
     this.rowid = const Value.absent(),
@@ -5338,6 +5490,8 @@ class BillsCompanion extends UpdateCompanion<BillEntity> {
     this.paidAt = const Value.absent(),
     this.recurrenceCycle = const Value.absent(),
     this.autoLogPayment = const Value.absent(),
+    this.taskReminderEnabled = const Value.absent(),
+    this.taskReminderDaysBefore = const Value.absent(),
     this.linkedAssetRecordId = const Value.absent(),
     this.linkedExpenseRecordId = const Value.absent(),
     this.rowid = const Value.absent(),
@@ -5357,6 +5511,8 @@ class BillsCompanion extends UpdateCompanion<BillEntity> {
     Expression<DateTime>? paidAt,
     Expression<String>? recurrenceCycle,
     Expression<bool>? autoLogPayment,
+    Expression<bool>? taskReminderEnabled,
+    Expression<int>? taskReminderDaysBefore,
     Expression<String>? linkedAssetRecordId,
     Expression<String>? linkedExpenseRecordId,
     Expression<int>? rowid,
@@ -5376,6 +5532,10 @@ class BillsCompanion extends UpdateCompanion<BillEntity> {
       if (paidAt != null) 'paid_at': paidAt,
       if (recurrenceCycle != null) 'recurrence_cycle': recurrenceCycle,
       if (autoLogPayment != null) 'auto_log_payment': autoLogPayment,
+      if (taskReminderEnabled != null)
+        'task_reminder_enabled': taskReminderEnabled,
+      if (taskReminderDaysBefore != null)
+        'task_reminder_days_before': taskReminderDaysBefore,
       if (linkedAssetRecordId != null)
         'linked_asset_record_id': linkedAssetRecordId,
       if (linkedExpenseRecordId != null)
@@ -5398,6 +5558,8 @@ class BillsCompanion extends UpdateCompanion<BillEntity> {
     Value<DateTime?>? paidAt,
     Value<String?>? recurrenceCycle,
     Value<bool>? autoLogPayment,
+    Value<bool>? taskReminderEnabled,
+    Value<int>? taskReminderDaysBefore,
     Value<String?>? linkedAssetRecordId,
     Value<String?>? linkedExpenseRecordId,
     Value<int>? rowid,
@@ -5416,6 +5578,9 @@ class BillsCompanion extends UpdateCompanion<BillEntity> {
       paidAt: paidAt ?? this.paidAt,
       recurrenceCycle: recurrenceCycle ?? this.recurrenceCycle,
       autoLogPayment: autoLogPayment ?? this.autoLogPayment,
+      taskReminderEnabled: taskReminderEnabled ?? this.taskReminderEnabled,
+      taskReminderDaysBefore:
+          taskReminderDaysBefore ?? this.taskReminderDaysBefore,
       linkedAssetRecordId: linkedAssetRecordId ?? this.linkedAssetRecordId,
       linkedExpenseRecordId:
           linkedExpenseRecordId ?? this.linkedExpenseRecordId,
@@ -5467,6 +5632,14 @@ class BillsCompanion extends UpdateCompanion<BillEntity> {
     if (autoLogPayment.present) {
       map['auto_log_payment'] = Variable<bool>(autoLogPayment.value);
     }
+    if (taskReminderEnabled.present) {
+      map['task_reminder_enabled'] = Variable<bool>(taskReminderEnabled.value);
+    }
+    if (taskReminderDaysBefore.present) {
+      map['task_reminder_days_before'] = Variable<int>(
+        taskReminderDaysBefore.value,
+      );
+    }
     if (linkedAssetRecordId.present) {
       map['linked_asset_record_id'] = Variable<String>(
         linkedAssetRecordId.value,
@@ -5499,6 +5672,8 @@ class BillsCompanion extends UpdateCompanion<BillEntity> {
           ..write('paidAt: $paidAt, ')
           ..write('recurrenceCycle: $recurrenceCycle, ')
           ..write('autoLogPayment: $autoLogPayment, ')
+          ..write('taskReminderEnabled: $taskReminderEnabled, ')
+          ..write('taskReminderDaysBefore: $taskReminderDaysBefore, ')
           ..write('linkedAssetRecordId: $linkedAssetRecordId, ')
           ..write('linkedExpenseRecordId: $linkedExpenseRecordId, ')
           ..write('rowid: $rowid')
@@ -6619,6 +6794,13 @@ abstract class _$AppDatabase extends GeneratedDatabase {
         limitUpdateKind: UpdateKind.delete,
       ),
       result: [TableUpdate('tasks', kind: UpdateKind.delete)],
+    ),
+    WritePropagation(
+      on: TableUpdateQuery.onTableName(
+        'records',
+        limitUpdateKind: UpdateKind.delete,
+      ),
+      result: [TableUpdate('tasks', kind: UpdateKind.update)],
     ),
     WritePropagation(
       on: TableUpdateQuery.onTableName(
@@ -8073,6 +8255,24 @@ final class $$RecordsTableReferences
     );
   }
 
+  static MultiTypedResultKey<$TasksTable, List<TaskEntity>> _tasksForBillTable(
+    _$AppDatabase db,
+  ) => MultiTypedResultKey.fromTable(
+    db.tasks,
+    aliasName: 'records__id__tasks__linked_bill_record_id',
+  );
+
+  $$TasksTableProcessedTableManager get tasksForBill {
+    final manager = $$TasksTableTableManager($_db, $_db.tasks).filter(
+      (f) => f.linkedBillRecordId.id.sqlEquals($_itemColumn<String>('id')!),
+    );
+
+    final cache = $_typedResult.readTableOrNull(_tasksForBillTable($_db));
+    return ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: cache),
+    );
+  }
+
   static MultiTypedResultKey<$DocumentsTable, List<DocumentEntity>>
   _documentRecordTable(_$AppDatabase db) => MultiTypedResultKey.fromTable(
     db.documents,
@@ -8408,6 +8608,31 @@ class $$RecordsTableFilterComposer
       getCurrentColumn: (t) => t.id,
       referencedTable: $db.tasks,
       getReferencedColumn: (t) => t.assetRecordId,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$TasksTableFilterComposer(
+            $db: $db,
+            $table: $db.tasks,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return f(composer);
+  }
+
+  Expression<bool> tasksForBill(
+    Expression<bool> Function($$TasksTableFilterComposer f) f,
+  ) {
+    final $$TasksTableFilterComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.id,
+      referencedTable: $db.tasks,
+      getReferencedColumn: (t) => t.linkedBillRecordId,
       builder:
           (
             joinBuilder, {
@@ -8940,6 +9165,31 @@ class $$RecordsTableAnnotationComposer
     return f(composer);
   }
 
+  Expression<T> tasksForBill<T extends Object>(
+    Expression<T> Function($$TasksTableAnnotationComposer a) f,
+  ) {
+    final $$TasksTableAnnotationComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.id,
+      referencedTable: $db.tasks,
+      getReferencedColumn: (t) => t.linkedBillRecordId,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$TasksTableAnnotationComposer(
+            $db: $db,
+            $table: $db.tasks,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return f(composer);
+  }
+
   Expression<T> documentRecord<T extends Object>(
     Expression<T> Function($$DocumentsTableAnnotationComposer a) f,
   ) {
@@ -9210,6 +9460,7 @@ class $$RecordsTableTableManager
             bool assetRecord,
             bool taskRecord,
             bool tasksForAsset,
+            bool tasksForBill,
             bool documentRecord,
             bool documentsForAsset,
             bool expenseRecord,
@@ -9304,6 +9555,7 @@ class $$RecordsTableTableManager
                 assetRecord = false,
                 taskRecord = false,
                 tasksForAsset = false,
+                tasksForBill = false,
                 documentRecord = false,
                 documentsForAsset = false,
                 expenseRecord = false,
@@ -9321,6 +9573,7 @@ class $$RecordsTableTableManager
                     if (assetRecord) db.assets,
                     if (taskRecord) db.tasks,
                     if (tasksForAsset) db.tasks,
+                    if (tasksForBill) db.tasks,
                     if (documentRecord) db.documents,
                     if (documentsForAsset) db.documents,
                     if (expenseRecord) db.expenses,
@@ -9437,6 +9690,26 @@ class $$RecordsTableTableManager
                               ).tasksForAsset,
                           currentColumn: 'id',
                           referencedColumn: 'asset_record_id',
+                          typedResults: items,
+                        ),
+                      if (tasksForBill)
+                        await $_getPrefetchedDataByColumns<
+                          RecordEntity,
+                          $RecordsTable,
+                          TaskEntity,
+                          $TasksTable
+                        >(
+                          currentTable: table,
+                          referencedTable: $$RecordsTableReferences
+                              ._tasksForBillTable(db),
+                          managerFromTypedResult: (p0) =>
+                              $$RecordsTableReferences(
+                                db,
+                                table,
+                                p0,
+                              ).tasksForBill,
+                          currentColumn: 'id',
+                          referencedColumn: 'linked_bill_record_id',
                           typedResults: items,
                         ),
                       if (documentRecord)
@@ -9665,6 +9938,7 @@ typedef $$RecordsTableProcessedTableManager =
         bool assetRecord,
         bool taskRecord,
         bool tasksForAsset,
+        bool tasksForBill,
         bool documentRecord,
         bool documentsForAsset,
         bool expenseRecord,
@@ -10258,6 +10532,7 @@ typedef $$TasksTableCreateCompanionBuilder =
       Value<String?> recurrenceRule,
       Value<String?> taskKind,
       Value<String?> assetRecordId,
+      Value<String?> linkedBillRecordId,
       Value<int> rowid,
     });
 typedef $$TasksTableUpdateCompanionBuilder =
@@ -10270,6 +10545,7 @@ typedef $$TasksTableUpdateCompanionBuilder =
       Value<String?> recurrenceRule,
       Value<String?> taskKind,
       Value<String?> assetRecordId,
+      Value<String?> linkedBillRecordId,
       Value<int> rowid,
     });
 
@@ -10305,6 +10581,23 @@ final class $$TasksTableReferences
       $_db.records,
     ).filter((f) => f.id.sqlEquals($_column));
     final item = $_typedResult.readTableOrNull(_assetRecordIdTable($_db));
+    if (item == null) return manager;
+    return ProcessedTableManager(
+      manager.$state.copyWith(prefetchedData: [item]),
+    );
+  }
+
+  static $RecordsTable _linkedBillRecordIdTable(_$AppDatabase db) =>
+      db.records.createAlias('tasks__linked_bill_record_id__records__id');
+
+  $$RecordsTableProcessedTableManager? get linkedBillRecordId {
+    final $_column = $_itemColumn<String>('linked_bill_record_id');
+    if ($_column == null) return null;
+    final manager = $$RecordsTableTableManager(
+      $_db,
+      $_db.records,
+    ).filter((f) => f.id.sqlEquals($_column));
+    final item = $_typedResult.readTableOrNull(_linkedBillRecordIdTable($_db));
     if (item == null) return manager;
     return ProcessedTableManager(
       manager.$state.copyWith(prefetchedData: [item]),
@@ -10377,6 +10670,29 @@ class $$TasksTableFilterComposer extends Composer<_$AppDatabase, $TasksTable> {
     final $$RecordsTableFilterComposer composer = $composerBuilder(
       composer: this,
       getCurrentColumn: (t) => t.assetRecordId,
+      referencedTable: $db.records,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$RecordsTableFilterComposer(
+            $db: $db,
+            $table: $db.records,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
+
+  $$RecordsTableFilterComposer get linkedBillRecordId {
+    final $$RecordsTableFilterComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.linkedBillRecordId,
       referencedTable: $db.records,
       getReferencedColumn: (t) => t.id,
       builder:
@@ -10481,6 +10797,29 @@ class $$TasksTableOrderingComposer
     );
     return composer;
   }
+
+  $$RecordsTableOrderingComposer get linkedBillRecordId {
+    final $$RecordsTableOrderingComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.linkedBillRecordId,
+      referencedTable: $db.records,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$RecordsTableOrderingComposer(
+            $db: $db,
+            $table: $db.records,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
 }
 
 class $$TasksTableAnnotationComposer
@@ -10559,6 +10898,29 @@ class $$TasksTableAnnotationComposer
     );
     return composer;
   }
+
+  $$RecordsTableAnnotationComposer get linkedBillRecordId {
+    final $$RecordsTableAnnotationComposer composer = $composerBuilder(
+      composer: this,
+      getCurrentColumn: (t) => t.linkedBillRecordId,
+      referencedTable: $db.records,
+      getReferencedColumn: (t) => t.id,
+      builder:
+          (
+            joinBuilder, {
+            $addJoinBuilderToRootComposer,
+            $removeJoinBuilderFromRootComposer,
+          }) => $$RecordsTableAnnotationComposer(
+            $db: $db,
+            $table: $db.records,
+            $addJoinBuilderToRootComposer: $addJoinBuilderToRootComposer,
+            joinBuilder: joinBuilder,
+            $removeJoinBuilderFromRootComposer:
+                $removeJoinBuilderFromRootComposer,
+          ),
+    );
+    return composer;
+  }
 }
 
 class $$TasksTableTableManager
@@ -10574,7 +10936,11 @@ class $$TasksTableTableManager
           $$TasksTableUpdateCompanionBuilder,
           (TaskEntity, $$TasksTableReferences),
           TaskEntity,
-          PrefetchHooks Function({bool recordId, bool assetRecordId})
+          PrefetchHooks Function({
+            bool recordId,
+            bool assetRecordId,
+            bool linkedBillRecordId,
+          })
         > {
   $$TasksTableTableManager(_$AppDatabase db, $TasksTable table)
     : super(
@@ -10597,6 +10963,7 @@ class $$TasksTableTableManager
                 Value<String?> recurrenceRule = const Value.absent(),
                 Value<String?> taskKind = const Value.absent(),
                 Value<String?> assetRecordId = const Value.absent(),
+                Value<String?> linkedBillRecordId = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => TasksCompanion(
                 recordId: recordId,
@@ -10607,6 +10974,7 @@ class $$TasksTableTableManager
                 recurrenceRule: recurrenceRule,
                 taskKind: taskKind,
                 assetRecordId: assetRecordId,
+                linkedBillRecordId: linkedBillRecordId,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -10619,6 +10987,7 @@ class $$TasksTableTableManager
                 Value<String?> recurrenceRule = const Value.absent(),
                 Value<String?> taskKind = const Value.absent(),
                 Value<String?> assetRecordId = const Value.absent(),
+                Value<String?> linkedBillRecordId = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => TasksCompanion.insert(
                 recordId: recordId,
@@ -10629,6 +10998,7 @@ class $$TasksTableTableManager
                 recurrenceRule: recurrenceRule,
                 taskKind: taskKind,
                 assetRecordId: assetRecordId,
+                linkedBillRecordId: linkedBillRecordId,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
@@ -10639,60 +11009,78 @@ class $$TasksTableTableManager
                 ),
               )
               .toList(),
-          prefetchHooksCallback: ({recordId = false, assetRecordId = false}) {
-            return PrefetchHooks(
-              db: db,
-              explicitlyWatchedTables: [],
-              addJoins:
-                  <
-                    T extends TableManagerState<
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic,
-                      dynamic
-                    >
-                  >(state) {
-                    if (recordId) {
-                      state =
-                          state.withJoin(
-                                currentTable: table,
-                                currentColumn: table.recordId,
-                                referencedTable: $$TasksTableReferences
-                                    ._recordIdTable(db),
-                                referencedColumn: $$TasksTableReferences
-                                    ._recordIdTable(db)
-                                    .id,
-                              )
-                              as T;
-                    }
-                    if (assetRecordId) {
-                      state =
-                          state.withJoin(
-                                currentTable: table,
-                                currentColumn: table.assetRecordId,
-                                referencedTable: $$TasksTableReferences
-                                    ._assetRecordIdTable(db),
-                                referencedColumn: $$TasksTableReferences
-                                    ._assetRecordIdTable(db)
-                                    .id,
-                              )
-                              as T;
-                    }
+          prefetchHooksCallback:
+              ({
+                recordId = false,
+                assetRecordId = false,
+                linkedBillRecordId = false,
+              }) {
+                return PrefetchHooks(
+                  db: db,
+                  explicitlyWatchedTables: [],
+                  addJoins:
+                      <
+                        T extends TableManagerState<
+                          dynamic,
+                          dynamic,
+                          dynamic,
+                          dynamic,
+                          dynamic,
+                          dynamic,
+                          dynamic,
+                          dynamic,
+                          dynamic,
+                          dynamic,
+                          dynamic
+                        >
+                      >(state) {
+                        if (recordId) {
+                          state =
+                              state.withJoin(
+                                    currentTable: table,
+                                    currentColumn: table.recordId,
+                                    referencedTable: $$TasksTableReferences
+                                        ._recordIdTable(db),
+                                    referencedColumn: $$TasksTableReferences
+                                        ._recordIdTable(db)
+                                        .id,
+                                  )
+                                  as T;
+                        }
+                        if (assetRecordId) {
+                          state =
+                              state.withJoin(
+                                    currentTable: table,
+                                    currentColumn: table.assetRecordId,
+                                    referencedTable: $$TasksTableReferences
+                                        ._assetRecordIdTable(db),
+                                    referencedColumn: $$TasksTableReferences
+                                        ._assetRecordIdTable(db)
+                                        .id,
+                                  )
+                                  as T;
+                        }
+                        if (linkedBillRecordId) {
+                          state =
+                              state.withJoin(
+                                    currentTable: table,
+                                    currentColumn: table.linkedBillRecordId,
+                                    referencedTable: $$TasksTableReferences
+                                        ._linkedBillRecordIdTable(db),
+                                    referencedColumn: $$TasksTableReferences
+                                        ._linkedBillRecordIdTable(db)
+                                        .id,
+                                  )
+                                  as T;
+                        }
 
-                    return state;
+                        return state;
+                      },
+                  getPrefetchedDataCallback: (items) async {
+                    return [];
                   },
-              getPrefetchedDataCallback: (items) async {
-                return [];
+                );
               },
-            );
-          },
         ),
       );
 }
@@ -10709,7 +11097,11 @@ typedef $$TasksTableProcessedTableManager =
       $$TasksTableUpdateCompanionBuilder,
       (TaskEntity, $$TasksTableReferences),
       TaskEntity,
-      PrefetchHooks Function({bool recordId, bool assetRecordId})
+      PrefetchHooks Function({
+        bool recordId,
+        bool assetRecordId,
+        bool linkedBillRecordId,
+      })
     >;
 typedef $$DocumentsTableCreateCompanionBuilder =
     DocumentsCompanion Function({
@@ -11870,6 +12262,8 @@ typedef $$BillsTableCreateCompanionBuilder =
       Value<DateTime?> paidAt,
       Value<String?> recurrenceCycle,
       Value<bool> autoLogPayment,
+      Value<bool> taskReminderEnabled,
+      Value<int> taskReminderDaysBefore,
       Value<String?> linkedAssetRecordId,
       Value<String?> linkedExpenseRecordId,
       Value<int> rowid,
@@ -11889,6 +12283,8 @@ typedef $$BillsTableUpdateCompanionBuilder =
       Value<DateTime?> paidAt,
       Value<String?> recurrenceCycle,
       Value<bool> autoLogPayment,
+      Value<bool> taskReminderEnabled,
+      Value<int> taskReminderDaysBefore,
       Value<String?> linkedAssetRecordId,
       Value<String?> linkedExpenseRecordId,
       Value<int> rowid,
@@ -12017,6 +12413,16 @@ class $$BillsTableFilterComposer extends Composer<_$AppDatabase, $BillsTable> {
 
   ColumnFilters<bool> get autoLogPayment => $composableBuilder(
     column: $table.autoLogPayment,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get taskReminderEnabled => $composableBuilder(
+    column: $table.taskReminderEnabled,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get taskReminderDaysBefore => $composableBuilder(
+    column: $table.taskReminderDaysBefore,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -12159,6 +12565,16 @@ class $$BillsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<bool> get taskReminderEnabled => $composableBuilder(
+    column: $table.taskReminderEnabled,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get taskReminderDaysBefore => $composableBuilder(
+    column: $table.taskReminderDaysBefore,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   $$RecordsTableOrderingComposer get recordId {
     final $$RecordsTableOrderingComposer composer = $composerBuilder(
       composer: this,
@@ -12294,6 +12710,16 @@ class $$BillsTableAnnotationComposer
     builder: (column) => column,
   );
 
+  GeneratedColumn<bool> get taskReminderEnabled => $composableBuilder(
+    column: $table.taskReminderEnabled,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get taskReminderDaysBefore => $composableBuilder(
+    column: $table.taskReminderDaysBefore,
+    builder: (column) => column,
+  );
+
   $$RecordsTableAnnotationComposer get recordId {
     final $$RecordsTableAnnotationComposer composer = $composerBuilder(
       composer: this,
@@ -12409,6 +12835,8 @@ class $$BillsTableTableManager
                 Value<DateTime?> paidAt = const Value.absent(),
                 Value<String?> recurrenceCycle = const Value.absent(),
                 Value<bool> autoLogPayment = const Value.absent(),
+                Value<bool> taskReminderEnabled = const Value.absent(),
+                Value<int> taskReminderDaysBefore = const Value.absent(),
                 Value<String?> linkedAssetRecordId = const Value.absent(),
                 Value<String?> linkedExpenseRecordId = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
@@ -12426,6 +12854,8 @@ class $$BillsTableTableManager
                 paidAt: paidAt,
                 recurrenceCycle: recurrenceCycle,
                 autoLogPayment: autoLogPayment,
+                taskReminderEnabled: taskReminderEnabled,
+                taskReminderDaysBefore: taskReminderDaysBefore,
                 linkedAssetRecordId: linkedAssetRecordId,
                 linkedExpenseRecordId: linkedExpenseRecordId,
                 rowid: rowid,
@@ -12445,6 +12875,8 @@ class $$BillsTableTableManager
                 Value<DateTime?> paidAt = const Value.absent(),
                 Value<String?> recurrenceCycle = const Value.absent(),
                 Value<bool> autoLogPayment = const Value.absent(),
+                Value<bool> taskReminderEnabled = const Value.absent(),
+                Value<int> taskReminderDaysBefore = const Value.absent(),
                 Value<String?> linkedAssetRecordId = const Value.absent(),
                 Value<String?> linkedExpenseRecordId = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
@@ -12462,6 +12894,8 @@ class $$BillsTableTableManager
                 paidAt: paidAt,
                 recurrenceCycle: recurrenceCycle,
                 autoLogPayment: autoLogPayment,
+                taskReminderEnabled: taskReminderEnabled,
+                taskReminderDaysBefore: taskReminderDaysBefore,
                 linkedAssetRecordId: linkedAssetRecordId,
                 linkedExpenseRecordId: linkedExpenseRecordId,
                 rowid: rowid,
