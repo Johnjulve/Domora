@@ -7,8 +7,10 @@ import 'package:domora/features/bills/domain/bill_item.dart';
 import 'package:domora/features/categories/data/category_repository_impl.dart';
 import 'package:domora/features/categories/domain/category.dart';
 import 'package:domora/features/expenses/data/expense_repository_impl.dart';
+import 'package:domora/features/expenses/domain/date_range_filter.dart';
 import 'package:domora/features/expenses/domain/expense_item.dart';
 import 'package:domora/features/expenses/domain/spending_breakdown.dart';
+import 'package:domora/features/expenses/presentation/financial_analytics_screen.dart';
 import 'package:domora/features/expenses/presentation/spending_breakdown_sheet.dart';
 import 'package:domora/features/records/data/record_repository_impl.dart';
 import 'package:domora/features/records/domain/record.dart';
@@ -382,6 +384,89 @@ void main() {
       expect(mixed.hasMixedCurrencies, isTrue);
       expect(mixed.currencies, equals(['PHP', 'USD']));
       expect(mixed.totalMinor, 51000);
+      expect(mixed.totalsByCurrency, equals({'PHP': 50000, 'USD': 1000}));
+      expect(mixed.comparison?.isComparable, isFalse);
+      expect(mixed.comparison?.deltaPercent, isNull);
+    });
+
+    test('computes DateRangeFilter comparison (positive, negative, zero-previous, all-time) and trend buckets', () {
+      final ref = DateTime.utc(2026, 11, 25);
+      final expenses = [
+        makeExpense(id: 'nov-1', amountMinor: 150000, date: DateTime.utc(2026, 11, 5)),
+        makeExpense(id: 'oct-1', amountMinor: 100000, date: DateTime.utc(2026, 10, 12)),
+        makeExpense(id: 'sep-1', amountMinor: 200000, date: DateTime.utc(2026, 9, 8)),
+      ];
+
+      // Positive delta: Nov (1500) vs Oct (1000) => +50%
+      final novBreakdown = SpendingBreakdown.compute(
+        expenses: expenses,
+        activeAssets: const [],
+        topLevelCategories: topLevelCategories,
+        billsExpensesSubCategories: subCategories,
+        bills: const [],
+        filter: const DateRangeFilter.preset(DateRangePreset.thisMonth),
+        now: ref,
+      );
+      expect(novBreakdown.comparison?.isComparable, isTrue);
+      expect(novBreakdown.comparison?.previousTotalMinor, 100000);
+      expect(novBreakdown.comparison?.deltaMinor, 50000);
+      expect(novBreakdown.comparison?.deltaPercent, closeTo(50.0, 0.01));
+      expect(novBreakdown.comparison?.previousPeriodLabel, 'October 2026');
+      expect(novBreakdown.trendBuckets, isNotEmpty);
+      expect(novBreakdown.peakBucket?.totalMinor, 150000);
+
+      // Negative delta: Oct (1000) vs Sep (2000) => -50%
+      final octBreakdown = SpendingBreakdown.compute(
+        expenses: expenses,
+        activeAssets: const [],
+        topLevelCategories: topLevelCategories,
+        billsExpensesSubCategories: subCategories,
+        bills: const [],
+        filter: const DateRangeFilter.preset(DateRangePreset.lastMonth),
+        now: ref,
+      );
+      expect(octBreakdown.comparison?.deltaMinor, -100000);
+      expect(octBreakdown.comparison?.deltaPercent, closeTo(-50.0, 0.01));
+
+      // Zero previous: Sep (2000) vs Aug (0) => deltaPercent is null
+      final sepBreakdown = SpendingBreakdown.compute(
+        expenses: expenses,
+        activeAssets: const [],
+        topLevelCategories: topLevelCategories,
+        billsExpensesSubCategories: subCategories,
+        bills: const [],
+        filter: const DateRangeFilter.preset(DateRangePreset.thisMonth, periodOffset: -2),
+        now: ref,
+      );
+      expect(sepBreakdown.comparison?.isComparable, isTrue);
+      expect(sepBreakdown.comparison?.previousTotalMinor, 0);
+      expect(sepBreakdown.comparison?.deltaPercent, isNull);
+
+      // Multi-month trend buckets (Sep, Oct, Nov)
+      final qBreakdown = SpendingBreakdown.compute(
+        expenses: expenses,
+        activeAssets: const [],
+        topLevelCategories: topLevelCategories,
+        billsExpensesSubCategories: subCategories,
+        bills: const [],
+        filter: const DateRangeFilter.preset(DateRangePreset.last3Months),
+        now: ref,
+      );
+      expect(qBreakdown.trendBuckets.map((b) => b.label).toList(), ['Sep', 'Oct', 'Nov']);
+      expect(qBreakdown.peakBucket?.label, 'Sep');
+      expect(qBreakdown.averagePerBucketMinor, 450000 ~/ 3);
+
+      // All-time has null comparison
+      final allTimeBreakdown = SpendingBreakdown.compute(
+        expenses: expenses,
+        activeAssets: const [],
+        topLevelCategories: topLevelCategories,
+        billsExpensesSubCategories: subCategories,
+        bills: const [],
+        filter: const DateRangeFilter.allTime(),
+        now: ref,
+      );
+      expect(allTimeBreakdown.comparison, isNull);
     });
   });
 
@@ -439,9 +524,9 @@ void main() {
     }
 
     testWidgets(
-      'tapping today_spent_summary_card on TodayScreen opens SpendingBreakdownSheet with donut chart, expandable categories, and reactive range switching',
+      'tapping today_spent_summary_card on TodayScreen opens FinancialAnalyticsScreen with donut chart, expandable categories, and reactive preset switching',
       (tester) async {
-        tester.view.physicalSize = const Size(540, 932);
+        tester.view.physicalSize = const Size(540, 1200);
         tester.view.devicePixelRatio = 1.0;
         addTearDown(() => tester.view.resetPhysicalSize());
 
@@ -521,10 +606,10 @@ void main() {
         await tester.tap(find.byKey(const Key('today_spent_summary_card')));
         await tester.pumpAndSettle();
 
-        // Sheet opens with donut chart & This Month total (1,200 + 549 = 1,749.00)
-        expect(find.byKey(const Key('spending_breakdown_sheet')), findsOneWidget);
+        // FinancialAnalyticsScreen opens with donut chart & This Month total (1,200 + 549 = 1,749.00)
+        expect(find.byType(FinancialAnalyticsScreen), findsOneWidget);
         expect(find.byKey(const Key('spending_donut_chart')), findsOneWidget);
-        expect(find.text('PHP 1,749.00'), findsOneWidget);
+        expect(find.text('PHP 1,749.00'), findsWidgets);
         expect(find.byKey(const Key('spending_category_cat-vehicles')), findsOneWidget);
         expect(find.byKey(const Key('spending_category_cat-bills-expenses')), findsOneWidget);
 
@@ -533,13 +618,17 @@ void main() {
         expect(find.text('PHP 1,200.00'), findsWidgets);
 
         // Expand Bills & Expenses to reveal Subscription sub-category
-        await tester.tap(find.byKey(const Key('spending_category_toggle_cat-bills-expenses')));
+        final billsToggle = find.byKey(const Key('spending_category_toggle_cat-bills-expenses'));
+        await tester.ensureVisible(billsToggle);
+        await tester.tap(billsToggle);
         await tester.pumpAndSettle();
         expect(find.text('Subscription'), findsOneWidget);
         expect(find.text('PHP 549.00'), findsWidgets);
 
         // Switch range from This Month -> All Time (adds PHP 3,000.00 -> PHP 4,749.00)
-        await tester.tap(find.byKey(const Key('spending_range_allTime')));
+        final allTimePill = find.byKey(const Key('analytics_preset_allTime'));
+        await tester.ensureVisible(allTimePill);
+        await tester.tap(allTimePill);
         await tester.pumpAndSettle();
         expect(
           find.descendant(
