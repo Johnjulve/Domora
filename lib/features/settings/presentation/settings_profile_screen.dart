@@ -4,9 +4,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../../../core/constants/app_constants.dart';
+import '../../../core/providers/app_lock_provider.dart';
 import '../../../core/providers/database_providers.dart';
 import '../../../core/services/app_preferences.dart';
 import '../../../core/services/app_update_service.dart';
@@ -26,9 +28,38 @@ import '../../backup/presentation/backup_sheet.dart';
 import '../../backup/presentation/cloud_restore_dialog.dart';
 import '../../onboarding/presentation/onboarding_screen.dart';
 import '../../onboarding/presentation/widgets/terms_and_privacy_sheet.dart';
+import '../../records/presentation/trash_screen.dart';
 import '../../security/presentation/widgets/pin_setup_dialog.dart';
 import 'widgets/connect_google_drive_sheet.dart';
 import 'widgets/emergency_info_sheet.dart';
+
+/// Best-effort cleanup of Domora-managed local artifact directories
+/// (`${appDocsDir}/vault` and `${tempDir}/domora_updates`) during factory erase.
+@visibleForTesting
+Future<void> clearDomoraStorageArtifacts({
+  Directory? appDocsDir,
+  Directory? tempDir,
+}) async {
+  try {
+    final resolvedAppDocsDir = appDocsDir ?? await getApplicationDocumentsDirectory();
+    final vaultDir = Directory(p.join(resolvedAppDocsDir.path, 'vault'));
+    if (await vaultDir.exists()) {
+      await vaultDir.delete(recursive: true);
+    }
+  } catch (e) {
+    debugPrint('Failed to clear vault storage directory: $e');
+  }
+
+  try {
+    final resolvedTempDir = tempDir ?? await getTemporaryDirectory();
+    final updatesDir = Directory(p.join(resolvedTempDir.path, AppUpdateService.updatesDirName));
+    if (await updatesDir.exists()) {
+      await updatesDir.delete(recursive: true);
+    }
+  } catch (e) {
+    debugPrint('Failed to clear cached update APKs directory: $e');
+  }
+}
 
 /// Full Settings & Profile Screen matching Sanctuary Archival specification.
 class SettingsProfileScreen extends ConsumerStatefulWidget {
@@ -1105,8 +1136,13 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
 
   Future<void> _performEraseAllData() async {
     try {
-      final db = ref.read(appDatabaseProvider);
-      final prefs = ref.read(appPreferencesProvider);
+      final container = ProviderScope.containerOf(context, listen: false);
+      final db = container.read(appDatabaseProvider);
+      final prefs = container.read(appPreferencesProvider);
+      final googleAuth = container.read(googleAuthServiceProvider);
+      final pinLock = container.read(pinLockServiceProvider);
+      final keyStore = container.read(secureKeyStoreProvider);
+      final notifications = container.read(notificationServiceProvider);
 
       await db.transaction(() async {
         await db.delete(db.fieldValues).go();
@@ -1121,13 +1157,29 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
         await db.delete(db.workspaces).go();
       });
 
-      await ref.read(googleAuthServiceProvider).signOut();
-      await ref.read(pinLockServiceProvider).clearPin();
-      await ref.read(secureKeyStoreProvider).deleteAll();
+      try {
+        await notifications.cancelAll();
+      } catch (e) {
+        debugPrint('Failed to cancel scheduled notifications during erase: $e');
+      }
+      await clearDomoraStorageArtifacts();
+      await googleAuth.signOut();
+      try {
+        await pinLock.clearPin();
+      } catch (e) {
+        debugPrint('Failed to clear PIN during erase: $e');
+      }
+      try {
+        await keyStore.deleteAll();
+      } catch (e) {
+        debugPrint('Failed to clear secure storage during erase: $e');
+      }
       await prefs.resetAll();
-      await ref.read(onboardingCompletedProvider.notifier).reset();
+      await container.read(onboardingCompletedProvider.notifier).reset();
+      container.read(appLockedProvider.notifier).unlock();
 
       if (mounted) {
+        invalidateWorkspaceProviders(ref);
         Navigator.of(context).pushAndRemoveUntil(
           MaterialPageRoute(builder: (_) => const OnboardingScreen()),
           (route) => false,
@@ -1448,7 +1500,9 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
                   value: prefs.isBiometricsEnabled,
                   activeTrackColor: context.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary,
                   onChanged: (val) async {
+                    final keyStore = ref.read(secureKeyStoreProvider);
                     await prefs.setBiometricsEnabled(val);
+                    await syncAppLockFlag(keyStore, val);
                     if (mounted) setState(() {});
                   },
                 ),
@@ -2483,6 +2537,16 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
   }
 
   Widget _buildStorageCard() {
+    final deletedAsync = ref.watch(deletedRecordsStreamProvider);
+    final trashStatusLabel = deletedAsync.when(
+      data: (items) => items.isEmpty
+          ? 'Empty'
+          : '${items.length} ${items.length == 1 ? 'item' : 'items'}',
+      loading: () => '...',
+      error: (_, _) => 'Unavailable',
+    );
+    final hasDeletedItems = (deletedAsync.asData?.value.length ?? 0) > 0;
+
     return Container(
       decoration: BoxDecoration(
         color: context.surfaceCard,
@@ -2496,47 +2560,138 @@ class _SettingsProfileScreenState extends ConsumerState<SettingsProfileScreen> {
           ),
         ],
       ),
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      child: Row(
+      child: Column(
         children: [
-          Icon(Icons.storage_outlined, size: 22, color: context.textSecondary),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text.rich(
-              TextSpan(
-                text: _isLoadingStorage ? 'Calculating...' : _formatStorage(_storageBytes),
-                style: TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600,
-                  color: context.textPrimary,
-                ),
-                children: [
-                  TextSpan(
-                    text: ' used',
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w400,
-                      color: context.textSecondary,
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            child: Row(
+              children: [
+                Icon(Icons.storage_outlined, size: 22, color: context.textSecondary),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text.rich(
+                    TextSpan(
+                      text: _isLoadingStorage
+                          ? 'Calculating...'
+                          : _formatStorage(_storageBytes),
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: context.textPrimary,
+                      ),
+                      children: [
+                        TextSpan(
+                          text: ' used',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w400,
+                            color: context.textSecondary,
+                          ),
+                        ),
+                      ],
                     ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                OutlinedButton(
+                  key: const Key('clear_cache_button'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: context.textSecondary,
+                    side: BorderSide(color: context.borderSubtle),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    minimumSize: const Size(80, 32),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                  onPressed: _clearCache,
+                  child: const Text(
+                    'Clear Cache',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Divider(height: 1, indent: 48, color: context.borderSubtle),
+          InkWell(
+            key: const Key('open_trash_screen_row'),
+            borderRadius: const BorderRadius.vertical(bottom: Radius.circular(16)),
+            onTap: () {
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const TrashScreen()),
+              );
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.delete_outline_rounded,
+                    size: 22,
+                    color: context.textSecondary,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Recently Deleted',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w500,
+                            color: context.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Restore or permanently remove items',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: context.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: hasDeletedItems
+                          ? (context.isDarkMode
+                              ? AppTheme.darkBrandSecondary.withValues(alpha: 0.16)
+                              : AppColors.brandAccentSage)
+                          : context.surfaceContainerLow,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: hasDeletedItems
+                            ? (context.isDarkMode
+                                ? AppTheme.darkBrandSecondary.withValues(alpha: 0.32)
+                                : AppColors.brandAccentBorder)
+                            : context.borderSubtle,
+                      ),
+                    ),
+                    child: Text(
+                      trashStatusLabel,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: hasDeletedItems
+                            ? context.brandAccent
+                            : context.textSecondary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 18,
+                    color: context.textSecondary,
                   ),
                 ],
               ),
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          OutlinedButton(
-            key: const Key('clear_cache_button'),
-            style: OutlinedButton.styleFrom(
-              foregroundColor: context.textSecondary,
-              side: BorderSide(color: context.borderSubtle),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              minimumSize: const Size(80, 32),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-            ),
-            onPressed: _clearCache,
-            child: const Text(
-              'Clear Cache',
-              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
             ),
           ),
         ],

@@ -18,6 +18,16 @@ abstract class DocumentRepository {
     required String? linkedAssetRecordId,
   });
 
+  /// Atomically updates a Vault document's local file attachment metadata
+  /// (e.g. when re-attaching a missing file after a cross-device restore).
+  Future<void> updateDocumentFileAttachment({
+    required String documentRecordId,
+    required String fileName,
+    required String? filePath,
+    int? fileSizeBytes,
+    String? mimeType,
+  });
+
   /// Reactively observes active documents for a specific workspace.
   Stream<List<RecordWithDocument>> watchDocumentsByWorkspace(
     String workspaceId, {

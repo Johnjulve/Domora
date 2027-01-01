@@ -72,12 +72,97 @@ enum TaskStatus {
 
 /// Pure domain entity representing specialized Task & Responsibility metadata.
 class TaskItem {
+  static const String pmsKind = 'pms';
+
+  /// Advances [anchor] by one recurrence period according to [recurrenceRule].
+  ///
+  /// Supports `'daily'`, `'weekly'`, `'monthly'`, `'quarterly'`,
+  /// `'semi_annual'`, and `'yearly'` (case-insensitive, whitespace-trimmed).
+  /// Clamps end-of-month dates (e.g. Jan 31 -> Feb 28/29; Aug 31 -> Feb 28/29;
+  /// Feb 29 -> Feb 28) and preserves [anchor.isUtc] and time-of-day components.
+  /// Returns `null` for `null`, empty, `'none'`, or unsupported rules.
+  static DateTime? advanceRecurrenceDate(DateTime anchor, String? recurrenceRule) {
+    final normalized = recurrenceRule?.trim().toLowerCase();
+    if (normalized == null || normalized.isEmpty || normalized == 'none') {
+      return null;
+    }
+
+    switch (normalized) {
+      case 'daily':
+        return _buildDate(
+          anchor.isUtc,
+          anchor.year,
+          anchor.month,
+          anchor.day + 1,
+          anchor,
+        );
+      case 'weekly':
+        return _buildDate(
+          anchor.isUtc,
+          anchor.year,
+          anchor.month,
+          anchor.day + 7,
+          anchor,
+        );
+      case 'monthly':
+        return _addMonthsClamped(anchor, 1);
+      case 'quarterly':
+        return _addMonthsClamped(anchor, 3);
+      case 'semi_annual':
+        return _addMonthsClamped(anchor, 6);
+      case 'yearly':
+        return _addMonthsClamped(anchor, 12);
+      default:
+        return null;
+    }
+  }
+
+  static DateTime _addMonthsClamped(DateTime anchor, int months) {
+    final zeroBasedMonth = (anchor.month - 1) + months;
+    final targetYear = anchor.year + (zeroBasedMonth ~/ 12);
+    final targetMonth = (zeroBasedMonth % 12) + 1;
+    final maxDays = DateTime.utc(targetYear, targetMonth + 1, 0).day;
+    final targetDay = anchor.day > maxDays ? maxDays : anchor.day;
+    return _buildDate(anchor.isUtc, targetYear, targetMonth, targetDay, anchor);
+  }
+
+  static DateTime _buildDate(
+    bool isUtc,
+    int year,
+    int month,
+    int day,
+    DateTime template,
+  ) {
+    return isUtc
+        ? DateTime.utc(
+            year,
+            month,
+            day,
+            template.hour,
+            template.minute,
+            template.second,
+            template.millisecond,
+            template.microsecond,
+          )
+        : DateTime(
+            year,
+            month,
+            day,
+            template.hour,
+            template.minute,
+            template.second,
+            template.millisecond,
+            template.microsecond,
+          );
+  }
+
   final String recordId;
   final DateTime? dueDate;
   final String priority; // 'low', 'medium', 'high', 'urgent'
   final String status; // 'pending', 'in_progress', 'completed', 'cancelled'
   final DateTime? completedAt;
   final String? recurrenceRule;
+  final String? taskKind;
   final String? assetRecordId;
 
   const TaskItem({
@@ -87,11 +172,13 @@ class TaskItem {
     this.status = 'pending',
     this.completedAt,
     this.recurrenceRule,
+    this.taskKind,
     this.assetRecordId,
   });
 
   bool get isCompleted => status == 'completed';
   bool get isPending => status == 'pending' || status == 'in_progress';
+  bool get isPmsTask => taskKind == pmsKind;
 
   bool isDueToday([DateTime? referenceDate]) {
     if (dueDate == null || isCompleted) return false;
@@ -116,6 +203,7 @@ class TaskItem {
     String? status,
     DateTime? completedAt,
     String? recurrenceRule,
+    String? taskKind,
     String? assetRecordId,
   }) {
     return TaskItem(
@@ -125,6 +213,7 @@ class TaskItem {
       status: status ?? this.status,
       completedAt: completedAt ?? this.completedAt,
       recurrenceRule: recurrenceRule ?? this.recurrenceRule,
+      taskKind: taskKind ?? this.taskKind,
       assetRecordId: assetRecordId ?? this.assetRecordId,
     );
   }
@@ -140,6 +229,7 @@ class TaskItem {
           status == other.status &&
           completedAt == other.completedAt &&
           recurrenceRule == other.recurrenceRule &&
+          taskKind == other.taskKind &&
           assetRecordId == other.assetRecordId;
 
   @override
@@ -150,6 +240,7 @@ class TaskItem {
         status,
         completedAt,
         recurrenceRule,
+        taskKind,
         assetRecordId,
       );
 }

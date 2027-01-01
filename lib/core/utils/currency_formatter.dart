@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import 'package:flutter/services.dart';
 
 import '../constants/app_constants.dart';
@@ -43,6 +45,60 @@ class CurrencyFormatter {
       return '-$code ${formatMinorNumber(amountMinor.abs())}';
     }
     return '$code ${formatMinorNumber(amountMinor)}';
+  }
+
+  /// Normalizes a currency code by trimming whitespace and uppercasing it.
+  ///
+  /// Falls back to [AppConstants.defaultCurrency] when [rawCode] is null or blank.
+  static String normalizeCurrencyCode(String? rawCode) {
+    final trimmed = rawCode?.trim() ?? '';
+    if (trimmed.isEmpty) {
+      return AppConstants.defaultCurrency;
+    }
+    return trimmed.toUpperCase();
+  }
+
+  /// Sums exact minor-unit amounts grouped by normalized currency code.
+  ///
+  /// Returns a [Map] with alphabetically sorted currency keys.
+  static Map<String, int> sumByCurrency(
+    Iterable<({String? currencyCode, int amountMinor})> entries,
+  ) {
+    final totals = SplayTreeMap<String, int>();
+    for (final entry in entries) {
+      final code = normalizeCurrencyCode(entry.currencyCode);
+      totals[code] = (totals[code] ?? 0) + entry.amountMinor;
+    }
+    return totals;
+  }
+
+  /// Formats per-currency minor-unit totals without mixing currencies.
+  ///
+  /// Keys are normalized and merged case-insensitively before sorting.
+  /// Zero entries are omitted when at least one non-zero entry exists.
+  /// When all entries are zero, a single entry preserves its normalized currency
+  /// code while empty or multi-zero maps use [fallbackCurrency].
+  static String formatTotalsByCurrency(
+    Map<String, int> totals, {
+    String fallbackCurrency = AppConstants.defaultCurrency,
+  }) {
+    final normalizedFallback = normalizeCurrencyCode(fallbackCurrency);
+    if (totals.isEmpty) {
+      return formatMinor(0, currencyCode: normalizedFallback);
+    }
+
+    final merged = sumByCurrency(
+      totals.entries.map((e) => (currencyCode: e.key, amountMinor: e.value)),
+    );
+    final nonZero = merged.entries.where((e) => e.value != 0).toList();
+    if (nonZero.isEmpty) {
+      final zeroCurrency = merged.length == 1 ? merged.keys.single : normalizedFallback;
+      return formatMinor(0, currencyCode: zeroCurrency);
+    }
+
+    return nonZero
+        .map((e) => formatMinor(e.value, currencyCode: e.key))
+        .join(' + ');
   }
 
   /// Parses a user-entered major-unit string (with optional thousands commas)

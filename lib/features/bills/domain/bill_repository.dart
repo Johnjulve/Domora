@@ -23,6 +23,22 @@ abstract class BillRepository {
     required String billRecordId,
     required DateTime paidAt,
     String? paymentMethod,
+    int? amountMinor,
+    String? expenseTitle,
+    String? expenseDescription,
+    String? linkedAssetRecordId,
+    bool allowAdditionalPaymentWhenPaid = false,
+  });
+
+  /// Starts a new unpaid billing cycle on an active bill (such as a variable
+  /// utility bill whose amount and due date change each cycle) while preserving
+  /// prior payment history, `paidAt`, and `linkedExpenseRecordId`.
+  Future<RecordWithBill> startNewBillCycle({
+    required String billRecordId,
+    required int amountDueMinor,
+    DateTime? dueDate,
+    DateTime? billingPeriodStart,
+    DateTime? billingPeriodEnd,
   });
 
   /// Atomically auto-logs all due cycles for active recurring bills with
@@ -45,6 +61,14 @@ abstract class BillRepository {
   /// Watches active linked payment expenses for [billRecordId], newest first.
   Stream<List<RecordWithExpense>> watchPaymentHistoryForBill(String billRecordId);
 
+  /// Atomically soft-deletes a linked payment expense for [billRecordId],
+  /// restores `paidAt` / `linkedExpenseRecordId` to the remaining latest payment,
+  /// and rolls back the bill's status or recurring cycle when appropriate.
+  Future<RecordWithBill?> deleteBillPaymentLog({
+    required String billRecordId,
+    required String expenseRecordId,
+  });
+
   /// Fetches a single bill record by universal record ID.
   Future<RecordWithBill?> getBillById(String recordId);
 
@@ -62,7 +86,14 @@ abstract class BillRepository {
   });
 
   /// Reactive stream calculating total unpaid obligations in minor units.
+  ///
+  /// Warning: sums minor units directly across currencies if mixed; prefer
+  /// [watchTotalUnpaidBillsByCurrency] for user-facing totals.
   Stream<int> watchTotalUnpaidBillsAmount(String workspaceId);
+
+  /// Reactive stream calculating total unpaid and overdue obligations grouped by
+  /// normalized currency code.
+  Stream<Map<String, int>> watchTotalUnpaidBillsByCurrency(String workspaceId);
 
   /// Soft-deletes a bill record.
   Future<void> softDeleteBillRecord(String recordId);

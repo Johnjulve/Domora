@@ -18,6 +18,7 @@ import 'package:domora/features/onboarding/presentation/widgets/storage_choice_s
 import 'package:domora/features/settings/presentation/settings_profile_screen.dart';
 import 'package:domora/features/settings/presentation/widgets/connect_google_drive_sheet.dart';
 import 'package:domora/features/workspaces/data/workspace_repository_impl.dart';
+import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -198,6 +199,7 @@ class FakeGoogleDriveBackupService extends GoogleDriveBackupService {
     required String recoveryPassphrase,
     bool clearExisting = true,
     bool promptIfNecessary = true,
+    bool usePrevious = false,
   }) async {
     restoreCallCount++;
     lastRestorePassphrase = recoveryPassphrase;
@@ -256,7 +258,12 @@ void main() {
     tempTestDir = Directory.systemTemp.createTempSync('domora_gdrive_test_');
     PathProviderPlatform.instance = FakePathProviderPlatform(tempTestDir.path);
 
-    db = AppDatabase.forTesting(NativeDatabase.memory());
+    db = AppDatabase.forTesting(
+      DatabaseConnection(
+        NativeDatabase.memory(),
+        closeStreamsSynchronously: true,
+      ),
+    );
     prefs = AppPreferences.forTesting();
     defaultFakeAccount = FakeGoogleSignInAccount(email: 'test.user@example.com');
     fakeAuthService = FakeGoogleAuthService(fakeAccount: defaultFakeAccount);

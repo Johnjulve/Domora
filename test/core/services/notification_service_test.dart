@@ -720,4 +720,67 @@ void main() {
       expect(hardenedService.scheduledTasks.containsKey(707), true);
     });
   });
+
+  group('taskReminderNotificationId', () {
+    test('returns deterministic FNV-1a 31-bit positive IDs across calls', () {
+      // Standard 32-bit FNV-1a masked to 31 bits
+      expect(NotificationService.taskReminderNotificationId(''), 0x011c9dc5);
+      expect(NotificationService.taskReminderNotificationId('a'), 0x640c292c);
+      expect(NotificationService.taskReminderNotificationId('foobar'), 0x3f9cf968);
+
+      const taskId = '550e8400-e29b-41d4-a716-446655440000';
+      final first = NotificationService.taskReminderNotificationId(taskId);
+      final second = NotificationService.taskReminderNotificationId(taskId);
+      expect(first, equals(second));
+      expect(first, greaterThan(0));
+      expect(first, lessThanOrEqualTo(0x7fffffff));
+      expect(first, isNot(NotificationService.dailyDigestNotificationId));
+    });
+
+    test('never returns 0 or reserved daily digest ID 1001 across varied inputs', () {
+      final seen = <int>{};
+      final samples = <String>[
+        '',
+        'task-1',
+        'task-2',
+        'unicode-🏠-メンテナンス',
+        for (var i = 0; i < 2000; i++) 'task-record-$i',
+      ];
+      for (final sample in samples) {
+        final id = NotificationService.taskReminderNotificationId(sample);
+        expect(id, greaterThan(0));
+        expect(id, lessThanOrEqualTo(0x7fffffff));
+        expect(id, isNot(1001));
+        seen.add(id);
+      }
+      expect(seen.length, greaterThan(1990));
+    });
+
+    test('integrates with scheduleTaskDueReminder and cancel without affecting daily digest', () async {
+      await service.initialize();
+      await service.scheduleDailyHouseholdDigest(
+        hour: 8,
+        minute: 0,
+        title: 'Digest',
+        body: 'Morning digest',
+      );
+
+      const taskId = 'task-pms-reminder-42';
+      final reminderId = NotificationService.taskReminderNotificationId(taskId);
+      await service.scheduleTaskDueReminder(
+        id: reminderId,
+        title: 'Next PMS',
+        body: 'Vehicle service due',
+        scheduledDate: DateTime(2026, 12, 25, 9, 0),
+      );
+      expect(service.scheduledTasks.containsKey(reminderId), isTrue);
+
+      await service.cancel(NotificationService.taskReminderNotificationId(taskId));
+      expect(service.scheduledTasks.containsKey(reminderId), isFalse);
+      expect(
+        service.scheduledDigests.containsKey(NotificationService.dailyDigestNotificationId),
+        isTrue,
+      );
+    });
+  });
 }

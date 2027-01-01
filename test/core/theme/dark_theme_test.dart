@@ -24,6 +24,7 @@ import 'package:domora/features/vault/data/document_repository_impl.dart';
 import 'package:domora/features/vault/presentation/vault_screen.dart';
 import 'package:domora/features/workspaces/data/workspace_repository_impl.dart';
 import 'package:domora/main.dart';
+import 'package:drift/drift.dart' show DatabaseConnection;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -319,7 +320,12 @@ void main() {
     late AppPreferences prefs;
 
     setUp(() {
-      db = AppDatabase.forTesting(NativeDatabase.memory());
+      db = AppDatabase.forTesting(
+        DatabaseConnection(
+          NativeDatabase.memory(),
+          closeStreamsSynchronously: true,
+        ),
+      );
       prefs = AppPreferences.forTesting({
         'theme_mode': 'dark',
       });
@@ -911,7 +917,7 @@ void main() {
           appDatabaseProvider.overrideWithValue(db),
           dashboardTasksStreamProvider.overrideWith((ref) => Stream.value([])),
           dashboardRecordsStreamProvider.overrideWith((ref) => Stream.value([])),
-          workspaceTotalExpensesProvider.overrideWith((ref) => Stream.value(0)),
+          workspaceTotalExpensesByCurrencyProvider.overrideWith((ref) => Stream.value(const <String, int>{})),
           upcomingBillsStreamProvider.overrideWith((ref) => Stream.value([])),
           dashboardBillsStreamProvider.overrideWith((ref) => Stream.value([])),
           dashboardExpensesStreamProvider.overrideWith((ref) => Stream.value([])),

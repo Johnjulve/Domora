@@ -48,11 +48,13 @@ http.StreamedResponse _streamedBytesResponse(
   List<List<int>> chunks, {
   int statusCode = 200,
   int? contentLength,
+  Map<String, String> headers = const {},
 }) {
   return http.StreamedResponse(
     Stream<List<int>>.fromIterable(chunks),
     statusCode,
     contentLength: contentLength,
+    headers: headers,
   );
 }
 
@@ -149,6 +151,69 @@ void main() {
           AppUpdateService.isValidHttpUrl(invalid),
           isFalse,
           reason: 'Expected invalid URL: "$invalid"',
+        );
+      }
+    });
+
+    test(
+        'isTrustedReleasePageUrl and isTrustedApkDownloadUrl enforce HTTPS and exact GitHub hosts',
+        () {
+      expect(
+        AppUpdateService.isTrustedReleasePageUrl(
+          'HTTPS://GITHUB.COM/Johnjulve/Domora/releases/tag/v0.2.0',
+        ),
+        isTrue,
+      );
+      expect(
+        AppUpdateService.isTrustedApkDownloadUrl(
+          'https://github.com/Johnjulve/Domora/releases/download/v0.2.0/app.apk',
+        ),
+        isTrue,
+      );
+      expect(
+        AppUpdateService.isTrustedApkDownloadUrl(
+          'https://objects.githubusercontent.com/github-production-release-asset/123/app.apk',
+        ),
+        isTrue,
+      );
+      expect(
+        AppUpdateService.isTrustedApkDownloadUrl(
+          'https://release-assets.githubusercontent.com/github-production-release-asset/123/app.apk',
+        ),
+        isTrue,
+      );
+
+      for (final untrusted in [
+        '',
+        '   ',
+        'http://github.com/Johnjulve/Domora/releases/download/v0.2.0/app.apk',
+        'https://evil.com/app.apk',
+        'https://github.com.evil.com/app.apk',
+        'https://github.com@evil.com/app.apk',
+        'https://user:pass@github.com/Johnjulve/Domora/releases/download/v0.2.0/app.apk',
+        'https://api.github.com/repos/Johnjulve/Domora/releases/assets/1',
+        'ftp://github.com/Johnjulve/Domora/releases/download/v0.2.0/app.apk',
+      ]) {
+        expect(
+          AppUpdateService.isTrustedApkDownloadUrl(untrusted),
+          isFalse,
+          reason: 'Expected untrusted APK URL: "$untrusted"',
+        );
+      }
+
+      for (final untrustedPage in [
+        '',
+        '   ',
+        'http://github.com/Johnjulve/Domora/releases',
+        'https://evil.com/Johnjulve/Domora/releases',
+        'https://github.com.evil.com/Johnjulve/Domora/releases',
+        'https://github.com@evil.com/Johnjulve/Domora/releases',
+        'https://objects.githubusercontent.com/github-production-release-asset/123/app.apk',
+      ]) {
+        expect(
+          AppUpdateService.isTrustedReleasePageUrl(untrustedPage),
+          isFalse,
+          reason: 'Expected untrusted release page URL: "$untrustedPage"',
         );
       }
     });
@@ -399,7 +464,8 @@ void main() {
           ['nested'],
           {
             'name': 'Domora-Release.APK',
-            'browser_download_url': 'https://example.com/Domora-Release.APK',
+            'browser_download_url':
+                'https://github.com/Johnjulve/Domora/releases/download/v0.1.0/Domora-Release.APK',
             'size': 12345.0,
           },
         ],
@@ -407,8 +473,46 @@ void main() {
 
       expect(asset, isNotNull);
       expect(asset!.fileName, 'Domora-Release.APK');
-      expect(asset.downloadUrl, 'https://example.com/Domora-Release.APK');
+      expect(
+        asset.downloadUrl,
+        'https://github.com/Johnjulve/Domora/releases/download/v0.1.0/Domora-Release.APK',
+      );
       expect(asset.sizeBytes, 12345);
+    });
+
+    test('skips cleartext and untrusted APK hosts and picks later trusted asset',
+        () {
+      final asset = AppUpdateService.extractApkAsset({
+        'assets': [
+          {
+            'name': 'cleartext.apk',
+            'browser_download_url':
+                'http://github.com/Johnjulve/Domora/releases/download/v0.1.0/cleartext.apk',
+          },
+          {
+            'name': 'untrusted.apk',
+            'browser_download_url': 'https://evil.com/untrusted.apk',
+          },
+          {
+            'name': 'spoofed.apk',
+            'browser_download_url': 'https://github.com@evil.com/spoofed.apk',
+          },
+          {
+            'name': 'trusted.apk',
+            'browser_download_url':
+                'https://github.com/Johnjulve/Domora/releases/download/v0.1.0/trusted.apk',
+            'size': 999,
+          },
+        ],
+      });
+
+      expect(asset, isNotNull);
+      expect(asset!.fileName, 'trusted.apk');
+      expect(
+        asset.downloadUrl,
+        'https://github.com/Johnjulve/Domora/releases/download/v0.1.0/trusted.apk',
+      );
+      expect(asset.sizeBytes, 999);
     });
 
     test('rejects invalid/non-http download URLs and handles malformed assets',
@@ -661,10 +765,43 @@ void main() {
 
       expect(result.status, UpdateCheckStatus.upToDate);
       expect(result.hasUpdate, isFalse);
-      expect(
-        result.release!.htmlUrl,
-        'https://github.com/Johnjulve/Domora/releases',
-      );
+      expect(result.release!.htmlUrl,
+          'https://github.com/Johnjulve/Domora/releases');
+    });
+
+    test(
+        'falls back to default releases URL when html_url is cleartext HTTP or untrusted host',
+        () async {
+      for (final badHtmlUrl in [
+        'http://github.com/Johnjulve/Domora/releases/tag/v0.2.0',
+        'https://evil.com/Johnjulve/Domora/releases/tag/v0.2.0',
+        'https://github.com.evil.com/Johnjulve/Domora/releases/tag/v0.2.0',
+      ]) {
+        final client = _FakeHttpClient((request) async {
+          return _jsonResponse({
+            'tag_name': 'v0.2.0',
+            'html_url': badHtmlUrl,
+            'draft': false,
+            'prerelease': false,
+            'assets': [],
+          });
+        });
+
+        final service = AppUpdateService(
+          httpClient: client,
+          currentVersion: '0.1.0',
+          currentReleaseChannel: '',
+        );
+
+        final result = await service.checkForUpdates();
+
+        expect(result.status, UpdateCheckStatus.updateAvailable);
+        expect(
+          result.release!.htmlUrl,
+          'https://github.com/Johnjulve/Domora/releases',
+          reason: 'Expected fallback for html_url="$badHtmlUrl"',
+        );
+      }
     });
 
     test('returns noReleasesFound on 404 + empty release list', () async {
@@ -812,6 +949,480 @@ void main() {
     });
 
     test(
+        'rejects cleartext HTTP and untrusted hosts without calling HTTP or openFile',
+        () async {
+      for (final badUrl in [
+        'http://github.com/Johnjulve/Domora/releases/download/v0.1.0/app.apk',
+        'https://evil.com/app.apk',
+        'https://github.com.evil.com/app.apk',
+        'https://github.com@evil.com/app.apk',
+        'https://api.github.com/repos/Johnjulve/Domora/releases/assets/1',
+      ]) {
+        var httpCalled = false;
+        var openFileCalled = false;
+        final client = _FakeHttpClient((_) async {
+          httpCalled = true;
+          return _streamedBytesResponse([]);
+        });
+
+        final service = AppUpdateService(
+          httpClient: client,
+          tempDirProvider: () async => tempDir,
+          openFile: (filePath, {type}) async {
+            openFileCalled = true;
+            return OpenResult(type: ResultType.done, message: 'done');
+          },
+        );
+
+        final outcome = await service.downloadAndInstallApk(badUrl);
+
+        expect(outcome.succeeded, isFalse, reason: badUrl);
+        expect(outcome.errorMessage, contains('trusted HTTPS GitHub'),
+            reason: badUrl);
+        expect(outcome.filePath, isNull, reason: badUrl);
+        expect(httpCalled, isFalse, reason: badUrl);
+        expect(openFileCalled, isFalse, reason: badUrl);
+      }
+    });
+
+    test(
+        'follows valid 302 redirect from github.com to objects.githubusercontent.com with followRedirects disabled',
+        () async {
+      final apkBytes = <int>[0x50, 0x4B, 0x03, 0x04, 0x10, 0x20];
+      const startUrl =
+          'https://github.com/Johnjulve/Domora/releases/download/v0.2.0/domora.apk';
+      const redirectUrl =
+          'https://objects.githubusercontent.com/github-production-release-asset/123/domora.apk?token=abc';
+
+      var redirectStreamCancelled = false;
+      final client = _FakeHttpClient((request) async {
+        expect(request.followRedirects, isFalse);
+        if (request.url.toString() == startUrl) {
+          final stream = StreamController<List<int>>(
+            onCancel: () {
+              redirectStreamCancelled = true;
+            },
+          );
+          addTearDown(stream.close);
+          return http.StreamedResponse(
+            stream.stream,
+            302,
+            headers: const {'Location': redirectUrl},
+          );
+        }
+        expect(request.url.toString(), redirectUrl);
+        return _streamedBytesResponse(
+          [apkBytes],
+          statusCode: 200,
+          contentLength: apkBytes.length,
+        );
+      });
+
+      String? openedPath;
+      final service = AppUpdateService(
+        httpClient: client,
+        tempDirProvider: () async => tempDir,
+        openFile: (filePath, {type}) async {
+          openedPath = filePath;
+          return OpenResult(type: ResultType.done, message: 'done');
+        },
+      );
+
+      final outcome = await service.downloadAndInstallApk(
+        startUrl,
+        fileName: 'domora-redirect.apk',
+      );
+
+      final expectedPath =
+          p.join(tempDir.path, 'domora_updates', 'domora-redirect.apk');
+      expect(outcome.succeeded, isTrue);
+      expect(outcome.filePath, expectedPath);
+      expect(openedPath, expectedPath);
+      expect(redirectStreamCancelled, isTrue);
+      expect(client.recordedRequests, hasLength(2));
+      expect(File(expectedPath).readAsBytesSync(), apkBytes);
+    });
+
+    test(
+        'rejects redirect downgrade, untrusted redirect host, missing Location, and redirect loop without following bad target',
+        () async {
+      const startUrl =
+          'https://github.com/Johnjulve/Domora/releases/download/v0.2.0/domora.apk';
+
+      // Case 1: HTTPS -> HTTP downgrade
+      // Case 2: Untrusted redirect host
+      // Case 3: Spoofed userInfo
+      // Case 4: Missing Location header
+      // Case 5: Blank Location header
+      final badRedirectCases = <(String, Map<String, String>, String)>[
+        (
+          'HTTP downgrade',
+          const {
+            'location':
+                'http://objects.githubusercontent.com/github-production-release-asset/123/domora.apk',
+          },
+          'untrusted',
+        ),
+        (
+          'untrusted host',
+          const {'location': 'https://evil.com/domora.apk'},
+          'untrusted',
+        ),
+        (
+          'spoofed userInfo',
+          const {
+            'location':
+                'https://objects.githubusercontent.com@evil.com/domora.apk',
+          },
+          'untrusted',
+        ),
+        (
+          'missing Location',
+          const {},
+          'Location',
+        ),
+        (
+          'blank Location',
+          const {'location': '   '},
+          'Location',
+        ),
+      ];
+
+      for (final (label, headers, expectedSnippet) in badRedirectCases) {
+        var openFileCalled = false;
+        final client = _FakeHttpClient((request) async {
+          expect(request.followRedirects, isFalse, reason: label);
+          if (request.url.toString() != startUrl) {
+            fail('Must not follow bad redirect target for $label: ${request.url}');
+          }
+          return _streamedBytesResponse(
+            const [],
+            statusCode: 302,
+            headers: headers,
+          );
+        });
+
+        final service = AppUpdateService(
+          httpClient: client,
+          tempDirProvider: () async => tempDir,
+          openFile: (filePath, {type}) async {
+            openFileCalled = true;
+            return OpenResult(type: ResultType.done, message: 'done');
+          },
+        );
+
+        final outcome = await service.downloadAndInstallApk(
+          startUrl,
+          fileName: 'domora-bad-redirect.apk',
+        );
+
+        expect(outcome.succeeded, isFalse, reason: label);
+        expect(outcome.errorMessage, contains(expectedSnippet), reason: label);
+        expect(outcome.filePath, isNull, reason: label);
+        expect(openFileCalled, isFalse, reason: label);
+        expect(client.recordedRequests, hasLength(1), reason: label);
+      }
+
+      // Redirect loop exceeding _maxRedirects (5)
+      var openFileCalled = false;
+      final loopClient = _FakeHttpClient((request) async {
+        expect(request.followRedirects, isFalse);
+        return _streamedBytesResponse(
+          const [],
+          statusCode: 302,
+          headers: const {'location': startUrl},
+        );
+      });
+
+      final loopService = AppUpdateService(
+        httpClient: loopClient,
+        tempDirProvider: () async => tempDir,
+        openFile: (filePath, {type}) async {
+          openFileCalled = true;
+          return OpenResult(type: ResultType.done, message: 'done');
+        },
+      );
+
+      final loopOutcome = await loopService.downloadAndInstallApk(
+        startUrl,
+        fileName: 'domora-loop.apk',
+      );
+
+      expect(loopOutcome.succeeded, isFalse);
+      expect(loopOutcome.errorMessage, contains('too many redirects'));
+      expect(loopOutcome.filePath, isNull);
+      expect(openFileCalled, isFalse);
+      // 1 initial request + 5 redirects = 6 total requests; 6th redirect is rejected
+      expect(loopClient.recordedRequests, hasLength(6));
+    });
+
+    test(
+        'follows relative Location redirect on github.com and downloads cleanly',
+        () async {
+      final apkBytes = <int>[0x50, 0x4B, 0x03, 0x04, 0x22, 0x33];
+      const startUrl =
+          'https://github.com/Johnjulve/Domora/releases/download/v0.2.0/domora.apk';
+      const relativeLocation =
+          '/Johnjulve/Domora/releases/download/v0.2.0/next.apk';
+      const expectedNextUrl =
+          'https://github.com/Johnjulve/Domora/releases/download/v0.2.0/next.apk';
+
+      final client = _FakeHttpClient((request) async {
+        expect(request.followRedirects, isFalse);
+        if (request.url.toString() == startUrl) {
+          return _streamedBytesResponse(
+            const [],
+            statusCode: 302,
+            headers: const {'location': relativeLocation},
+          );
+        }
+        expect(request.url.toString(), expectedNextUrl);
+        return _streamedBytesResponse(
+          [apkBytes],
+          statusCode: 200,
+          contentLength: apkBytes.length,
+        );
+      });
+
+      final service = AppUpdateService(
+        httpClient: client,
+        tempDirProvider: () async => tempDir,
+        openFile: (filePath, {type}) async =>
+            OpenResult(type: ResultType.done, message: 'done'),
+      );
+
+      final outcome = await service.downloadAndInstallApk(
+        startUrl,
+        fileName: 'domora-rel.apk',
+      );
+
+      expect(outcome.succeeded, isTrue);
+      expect(client.recordedRequests, hasLength(2));
+      expect(
+        File(p.join(tempDir.path, 'domora_updates', 'domora-rel.apk'))
+            .readAsBytesSync(),
+        apkBytes,
+      );
+    });
+
+    test(
+        'accepts trusted protocol-relative redirect and rejects untrusted protocol-relative redirect',
+        () async {
+      final apkBytes = <int>[0x50, 0x4B, 0x03, 0x04, 0x44, 0x55];
+      const startUrl =
+          'https://github.com/Johnjulve/Domora/releases/download/v0.2.0/domora.apk';
+      const trustedProtoRel =
+          '//objects.githubusercontent.com/github-production-release-asset/123/domora.apk';
+      const expectedTrustedUrl = 'https:$trustedProtoRel';
+
+      final okClient = _FakeHttpClient((request) async {
+        expect(request.followRedirects, isFalse);
+        if (request.url.toString() == startUrl) {
+          return _streamedBytesResponse(
+            const [],
+            statusCode: 302,
+            headers: const {'location': trustedProtoRel},
+          );
+        }
+        expect(request.url.toString(), expectedTrustedUrl);
+        return _streamedBytesResponse(
+          [apkBytes],
+          statusCode: 200,
+          contentLength: apkBytes.length,
+        );
+      });
+
+      final okService = AppUpdateService(
+        httpClient: okClient,
+        tempDirProvider: () async => tempDir,
+        openFile: (filePath, {type}) async =>
+            OpenResult(type: ResultType.done, message: 'done'),
+      );
+
+      final okOutcome = await okService.downloadAndInstallApk(
+        startUrl,
+        fileName: 'domora-proto-ok.apk',
+      );
+      expect(okOutcome.succeeded, isTrue);
+      expect(okClient.recordedRequests, hasLength(2));
+
+      var evilOpenCalled = false;
+      final badClient = _FakeHttpClient((request) async {
+        if (request.url.toString() != startUrl) {
+          fail('Must not follow untrusted protocol-relative redirect: ${request.url}');
+        }
+        return _streamedBytesResponse(
+          const [],
+          statusCode: 302,
+          headers: const {'location': '//evil.com/domora.apk'},
+        );
+      });
+
+      final badService = AppUpdateService(
+        httpClient: badClient,
+        tempDirProvider: () async => tempDir,
+        openFile: (filePath, {type}) async {
+          evilOpenCalled = true;
+          return OpenResult(type: ResultType.done, message: 'done');
+        },
+      );
+
+      final badOutcome = await badService.downloadAndInstallApk(
+        startUrl,
+        fileName: 'domora-proto-bad.apk',
+      );
+      expect(badOutcome.succeeded, isFalse);
+      expect(badOutcome.errorMessage, contains('untrusted'));
+      expect(badOutcome.filePath, isNull);
+      expect(evilOpenCalled, isFalse);
+      expect(badClient.recordedRequests, hasLength(1));
+    });
+
+    test(
+        'returns clean error on malformed Location header without calling openFile',
+        () async {
+      const startUrl =
+          'https://github.com/Johnjulve/Domora/releases/download/v0.2.0/domora.apk';
+      var openFileCalled = false;
+
+      final client = _FakeHttpClient((request) async {
+        return _streamedBytesResponse(
+          const [],
+          statusCode: 302,
+          headers: const {'location': 'http://[::1'},
+        );
+      });
+
+      final service = AppUpdateService(
+        httpClient: client,
+        tempDirProvider: () async => tempDir,
+        openFile: (filePath, {type}) async {
+          openFileCalled = true;
+          return OpenResult(type: ResultType.done, message: 'done');
+        },
+      );
+
+      final outcome = await service.downloadAndInstallApk(
+        startUrl,
+        fileName: 'domora-malformed-redirect.apk',
+      );
+
+      expect(outcome.succeeded, isFalse);
+      expect(outcome.errorMessage, contains('invalid URL'));
+      expect(outcome.filePath, isNull);
+      expect(openFileCalled, isFalse);
+      expect(client.recordedRequests, hasLength(1));
+    });
+
+    test('handles non-302 redirect status codes (301, 303, 307, 308) cleanly',
+        () async {
+      final apkBytes = <int>[0x50, 0x4B, 0x03, 0x04, 0x66, 0x77];
+      const startUrl =
+          'https://github.com/Johnjulve/Domora/releases/download/v0.2.0/domora.apk';
+      const redirectUrl =
+          'https://objects.githubusercontent.com/github-production-release-asset/123/domora.apk';
+
+      for (final statusCode in [301, 303, 307, 308]) {
+        final client = _FakeHttpClient((request) async {
+          expect(request.followRedirects, isFalse, reason: 'status $statusCode');
+          if (request.url.toString() == startUrl) {
+            return _streamedBytesResponse(
+              const [],
+              statusCode: statusCode,
+              headers: const {'location': redirectUrl},
+            );
+          }
+          expect(request.url.toString(), redirectUrl, reason: 'status $statusCode');
+          return _streamedBytesResponse(
+            [apkBytes],
+            statusCode: 200,
+            contentLength: apkBytes.length,
+          );
+        });
+
+        final service = AppUpdateService(
+          httpClient: client,
+          tempDirProvider: () async => tempDir,
+          openFile: (filePath, {type}) async =>
+              OpenResult(type: ResultType.done, message: 'done'),
+        );
+
+        final outcome = await service.downloadAndInstallApk(
+          startUrl,
+          fileName: 'domora-$statusCode.apk',
+        );
+
+        expect(outcome.succeeded, isTrue, reason: 'status $statusCode');
+        expect(client.recordedRequests, hasLength(2), reason: 'status $statusCode');
+      }
+    });
+
+    test('succeeds at exact _maxRedirects boundary (5 redirects ending in 200 OK)',
+        () async {
+      final apkBytes = <int>[0x50, 0x4B, 0x03, 0x04, 0x88, 0x99];
+      var hop = 0;
+
+      final client = _FakeHttpClient((request) async {
+        expect(request.followRedirects, isFalse);
+        if (hop < 5) {
+          hop++;
+          return _streamedBytesResponse(
+            const [],
+            statusCode: 302,
+            headers: {
+              'location':
+                  'https://github.com/Johnjulve/Domora/releases/download/v0.2.0/hop$hop.apk',
+            },
+          );
+        }
+        return _streamedBytesResponse(
+          [apkBytes],
+          statusCode: 200,
+          contentLength: apkBytes.length,
+        );
+      });
+
+      final service = AppUpdateService(
+        httpClient: client,
+        tempDirProvider: () async => tempDir,
+        openFile: (filePath, {type}) async =>
+            OpenResult(type: ResultType.done, message: 'done'),
+      );
+
+      final outcome = await service.downloadAndInstallApk(
+        'https://github.com/Johnjulve/Domora/releases/download/v0.2.0/hop0.apk',
+        fileName: 'domora-max-hops.apk',
+      );
+
+      expect(outcome.succeeded, isTrue);
+      // 1 initial request + 5 redirects = 6 total requests
+      expect(client.recordedRequests, hasLength(6));
+    });
+
+    test('untrusted URL rejection does not create domora_updates directory',
+        () async {
+      final updatesDir = Directory(p.join(tempDir.path, 'domora_updates'));
+      expect(updatesDir.existsSync(), isFalse);
+
+      final service = AppUpdateService(
+        httpClient: _FakeHttpClient((_) async {
+          fail('HTTP must not be called for untrusted URL');
+        }),
+        tempDirProvider: () async => tempDir,
+        openFile: (filePath, {type}) async {
+          fail('openFile must not be called for untrusted URL');
+        },
+      );
+
+      final outcome = await service.downloadAndInstallApk(
+        'https://evil.com/domora.apk',
+      );
+
+      expect(outcome.succeeded, isFalse);
+      expect(updatesDir.existsSync(), isFalse);
+    });
+
+    test(
         'streams valid PK APK chunks, reports progress, sanitizes fileName, verifies bytes, and calls openFile',
         () async {
       final chunk1 = <int>[0x50, 0x4B, 0x03, 0x04, 0x14, 0x00];
@@ -893,7 +1504,7 @@ void main() {
       );
 
       final outcome = await service.downloadAndInstallApk(
-        'https://example.com/fake.apk',
+        'https://github.com/Johnjulve/Domora/releases/download/v0.1.0/fake.apk',
         fileName: 'domora-bad.apk',
       );
 
@@ -928,7 +1539,7 @@ void main() {
       );
 
       final outcome = await service.downloadAndInstallApk(
-        'https://example.com/truncated.apk',
+        'https://github.com/Johnjulve/Domora/releases/download/v0.1.0/truncated.apk',
         fileName: 'domora-truncated.apk',
       );
 
@@ -962,7 +1573,7 @@ void main() {
 
         final fileName = 'domora-http-$status.apk';
         final outcome = await service.downloadAndInstallApk(
-          'https://example.com/$fileName',
+          'https://github.com/Johnjulve/Domora/releases/download/v0.1.0/$fileName',
           fileName: fileName,
         );
 
@@ -998,7 +1609,7 @@ void main() {
       );
 
       final outcome = await service.downloadAndInstallApk(
-        'https://example.com/domora.apk',
+        'https://github.com/Johnjulve/Domora/releases/download/v0.1.0/domora.apk',
         fileName: 'domora-perm.apk',
       );
 
@@ -1033,7 +1644,7 @@ void main() {
       );
 
       final noAppOutcome = await noAppService.downloadAndInstallApk(
-        'https://example.com/domora.apk',
+        'https://github.com/Johnjulve/Domora/releases/download/v0.1.0/domora.apk',
         fileName: 'domora-noapp.apk',
       );
       final noAppPath =
@@ -1058,7 +1669,7 @@ void main() {
       );
 
       final thrownOutcome = await throwingService.downloadAndInstallApk(
-        'https://example.com/domora.apk',
+        'https://github.com/Johnjulve/Domora/releases/download/v0.1.0/domora.apk',
         fileName: 'domora-throw.apk',
       );
       final thrownPath =
@@ -1103,7 +1714,7 @@ void main() {
 
       final stopwatch = Stopwatch()..start();
       final outcome = await service.downloadAndInstallApk(
-        'https://example.com/stalled.apk',
+        'https://github.com/Johnjulve/Domora/releases/download/v0.1.0/stalled.apk',
         fileName: 'domora-stalled.apk',
       );
       stopwatch.stop();
@@ -1140,7 +1751,7 @@ void main() {
       );
 
       final outcome = await service.downloadAndInstallApk(
-        'https://example.com/reset.apk',
+        'https://github.com/Johnjulve/Domora/releases/download/v0.1.0/reset.apk',
         fileName: 'domora-reset.apk',
       );
 
@@ -1175,7 +1786,7 @@ void main() {
         );
 
         final outcome = await service.downloadAndInstallApk(
-          'https://example.com/${entry.$1}',
+          'https://github.com/Johnjulve/Domora/releases/download/v0.1.0/${entry.$1}',
           fileName: entry.$1,
         );
 
@@ -1217,7 +1828,7 @@ void main() {
         );
 
         final outcome = await service.downloadAndInstallApk(
-          'https://example.com/domora.apk',
+          'https://github.com/Johnjulve/Domora/releases/download/v0.1.0/domora.apk',
           fileName: rawName,
         );
 

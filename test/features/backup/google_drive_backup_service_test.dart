@@ -95,6 +95,7 @@ class _MockGoogleDriveServer {
   final String expectedBearerToken;
   final Map<String, _MockDriveFile> files = <String, _MockDriveFile>{};
   final List<_RecordedHttpCall> requests = <_RecordedHttpCall>[];
+  bool failPreviousUpload = false;
   int _nextId = 1;
 
   _MockGoogleDriveServer({this.expectedBearerToken = 'valid-oauth-token'});
@@ -225,6 +226,15 @@ class _MockGoogleDriveServer {
         final parents = (metadataMap['parents'] as List<dynamic>? ?? const [])
             .cast<String>();
         final name = metadataMap['name'] as String;
+        if (failPreviousUpload && name == GoogleDriveBackupService.previousBackupFileName) {
+          return http.Response(
+            jsonEncode({
+              'error': {'code': 500, 'message': 'Rotation failed'},
+            }),
+            500,
+            headers: {'content-type': 'application/json'},
+          );
+        }
 
         final fileId = 'drive-file-${_nextId++}';
         final stored = _MockDriveFile(
@@ -511,14 +521,32 @@ void main() {
       expect(latestMeta!.fileId, firstMeta.fileId);
       expect(latestMeta.fileName, GoogleDriveBackupService.backupFileName);
 
-      // 2. Second upload updates existing fileId in place via PATCH (no duplicate files)
+      // 2. Second upload rotates prior current into previous (POST) and updates current in place (PATCH)
       final secondMeta = await driveService.uploadEncryptedBackup(
         workspaceId: AppConstants.defaultWorkspaceId,
         recoveryPassphrase: correctPassphrase,
       );
 
       expect(secondMeta.fileId, equals(firstMeta.fileId));
-      expect(mockServer.files.length, 1);
+      expect(mockServer.files.length, 2);
+
+      final previousMeta = await driveService.getPreviousBackupMetadata();
+      expect(previousMeta, isNotNull);
+      expect(previousMeta!.fileName, GoogleDriveBackupService.previousBackupFileName);
+      expect(previousMeta.fileId, isNot(equals(firstMeta.fileId)));
+
+      final storedPreviousFile = mockServer.files[previousMeta.fileId]!;
+      expect(storedPreviousFile.parents, contains('appDataFolder'));
+      expect(BackupCryptoService.isEncryptedEnvelope(storedPreviousFile.content), isTrue);
+      expect(storedPreviousFile.content, isNot(contains('Deye Hybrid Solar Inverter 8kW')));
+      expect(storedPreviousFile.content, isNot(contains('Meralco Electric Utility Corp')));
+
+      final postRequests = mockServer.requests.where((r) => r.method == 'POST').toList();
+      expect(postRequests.length, 2);
+      expect(postRequests.last.body, contains(GoogleDriveBackupService.previousBackupFileName));
+      expect(postRequests.last.body, isNot(contains('Deye Hybrid Solar Inverter 8kW')));
+      expect(postRequests.last.body, isNot(contains('Meralco Electric Utility Corp')));
+
       final patchRequests = mockServer.requests.where((r) => r.method == 'PATCH').toList();
       expect(patchRequests.length, 1);
       expect(patchRequests.first.url.path, '/upload/drive/v3/files/${firstMeta.fileId}');
@@ -795,6 +823,240 @@ void main() {
           isA<GoogleDriveBackupException>()
               .having((e) => e.code, 'code', GoogleDriveBackupErrorCode.invalidBackup)
               .having((e) => e.message, 'message', contains('Cryptographic checksum mismatch')),
+        ),
+      );
+    });
+
+    test('rotates v1 to previous on v2 upload and supports rollback and current restores', () async {
+      final passphrase = (await recoveryKeyService.getOrCreateRecoveryKey()).join(' ');
+      final now = DateTime.utc(2026, 12, 1, 9, 0, 0);
+
+      // Dataset A (v1)
+      await recordRepo.createAssetRecord(
+        record: Record(
+          id: 'asset-v1',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          categoryId: 'cat-electronics',
+          recordType: 'asset',
+          title: 'Dataset A Inverter v1',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        asset: const Asset(
+          recordId: 'asset-v1',
+          serialNumber: 'SN-V1-ALPHA',
+        ),
+      );
+
+      final v1Meta = await driveService.uploadEncryptedBackup(
+        workspaceId: AppConstants.defaultWorkspaceId,
+        recoveryPassphrase: passphrase,
+      );
+      expect(v1Meta.fileName, GoogleDriveBackupService.backupFileName);
+      expect(await driveService.getPreviousBackupMetadata(), isNull);
+      expect(mockServer.files.length, 1);
+
+      // Dataset B (v2)
+      await recordRepo.createAssetRecord(
+        record: Record(
+          id: 'asset-v2',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          categoryId: 'cat-electronics',
+          recordType: 'asset',
+          title: 'Dataset B Battery v2',
+          createdAt: now.add(const Duration(minutes: 5)),
+          updatedAt: now.add(const Duration(minutes: 5)),
+        ),
+        asset: const Asset(
+          recordId: 'asset-v2',
+          serialNumber: 'SN-V2-BETA',
+        ),
+      );
+
+      await driveService.uploadEncryptedBackup(
+        workspaceId: AppConstants.defaultWorkspaceId,
+        recoveryPassphrase: passphrase,
+      );
+
+      final latestMeta = await driveService.getLatestBackupMetadata();
+      final prevMeta = await driveService.getPreviousBackupMetadata();
+      expect(latestMeta, isNotNull);
+      expect(prevMeta, isNotNull);
+      expect(latestMeta!.fileName, GoogleDriveBackupService.backupFileName);
+      expect(prevMeta!.fileName, GoogleDriveBackupService.previousBackupFileName);
+      expect(mockServer.files.length, 2);
+
+      // Both snapshots are encrypted envelopes with zero plaintext leakage
+      final currentContent = mockServer.files[latestMeta.fileId]!.content;
+      final previousContent = mockServer.files[prevMeta.fileId]!.content;
+      expect(BackupCryptoService.isEncryptedEnvelope(currentContent), isTrue);
+      expect(BackupCryptoService.isEncryptedEnvelope(previousContent), isTrue);
+      expect(currentContent, isNot(contains('Dataset B Battery v2')));
+      expect(currentContent, isNot(contains('SN-V2-BETA')));
+      expect(previousContent, isNot(contains('Dataset A Inverter v1')));
+      expect(previousContent, isNot(contains('SN-V1-ALPHA')));
+
+      // Wipe local DB and restore PREVIOUS (Dataset A)
+      await wipeLocalDatabase();
+      final rollbackResult = await driveService.restoreFromCloud(
+        recoveryPassphrase: passphrase,
+        usePrevious: true,
+      );
+      expect(rollbackResult.metadata.fileName, GoogleDriveBackupService.previousBackupFileName);
+      expect(await recordRepo.getRecordWithAsset('asset-v1'), isNotNull);
+      expect(await recordRepo.getRecordWithAsset('asset-v2'), isNull);
+
+      // Restore CURRENT (Dataset B)
+      final currentResult = await driveService.restoreFromCloud(
+        recoveryPassphrase: passphrase,
+      );
+      expect(currentResult.metadata.fileName, GoogleDriveBackupService.backupFileName);
+      expect(await recordRepo.getRecordWithAsset('asset-v1'), isNotNull);
+      expect(await recordRepo.getRecordWithAsset('asset-v2'), isNotNull);
+    });
+
+    test('third upload updates previous in place without file buildup and rolls back to v2', () async {
+      final passphrase = (await recoveryKeyService.getOrCreateRecoveryKey()).join(' ');
+      final now = DateTime.utc(2026, 12, 1, 10, 0, 0);
+
+      Future<void> addAsset(String id, String title) {
+        return recordRepo.createAssetRecord(
+          record: Record(
+            id: id,
+            workspaceId: AppConstants.defaultWorkspaceId,
+            categoryId: 'cat-electronics',
+            recordType: 'asset',
+            title: title,
+            createdAt: now,
+            updatedAt: now,
+          ),
+          asset: Asset(recordId: id),
+        );
+      }
+
+      // v1
+      await addAsset('asset-1', 'Snapshot One');
+      await driveService.uploadEncryptedBackup(
+        workspaceId: AppConstants.defaultWorkspaceId,
+        recoveryPassphrase: passphrase,
+      );
+
+      // v2
+      await addAsset('asset-2', 'Snapshot Two');
+      await driveService.uploadEncryptedBackup(
+        workspaceId: AppConstants.defaultWorkspaceId,
+        recoveryPassphrase: passphrase,
+      );
+      final prevIdAfterV2 = (await driveService.getPreviousBackupMetadata())!.fileId;
+
+      // v3
+      await addAsset('asset-3', 'Snapshot Three');
+      await driveService.uploadEncryptedBackup(
+        workspaceId: AppConstants.defaultWorkspaceId,
+        recoveryPassphrase: passphrase,
+      );
+
+      expect(mockServer.files.length, 2);
+      final latestMeta = await driveService.getLatestBackupMetadata();
+      final prevMeta = await driveService.getPreviousBackupMetadata();
+      expect(latestMeta!.fileName, GoogleDriveBackupService.backupFileName);
+      expect(prevMeta!.fileName, GoogleDriveBackupService.previousBackupFileName);
+      expect(prevMeta.fileId, prevIdAfterV2);
+
+      // Restoring previous yields v2 (asset-1 and asset-2, NOT asset-3)
+      await wipeLocalDatabase();
+      await driveService.restoreFromCloud(
+        recoveryPassphrase: passphrase,
+        usePrevious: true,
+      );
+      expect(await recordRepo.getRecordWithAsset('asset-1'), isNotNull);
+      expect(await recordRepo.getRecordWithAsset('asset-2'), isNotNull);
+      expect(await recordRepo.getRecordWithAsset('asset-3'), isNull);
+    });
+
+    test('does not modify current backup if rotating previous fails with HTTP 500', () async {
+      final passphrase = (await recoveryKeyService.getOrCreateRecoveryKey()).join(' ');
+      final now = DateTime.utc(2026, 12, 1, 11, 0, 0);
+
+      await recordRepo.createAssetRecord(
+        record: Record(
+          id: 'asset-safe-v1',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          categoryId: 'cat-electronics',
+          recordType: 'asset',
+          title: 'Protected Snapshot v1',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        asset: const Asset(recordId: 'asset-safe-v1'),
+      );
+
+      // Upload v1 cleanly
+      final v1Meta = await driveService.uploadEncryptedBackup(
+        workspaceId: AppConstants.defaultWorkspaceId,
+        recoveryPassphrase: passphrase,
+      );
+      final originalCurrentContent = mockServer.files[v1Meta.fileId]!.content;
+
+      // Modify local DB for v2
+      await recordRepo.createAssetRecord(
+        record: Record(
+          id: 'asset-unsaved-v2',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          categoryId: 'cat-electronics',
+          recordType: 'asset',
+          title: 'Should Not Overwrite Current',
+          createdAt: now.add(const Duration(minutes: 1)),
+          updatedAt: now.add(const Duration(minutes: 1)),
+        ),
+        asset: const Asset(recordId: 'asset-unsaved-v2'),
+      );
+
+      // Simulate HTTP 500 failure when uploading previousBackupFileName
+      mockServer.failPreviousUpload = true;
+
+      await expectLater(
+        () => driveService.uploadEncryptedBackup(
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recoveryPassphrase: passphrase,
+        ),
+        throwsA(
+          isA<GoogleDriveBackupException>()
+              .having((e) => e.code, 'code', GoogleDriveBackupErrorCode.apiError)
+              .having((e) => e.statusCode, 'statusCode', 500)
+              .having((e) => e.message, 'message', contains('Rotation failed')),
+        ),
+      );
+
+      // Current snapshot bytes are completely untouched and still restore v1
+      expect(mockServer.files[v1Meta.fileId]!.content, equals(originalCurrentContent));
+      await wipeLocalDatabase();
+      await driveService.restoreFromCloud(recoveryPassphrase: passphrase);
+      expect(await recordRepo.getRecordWithAsset('asset-safe-v1'), isNotNull);
+      expect(await recordRepo.getRecordWithAsset('asset-unsaved-v2'), isNull);
+    });
+
+    test('throws notFound when restoring previous backup and none exists', () async {
+      final passphrase = (await recoveryKeyService.getOrCreateRecoveryKey()).join(' ');
+
+      await seedRichHouseholdData();
+      await driveService.uploadEncryptedBackup(
+        workspaceId: AppConstants.defaultWorkspaceId,
+        recoveryPassphrase: passphrase,
+      );
+      expect(await driveService.getPreviousBackupMetadata(), isNull);
+
+      await expectLater(
+        () => driveService.restoreFromCloud(
+          recoveryPassphrase: passphrase,
+          usePrevious: true,
+        ),
+        throwsA(
+          isA<GoogleDriveBackupException>().having(
+            (e) => e.code,
+            'code',
+            GoogleDriveBackupErrorCode.notFound,
+          ),
         ),
       );
     });

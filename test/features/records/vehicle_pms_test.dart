@@ -158,6 +158,7 @@ void main() {
           dueDate: nextDueDate,
           priority: 'medium',
           status: 'pending',
+          taskKind: TaskItem.pmsKind,
           assetRecordId: vehicleRecordId,
         ),
       );

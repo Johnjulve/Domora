@@ -33,13 +33,19 @@ class _BillTypeOption {
 }
 
 class AddBillSheet extends ConsumerStatefulWidget {
+  final RecordWithBill? existingItem;
   final String? initialAssetRecordId;
   final String? initialUtilityType;
+  final String? initialTitle;
+  final String? initialAmountText;
 
   const AddBillSheet({
     super.key,
+    this.existingItem,
     this.initialAssetRecordId,
     this.initialUtilityType,
+    this.initialTitle,
+    this.initialAmountText,
   });
 
   @override
@@ -65,18 +71,66 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
   bool _isMoreDetailsExpanded = false;
   bool _isSubmitting = false;
 
+  bool get _isEditMode => widget.existingItem != null;
+
   @override
   void initState() {
     super.initState();
-    _utilityType = widget.initialUtilityType ?? UtilityType.electricity.value;
-    final isInitialSubscription =
-        _utilityType.trim().toLowerCase() == UtilityType.subscription.value;
-    _recurrenceCycle =
-        isInitialSubscription ? BillRecurrenceCycle.monthly : BillRecurrenceCycle.none;
-    _autoLogPayment = isInitialSubscription;
-    _dueDate = DateTime.now().add(const Duration(days: 7));
-    _selectedAssetRecordId = widget.initialAssetRecordId;
-    _isMoreDetailsExpanded = widget.initialAssetRecordId != null;
+    final existing = widget.existingItem;
+    if (existing != null) {
+      final rec = existing.record;
+      final bill = existing.bill;
+      _titleController.text = rec.title;
+      _providerController.text = bill.providerName ?? '';
+      _accountController.text = bill.accountNumber ?? '';
+      _amountDueController.text = CurrencyFormatter.formatMinorNumber(bill.amountDueMinor);
+      _notesController.text = rec.description ?? '';
+      _selectedCurrency = CurrencyFormatter.normalizeCurrencyCode(bill.currencyCode);
+      _utilityType = bill.utilityType;
+      _recurrenceCycle = bill.recurrenceCycleEnum;
+      _autoLogPayment = bill.isCancelled ? false : bill.autoLogPayment;
+      _dueDate = bill.dueDate != null
+          ? DateTime(bill.dueDate!.year, bill.dueDate!.month, bill.dueDate!.day)
+          : null;
+      _billingPeriodStart = bill.billingPeriodStart != null
+          ? DateTime(
+              bill.billingPeriodStart!.year,
+              bill.billingPeriodStart!.month,
+              bill.billingPeriodStart!.day,
+            )
+          : null;
+      _billingPeriodEnd = bill.billingPeriodEnd != null
+          ? DateTime(
+              bill.billingPeriodEnd!.year,
+              bill.billingPeriodEnd!.month,
+              bill.billingPeriodEnd!.day,
+            )
+          : null;
+      _selectedAssetRecordId = bill.linkedAssetRecordId;
+      _isMoreDetailsExpanded =
+          (bill.providerName?.trim().isNotEmpty ?? false) ||
+          (bill.accountNumber?.trim().isNotEmpty ?? false) ||
+          bill.billingPeriodStart != null ||
+          bill.billingPeriodEnd != null ||
+          bill.linkedAssetRecordId != null ||
+          (rec.description?.trim().isNotEmpty ?? false);
+    } else {
+      _utilityType = widget.initialUtilityType ?? UtilityType.electricity.value;
+      final isInitialSubscription =
+          _utilityType.trim().toLowerCase() == UtilityType.subscription.value;
+      _recurrenceCycle =
+          isInitialSubscription ? BillRecurrenceCycle.monthly : BillRecurrenceCycle.none;
+      _autoLogPayment = isInitialSubscription;
+      _dueDate = DateTime.now().add(const Duration(days: 7));
+      _selectedAssetRecordId = widget.initialAssetRecordId;
+      _isMoreDetailsExpanded = widget.initialAssetRecordId != null;
+      if (widget.initialTitle != null && widget.initialTitle!.trim().isNotEmpty) {
+        _titleController.text = widget.initialTitle!.trim();
+      }
+      if (widget.initialAmountText != null && widget.initialAmountText!.trim().isNotEmpty) {
+        _amountDueController.text = widget.initialAmountText!.trim();
+      }
+    }
   }
 
   bool get _isDueDateOverdue {
@@ -85,6 +139,20 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
     final now = DateTime.now();
     return DateTime.utc(due.year, due.month, due.day)
         .isBefore(DateTime.utc(now.year, now.month, now.day));
+  }
+
+  DateTime _calendarDate(DateTime dt) => DateTime.utc(dt.year, dt.month, dt.day);
+
+  bool get _hasInvalidBillingPeriod =>
+      _billingPeriodStart != null &&
+      _billingPeriodEnd != null &&
+      _calendarDate(_billingPeriodStart!).isAfter(_calendarDate(_billingPeriodEnd!));
+
+  bool get _isEditingCancelledRecurring {
+    final existing = widget.existingItem;
+    return existing != null &&
+        existing.bill.isCancelled &&
+        _recurrenceCycle != BillRecurrenceCycle.none;
   }
 
   @override
@@ -160,29 +228,45 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
   }
 
   Future<void> _pickDueDate(BuildContext context) async {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final initial = _dueDate != null
+        ? DateTime(_dueDate!.year, _dueDate!.month, _dueDate!.day)
+        : today;
+    final defaultFirst = DateTime(2000);
+    final defaultLast = today.add(const Duration(days: 730));
+    final firstDate = initial.isBefore(defaultFirst) ? initial : defaultFirst;
+    final lastDate = initial.isAfter(defaultLast) ? initial : defaultLast;
     final picked = await showDatePicker(
       context: context,
-      initialDate: _dueDate ?? DateTime.now(),
-      firstDate: DateTime(2000),
-      lastDate: DateTime.now().add(const Duration(days: 730)),
+      initialDate: initial,
+      firstDate: firstDate,
+      lastDate: lastDate,
     );
-    if (picked != null) {
+    if (picked != null && mounted) {
       setState(() => _dueDate = picked);
     }
   }
 
   Future<void> _pickBillingPeriod(BuildContext context, {required bool isStart}) async {
-    final initialDate = isStart
-        ? (_billingPeriodStart ?? DateTime.now().subtract(const Duration(days: 30)))
-        : (_billingPeriodEnd ?? DateTime.now());
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final rawInitial = isStart
+        ? (_billingPeriodStart ?? today.subtract(const Duration(days: 30)))
+        : (_billingPeriodEnd ?? today);
+    final initialDate = DateTime(rawInitial.year, rawInitial.month, rawInitial.day);
+    final defaultFirst = DateTime(2000);
+    final defaultLast = today.add(const Duration(days: 365));
+    final firstDate = initialDate.isBefore(defaultFirst) ? initialDate : defaultFirst;
+    final lastDate = initialDate.isAfter(defaultLast) ? initialDate : defaultLast;
 
     final picked = await showDatePicker(
       context: context,
       initialDate: initialDate,
-      firstDate: DateTime(2000),
-      lastDate: DateTime.now().add(const Duration(days: 365)),
+      firstDate: firstDate,
+      lastDate: lastDate,
     );
-    if (picked != null) {
+    if (picked != null && mounted) {
       setState(() {
         if (isStart) {
           _billingPeriodStart = picked;
@@ -193,14 +277,40 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
     }
   }
 
+  void _invalidateBillAndExpenseProviders({String? billRecordId}) {
+    ref.invalidate(activeRecordsStreamProvider);
+    ref.invalidate(dashboardRecordsStreamProvider);
+    ref.invalidate(activeBillsStreamProvider);
+    ref.invalidate(dashboardBillsStreamProvider);
+    ref.invalidate(upcomingBillsStreamProvider);
+    ref.invalidate(workspaceTotalUnpaidBillsProvider);
+    ref.invalidate(workspaceTotalUnpaidBillsByCurrencyProvider);
+    ref.invalidate(activeExpensesStreamProvider);
+    ref.invalidate(dashboardExpensesStreamProvider);
+    ref.invalidate(workspaceTotalExpensesProvider);
+    ref.invalidate(workspaceTotalExpensesByCurrencyProvider);
+    if (billRecordId != null) {
+      ref.invalidate(billPaymentHistoryStreamProvider(billRecordId));
+    }
+  }
+
   Future<void> _submit(List<_BillTypeOption> options) async {
     if (!_formKey.currentState!.validate()) return;
+    if (_hasInvalidBillingPeriod) {
+      setState(() => _isMoreDetailsExpanded = true);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Billing period start cannot be after period end.'),
+          backgroundColor: AppColors.statusDangerStroke,
+        ),
+      );
+      return;
+    }
 
     setState(() => _isSubmitting = true);
 
     try {
       final repo = ref.read(billRepositoryProvider);
-      final recordId = const Uuid().v4();
       final now = DateTime.now().toUtc();
       final title = _titleController.text.trim();
       final provider = _providerController.text.trim();
@@ -214,9 +324,82 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
       }
       final matchedOption = options.where((o) => o.value == _utilityType).firstOrNull;
 
-      final shouldAutoLog =
-          _recurrenceCycle != BillRecurrenceCycle.none && _dueDate != null && _autoLogPayment;
+      final isRecurring = _recurrenceCycle != BillRecurrenceCycle.none;
+      final shouldAutoLog = isRecurring && _dueDate != null && _autoLogPayment;
 
+      final existing = widget.existingItem;
+      if (existing != null) {
+        var effectivePaymentStatus = existing.bill.paymentStatus;
+        if (isRecurring &&
+            effectivePaymentStatus == BillPaymentStatus.paid.value) {
+          effectivePaymentStatus = BillPaymentStatus.unpaid.value;
+        } else if (!isRecurring &&
+            (effectivePaymentStatus == BillPaymentStatus.paused.value ||
+                effectivePaymentStatus == BillPaymentStatus.cancelled.value)) {
+          effectivePaymentStatus = BillPaymentStatus.unpaid.value;
+        }
+        final effectiveAutoLog = isRecurring &&
+            _dueDate != null &&
+            effectivePaymentStatus != BillPaymentStatus.cancelled.value &&
+            _autoLogPayment;
+        final isActiveBill =
+            effectivePaymentStatus != BillPaymentStatus.paused.value &&
+            effectivePaymentStatus != BillPaymentStatus.cancelled.value;
+        final resolvedCategoryId = matchedOption?.subCategoryId ??
+            (_utilityType == existing.bill.utilityType
+                ? existing.record.categoryId
+                : null);
+
+        await repo.updateBillRecord(
+          record: Record(
+            id: existing.record.id,
+            workspaceId: existing.record.workspaceId,
+            categoryId: resolvedCategoryId,
+            recordType: 'bill',
+            title: title,
+            description: notes.isNotEmpty ? notes : null,
+            status: existing.record.status,
+            createdAt: existing.record.createdAt,
+            updatedAt: now,
+            archivedAt: existing.record.archivedAt,
+            deletedAt: existing.record.deletedAt,
+          ),
+          bill: BillItem(
+            recordId: existing.record.id,
+            utilityType: _utilityType,
+            providerName: provider.isNotEmpty ? provider : null,
+            accountNumber: account.isNotEmpty ? account : null,
+            billingPeriodStart: _billingPeriodStart,
+            billingPeriodEnd: _billingPeriodEnd,
+            dueDate: _dueDate,
+            amountDueMinor: amountMinor,
+            currencyCode: _selectedCurrency,
+            paymentStatus: effectivePaymentStatus,
+            paidAt: existing.bill.paidAt,
+            recurrenceCycle:
+                isRecurring ? _recurrenceCycle.value : null,
+            autoLogPayment: effectiveAutoLog,
+            linkedAssetRecordId: _selectedAssetRecordId,
+            linkedExpenseRecordId: existing.bill.linkedExpenseRecordId,
+          ),
+        );
+
+        if (effectiveAutoLog && isActiveBill && !existing.bill.isCancelled) {
+          await repo.processDueSubscriptions(existing.record.workspaceId);
+        }
+        _invalidateBillAndExpenseProviders(billRecordId: existing.record.id);
+
+        if (mounted) {
+          final messenger = ScaffoldMessenger.of(context);
+          Navigator.of(context).pop(true);
+          messenger.showSnackBar(
+            SnackBar(content: Text('Updated bill: $title')),
+          );
+        }
+        return;
+      }
+
+      final recordId = const Uuid().v4();
       await repo.createBillRecord(
         record: Record(
           id: recordId,
@@ -250,21 +433,13 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
         final loggedCount =
             await repo.processDueSubscriptions(AppConstants.defaultWorkspaceId);
         if (loggedCount > 0) {
-          ref.invalidate(activeRecordsStreamProvider);
-          ref.invalidate(dashboardRecordsStreamProvider);
-          ref.invalidate(activeBillsStreamProvider);
-          ref.invalidate(dashboardBillsStreamProvider);
-          ref.invalidate(upcomingBillsStreamProvider);
-          ref.invalidate(workspaceTotalUnpaidBillsProvider);
-          ref.invalidate(activeExpensesStreamProvider);
-          ref.invalidate(dashboardExpensesStreamProvider);
-          ref.invalidate(workspaceTotalExpensesProvider);
+          _invalidateBillAndExpenseProviders();
         }
       }
 
       if (mounted) {
         final messenger = ScaffoldMessenger.of(context);
-        Navigator.of(context).pop();
+        Navigator.of(context).pop(true);
         messenger.showSnackBar(
           SnackBar(
             content: Text(
@@ -292,6 +467,9 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
     final subCategoriesAsync = ref.watch(billsExpensesSubCategoriesStreamProvider);
     final subCategories = subCategoriesAsync.asData?.value ?? const <Category>[];
     final typeOptions = _buildTypeOptions(subCategories);
+    final currencyOptions = _availableCurrencies.contains(_selectedCurrency)
+        ? _availableCurrencies
+        : [..._availableCurrencies, _selectedCurrency];
 
     return Container(
       decoration: BoxDecoration(
@@ -315,9 +493,12 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      'Add Utility Bill',
-                      style: AppTypography.sectionTitle.copyWith(color: context.textPrimary),
+                    Expanded(
+                      child: Text(
+                        _isEditMode ? 'Edit Bill / Subscription' : 'Add Utility Bill',
+                        style: AppTypography.sectionTitle.copyWith(color: context.textPrimary),
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                     IconButton(
                       icon: const Icon(Icons.close),
@@ -334,7 +515,7 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
                     labelText: 'Bill Title *',
                     hintText: 'e.g. Meralco Electricity Bill - Oct',
                   ),
-                  autofocus: true,
+                  autofocus: !_isEditMode,
                   validator: (val) {
                     if (val == null || val.trim().isEmpty) {
                       return 'Bill title is required';
@@ -374,7 +555,7 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
                       if (val.trim().toLowerCase() == UtilityType.subscription.value &&
                           _recurrenceCycle == BillRecurrenceCycle.none) {
                         _recurrenceCycle = BillRecurrenceCycle.monthly;
-                        _autoLogPayment = true;
+                        _autoLogPayment = !(widget.existingItem?.bill.isCancelled ?? false);
                       }
                     });
                   },
@@ -429,7 +610,7 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
                           labelText: 'Currency',
                         ),
                         isExpanded: true,
-                        items: _availableCurrencies.map((c) {
+                        items: currencyOptions.map((c) {
                           return DropdownMenuItem(value: c, child: Text(c));
                         }).toList(),
                         onChanged: (val) {
@@ -537,7 +718,7 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
                             color: Colors.white,
                           ),
                         )
-                      : const Text('Save Bill'),
+                      : Text(_isEditMode ? 'Save Changes' : 'Save Bill'),
                 ),
               ],
             ),
@@ -548,7 +729,8 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
   }
 
   Widget _buildAutoLogToggleCard(BuildContext context) {
-    final canAutoLog = _dueDate != null;
+    final isCancelled = _isEditingCancelledRecurring;
+    final canAutoLog = _dueDate != null && !isCancelled;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
@@ -571,9 +753,11 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  canAutoLog
-                      ? 'Automatically logs each cycle on its renewal date and advances to the next cycle.'
-                      : 'Select a due date to enable automatic logging.',
+                  isCancelled
+                      ? 'Cancelled subscriptions cannot auto-log. Resume it first to re-enable auto-log.'
+                      : canAutoLog
+                          ? 'Automatically logs each cycle on its renewal date and advances to the next cycle.'
+                          : 'Select a due date to enable automatic logging.',
                   style: AppTypography.caption.copyWith(color: context.textSecondary),
                 ),
               ],
@@ -712,29 +896,49 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
   }
 
   Widget _buildBillingPeriodRow(BuildContext context) {
-    return Row(
+    final isInvalid = _hasInvalidBillingPeriod;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Expanded(
-          child: _buildPeriodCard(
-            context: context,
-            cardKey: const Key('billing_period_start_card'),
-            date: _billingPeriodStart,
-            placeholder: 'Period Start',
-            onTap: () => _pickBillingPeriod(context, isStart: true),
-            onClear: () => setState(() => _billingPeriodStart = null),
-          ),
+        Row(
+          children: [
+            Expanded(
+              child: _buildPeriodCard(
+                context: context,
+                cardKey: const Key('billing_period_start_card'),
+                date: _billingPeriodStart,
+                placeholder: 'Period Start',
+                hasError: isInvalid,
+                onTap: () => _pickBillingPeriod(context, isStart: true),
+                onClear: () => setState(() => _billingPeriodStart = null),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: _buildPeriodCard(
+                context: context,
+                cardKey: const Key('billing_period_end_card'),
+                date: _billingPeriodEnd,
+                placeholder: 'Period End',
+                hasError: isInvalid,
+                onTap: () => _pickBillingPeriod(context, isStart: false),
+                onClear: () => setState(() => _billingPeriodEnd = null),
+              ),
+            ),
+          ],
         ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: _buildPeriodCard(
-            context: context,
-            cardKey: const Key('billing_period_end_card'),
-            date: _billingPeriodEnd,
-            placeholder: 'Period End',
-            onTap: () => _pickBillingPeriod(context, isStart: false),
-            onClear: () => setState(() => _billingPeriodEnd = null),
+        if (isInvalid) ...[
+          const SizedBox(height: 6),
+          Text(
+            'Period start date cannot be after period end date.',
+            key: const Key('bill_period_error'),
+            style: AppTypography.caption.copyWith(
+              color: context.isDarkMode
+                  ? AppColors.statusDangerStroke
+                  : AppColors.statusDangerText,
+            ),
           ),
-        ),
+        ],
       ],
     );
   }
@@ -746,6 +950,7 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
     required String placeholder,
     required VoidCallback onTap,
     required VoidCallback onClear,
+    bool hasError = false,
   }) {
     return InkWell(
       key: cardKey,
@@ -757,7 +962,9 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
         decoration: BoxDecoration(
           color: context.surfaceContainerLow,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: context.borderSubtle),
+          border: Border.all(
+            color: hasError ? AppColors.statusDangerStroke : context.borderSubtle,
+          ),
         ),
         child: Row(
           children: [

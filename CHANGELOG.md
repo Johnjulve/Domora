@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-alpha.16] - 2026-12-29
+
+### Added
+- **Recently Deleted / Trash Screen (`TrashScreen`, `RecordRepository`)**:
+  - Added `watchDeletedRecordsByWorkspace`, transactional `restoreRecord` (reconciling active vehicle odometers monotonically and active one-time/recurring bill payment links), `permanentlyDeleteRecord` (strictly refusing active records), and workspace-scoped `emptyTrash`.
+  - Built a dedicated Sanctuary Archival `TrashScreen` accessible from `Settings → Storage → Recently Deleted` with live item counts, type filter chips, unmount-safe Restore (rescheduling pending task reminders), Delete Forever, Empty Trash, and canonicalized symlink-safe `deleteOwnedVaultFiles` containment inside Domora's `vault/` directory.
+- **Google Drive Backup Snapshot Rotation (`GoogleDriveBackupService`)**:
+  - Preserved `domora_vault_backup_v1.enc.json` (`current`) and added safe rotation of existing raw encrypted bytes (without decrypting) into `domora_vault_backup_v1.prev.enc.json` (`previous`) before overwriting, plus `getPreviousBackupMetadata` and `restoreFromCloud(..., usePrevious: true)`.
+- **Vault Missing-File UX & Atomic Re-attach (`VaultScreen`, `DocumentRepository`)**:
+  - Added async `localFileExistsProvider` (`autoDispose`, propagating real I/O errors as `AsyncError`) to distinguish metadata-only documents from missing on-device attachments, surfacing `FILE MISSING` card badges, a missing-file banner, and atomic `updateDocumentFileAttachment` re-attach with shared vault copy/MIME helpers.
+- **Drift Schema v11 — Typed `Tasks.taskKind` (`AppDatabase`, `TaskItem`, `BackupRepositoryImpl`)**:
+  - Added nullable `Tasks.taskKind` (`'pms'` for auto-scheduled vehicle PMS reminders) with automatic `v10 → v11` migration backfill and pre-`v11` JSON backup restore backfill, replacing fragile `Next PMS%` title-prefix checks across repositories and UI guards.
+- **Lifecycle Consistency & Task Due Reminders (`RecordRepositoryImpl`, `TaskRepositoryImpl`, `task_reminder_helper.dart`)**:
+  - Added `cancelLinkedPendingTasks` / `pauseLinkedAutoLogBills` soft-delete guardrails to `RecordRepository.softDeleteRecord` and default-checked confirmation options in `AssetDetailSheet`.
+  - Synced active pending `Next PMS` task `dueDate` and default titles atomically when vehicle PMS targets change in `EditAssetSheet` (preserving custom user-renamed titles and snoozed dates on distance-only vehicles).
+  - Implemented calendar-safe `TaskItem.advanceRecurrenceDate` (`daily`, `weekly`, `monthly`, `quarterly`, `semi_annual`, `yearly` with month-end/leap-day clamping) and idempotent next-occurrence spawning on recurring task completion.
+  - Added `NotificationService.taskReminderNotificationId` (deterministic JS-safe 32-bit FNV-1a) and wired task due reminder scheduling/rescheduling/cancellation across create, snooze, complete, reopen, and delete flows, plus pre-completion maintenance prompts for `Next PMS` tasks.
+
+### Changed
+- **Incremental UI Modularization & Stricter Lints (`records_screen.dart`, `analysis_options.yaml`)**:
+  - Extracted `AddAssetSheet` (`add_asset_sheet.dart`) and `AssetDetailSheet` (`asset_detail_sheet.dart`) out of `records_screen.dart` (reducing it from 3,648 → 1,121 lines, `-69.3%`) with backward-compatible re-exports.
+  - Enabled 9 curated reliability lint rules in `analysis_options.yaml` (`always_declare_return_types`, `cancel_subscriptions`, `close_sinks`, `literal_only_boolean_expressions`, `no_adjacent_strings_in_list`, `prefer_const_declarations`, `test_types_in_equals`, `throw_in_finally`, `unnecessary_statements`) and ignored local `devtools_options.yaml` in `.gitignore`.
+- **Backup Subquery Scaling (`BackupRepositoryImpl`)**:
+  - Replaced `isIn(recordIds)` with workspace-scoped Drift subqueries (`isInQuery`) across export and `clearExisting` restore to eliminate SQLite bind-parameter limits on large households.
+
+### Fixed
+- **Security Hardening (`AppUpdateService`, `AppPreferences`, `app_lock_provider.dart`, `SettingsProfileScreen`)**:
+  - Enforced strict HTTPS + exact GitHub host allowlists (`github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`) and manual validated redirect handling (`followRedirects = false`, max 5 hops) in `AppUpdateService`.
+  - Serialized atomic `AppPreferences` writes (`.tmp` + `flush` + `rename`), detected corrupt JSON (`isCorrupted`), extracted `appLockedProvider` (breaking the circular import with `main.dart`), and added a mirrored `SecureKeyStore` lock flag (`domora_app_lock_enabled_v1`) so both PIN and biometrics-only locks fail closed on corrupt preferences.
+  - Completed `_performEraseAllData()` cleanup to cancel all scheduled notifications, delete `/vault` attachments and `/domora_updates` APKs, guard Keystore errors independently, unlock `appLockedProvider`, and invalidate workspace providers.
+- **Currency-Safe Financial Aggregations (`CurrencyFormatter`, `ExpenseRepositoryImpl`, `BillRepositoryImpl`, `TodayScreen`, `AssetDetailSheet`)**:
+  - Added SQL `GROUP BY currency_code` streams (`watchTotalExpensesByAssetByCurrency`, `watchTotalWorkspaceExpensesByCurrency`, `watchTotalUnpaidBillsByCurrency`) and per-currency `Total Ownership Cost` / `Total spent` formatting so differing currencies are never silently summed as PHP.
+- **Cross-Entity Data Guardrails (`record_link_guard.dart`, `BillRepositoryImpl`, `ExpenseRepositoryImpl`, `TaskRepositoryImpl`)**:
+  - Added bill payment history deletion (`deleteBillPaymentLog`), routed bill-linked expense deletion through it atomically, rolled back `Assets.odometerReading` when deleting the highest-mileage maintenance log, reconciled vehicle PMS targets & `expenses.linkedTaskRecordId` on direct PMS task delete, filtered soft-deleted assets from task joins, adapted Next PMS scheduling to the first maintenance log, and enforced shared active same-workspace link & numeric bounds across all 5 repositories.
+- **Automated Tests**: Expanded test coverage from 413 to **567 passing tests** with **0 analyzer issues**.
+
 ## [0.1.0-alpha.15] - 2026-12-15
 
 ### Added

@@ -1,3 +1,4 @@
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -261,6 +262,129 @@ void main() {
           updatedAt: now,
         ),
         document: const DocumentItem(recordId: 'stream-doc', fileName: 'test.pdf'),
+      );
+    });
+
+    test('updateDocumentFileAttachment updates attachment metadata and updatedAt', () async {
+      final pastTime = DateTime.utc(2020, 1, 1, 12, 0);
+      await docRepo.createDocumentRecord(
+        record: Record(
+          id: 'doc-reattach',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'document',
+          title: 'TV Warranty',
+          createdAt: pastTime,
+          updatedAt: pastTime,
+        ),
+        document: const DocumentItem(
+          recordId: 'doc-reattach',
+          fileName: 'old_warranty.pdf',
+          filePath: '/old/device/vault/old_warranty.pdf',
+          documentType: 'warranty',
+          fileSizeBytes: 1024,
+          mimeType: 'application/pdf',
+        ),
+      );
+
+      // Backdate updatedAt directly since createDocumentRecord stamps now().
+      await (db.update(db.records)..where((r) => r.id.equals('doc-reattach'))).write(
+        RecordsCompanion(updatedAt: Value(pastTime)),
+      );
+
+      final before =
+          await (db.select(db.records)..where((r) => r.id.equals('doc-reattach'))).getSingle();
+
+      await docRepo.updateDocumentFileAttachment(
+        documentRecordId: 'doc-reattach',
+        fileName: 'new_warranty.png',
+        filePath: '/new/device/vault/123_new_warranty.png',
+        fileSizeBytes: 4096,
+        mimeType: 'image/png',
+      );
+
+      final docs = await docRepo.getDocumentsByWorkspace(AppConstants.defaultWorkspaceId);
+      expect(docs, hasLength(1));
+      final updated = docs.first;
+      expect(updated.document.fileName, 'new_warranty.png');
+      expect(updated.document.filePath, '/new/device/vault/123_new_warranty.png');
+      expect(updated.document.fileSizeBytes, 4096);
+      expect(updated.document.mimeType, 'image/png');
+      expect(updated.record.updatedAt.isAfter(before.updatedAt), isTrue);
+    });
+
+    test('updateDocumentFileAttachment clears nullable fields when null is passed', () async {
+      final now = DateTime.now().toUtc();
+      await docRepo.createDocumentRecord(
+        record: Record(
+          id: 'doc-clear-attachment',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'document',
+          title: 'Clearable Doc',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        document: const DocumentItem(
+          recordId: 'doc-clear-attachment',
+          fileName: 'scan.pdf',
+          filePath: '/tmp/scan.pdf',
+          fileSizeBytes: 2048,
+          mimeType: 'application/pdf',
+        ),
+      );
+
+      await docRepo.updateDocumentFileAttachment(
+        documentRecordId: 'doc-clear-attachment',
+        fileName: 'scan.pdf',
+        filePath: null,
+        fileSizeBytes: null,
+        mimeType: null,
+      );
+
+      final docs = await docRepo.getDocumentsByWorkspace(AppConstants.defaultWorkspaceId);
+      final updated = docs.single;
+      expect(updated.document.filePath, isNull);
+      expect(updated.document.fileSizeBytes, isNull);
+      expect(updated.document.mimeType, isNull);
+    });
+
+    test('updateDocumentFileAttachment throws StateError for nonexistent document', () async {
+      await expectLater(
+        () => docRepo.updateDocumentFileAttachment(
+          documentRecordId: 'missing-id',
+          fileName: 'file.pdf',
+          filePath: '/tmp/file.pdf',
+        ),
+        throwsA(isA<StateError>()),
+      );
+    });
+
+    test('updateDocumentFileAttachment throws StateError for soft-deleted document', () async {
+      final now = DateTime.now().toUtc();
+      await docRepo.createDocumentRecord(
+        record: Record(
+          id: 'doc-deleted',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'document',
+          title: 'Deleted Doc',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        document: const DocumentItem(
+          recordId: 'doc-deleted',
+          fileName: 'deleted.pdf',
+          filePath: '/tmp/deleted.pdf',
+        ),
+      );
+
+      await docRepo.softDeleteDocument('doc-deleted');
+
+      await expectLater(
+        () => docRepo.updateDocumentFileAttachment(
+          documentRecordId: 'doc-deleted',
+          fileName: 'replacement.pdf',
+          filePath: '/tmp/replacement.pdf',
+        ),
+        throwsA(isA<StateError>()),
       );
     });
   });

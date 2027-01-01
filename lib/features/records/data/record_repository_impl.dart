@@ -2,6 +2,8 @@ import 'package:drift/drift.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../../core/database/app_database.dart';
+import '../../../core/database/record_link_guard.dart';
+import '../../tasks/domain/task_item.dart';
 import '../domain/record.dart';
 
 /// Drift-backed implementation of [RecordRepository].
@@ -22,12 +24,21 @@ class RecordRepositoryImpl implements RecordRepository {
     return stampedRecord;
   }
 
+  void _validateAssetMetrics(Asset asset) {
+    requireNonNegativeInt(asset.purchaseAmountMinor, 'purchaseAmountMinor');
+    requireNonNegativeInt(asset.odometerReading, 'odometerReading');
+    requirePositiveInt(asset.pmsDistanceIntervalKm, 'pmsDistanceIntervalKm');
+    requirePositiveInt(asset.pmsTimeIntervalMonths, 'pmsTimeIntervalMonths');
+    requireNonNegativeInt(asset.nextPmsOdometerTarget, 'nextPmsOdometerTarget');
+  }
+
   @override
   Future<RecordWithAsset> createAssetRecord({
     required Record record,
     required Asset asset,
     Map<String, String>? customFields,
   }) async {
+    _validateAssetMetrics(asset);
     return _db.transaction(() async {
       final now = DateTime.now().toUtc();
       final stampedRecord = record.copyWith(
@@ -169,6 +180,7 @@ class RecordRepositoryImpl implements RecordRepository {
 
   @override
   Future<void> updateAsset(Asset asset) async {
+    _validateAssetMetrics(asset);
     await _db.transaction(() async {
       final now = DateTime.now().toUtc();
       await (_db.update(_db.assets)..where((a) => a.recordId.equals(asset.recordId)))
@@ -185,6 +197,7 @@ class RecordRepositoryImpl implements RecordRepository {
     required Asset asset,
     Map<String, String>? customFields,
   }) async {
+    _validateAssetMetrics(asset);
     await _db.transaction(() async {
       final existingRecord = await (_db.select(_db.records)
             ..where((r) => r.id.equals(record.id) & r.deletedAt.isNull()))
@@ -197,6 +210,10 @@ class RecordRepositoryImpl implements RecordRepository {
           'Cannot update non-asset record "${record.id}" (type: ${existingRecord.recordType})',
         );
       }
+
+      final existingAssetRow = await (_db.select(_db.assets)
+            ..where((a) => a.recordId.equals(record.id)))
+          .getSingleOrNull();
 
       final now = DateTime.now().toUtc();
 
@@ -243,7 +260,83 @@ class RecordRepositoryImpl implements RecordRepository {
           now: now,
         );
       }
+
+      if (asset.nextPmsOdometerTarget != null ||
+          asset.nextPmsDueDate != null ||
+          existingAssetRow?.nextPmsDueDate != null) {
+        await _syncPendingPmsTasksInternal(
+          workspaceId: existingRecord.workspaceId,
+          assetRecordId: record.id,
+          assetTitle: record.title,
+          nextPmsOdometerTarget: asset.nextPmsOdometerTarget,
+          nextPmsDueDate: asset.nextPmsDueDate,
+          previousNextPmsDueDate: existingAssetRow?.nextPmsDueDate,
+          now: now,
+        );
+      }
     });
+  }
+
+  static int? _toEpochSeconds(DateTime? value) =>
+      value == null ? null : value.toUtc().millisecondsSinceEpoch ~/ 1000;
+
+  Future<void> _syncPendingPmsTasksInternal({
+    required String workspaceId,
+    required String assetRecordId,
+    required String assetTitle,
+    required int? nextPmsOdometerTarget,
+    required DateTime? nextPmsDueDate,
+    required DateTime? previousNextPmsDueDate,
+    required DateTime now,
+  }) async {
+    final pendingPmsRows = await (_db.select(_db.records).join([
+      innerJoin(_db.tasks, _db.tasks.recordId.equalsExp(_db.records.id)),
+    ])
+          ..where(
+            _db.records.recordType.equals('task') &
+                _db.records.deletedAt.isNull() &
+                _db.records.workspaceId.equals(workspaceId) &
+                _db.tasks.assetRecordId.equals(assetRecordId) &
+                _db.tasks.taskKind.equals(TaskItem.pmsKind) &
+                _db.tasks.status.isIn(const ['pending', 'in_progress']),
+          ))
+        .get();
+
+    if (pendingPmsRows.isEmpty) return;
+
+    final targetDueDate = nextPmsDueDate?.toUtc();
+    final targetDueSeconds = _toEpochSeconds(targetDueDate);
+    final shouldSyncDueDate = targetDueDate != null || previousNextPmsDueDate != null;
+
+    for (final row in pendingPmsRows) {
+      final taskRecord = row.readTable(_db.records);
+      final taskRow = row.readTable(_db.tasks);
+
+      final targetTitle =
+          taskRecord.title.startsWith('Next PMS') && nextPmsOdometerTarget != null
+              ? 'Next PMS ($nextPmsOdometerTarget km) - $assetTitle'
+              : taskRecord.title;
+
+      final dueDateChanged =
+          shouldSyncDueDate && _toEpochSeconds(taskRow.dueDate) != targetDueSeconds;
+      final titleChanged = taskRecord.title != targetTitle;
+      if (!dueDateChanged && !titleChanged) continue;
+
+      if (dueDateChanged) {
+        await (_db.update(_db.tasks)..where((t) => t.recordId.equals(taskRecord.id))).write(
+          TasksCompanion(dueDate: Value(targetDueDate)),
+        );
+      }
+
+      await (_db.update(_db.records)
+            ..where((r) => r.id.equals(taskRecord.id) & r.deletedAt.isNull()))
+          .write(
+        RecordsCompanion(
+          title: titleChanged ? Value(targetTitle) : const Value.absent(),
+          updatedAt: Value(now),
+        ),
+      );
+    }
   }
 
   Future<String> _upsertCustomFieldValueInternal({
@@ -326,14 +419,289 @@ class RecordRepositoryImpl implements RecordRepository {
   }
 
   @override
-  Future<void> softDeleteRecord(String recordId) async {
-    final now = DateTime.now().toUtc();
-    await (_db.update(_db.records)..where((r) => r.id.equals(recordId))).write(
-      RecordsCompanion(
-        deletedAt: Value(now),
-        updatedAt: Value(now),
+  Future<void> softDeleteRecord(
+    String recordId, {
+    bool cancelLinkedPendingTasks = false,
+    bool pauseLinkedAutoLogBills = false,
+  }) async {
+    await _db.transaction(() async {
+      final activeRecord = await (_db.select(_db.records)
+            ..where((r) => r.id.equals(recordId) & r.deletedAt.isNull()))
+          .getSingleOrNull();
+      if (activeRecord == null) return;
+
+      final now = DateTime.now().toUtc();
+      await (_db.update(_db.records)..where((r) => r.id.equals(recordId))).write(
+        RecordsCompanion(
+          deletedAt: Value(now),
+          updatedAt: Value(now),
+        ),
+      );
+
+      if (activeRecord.recordType != 'asset') return;
+
+      if (cancelLinkedPendingTasks) {
+        await _cancelLinkedPendingTasksInternal(
+          workspaceId: activeRecord.workspaceId,
+          assetRecordId: recordId,
+          now: now,
+        );
+      }
+
+      if (pauseLinkedAutoLogBills) {
+        await _pauseLinkedAutoLogBillsInternal(
+          workspaceId: activeRecord.workspaceId,
+          assetRecordId: recordId,
+          now: now,
+        );
+      }
+    });
+  }
+
+  Future<void> _cancelLinkedPendingTasksInternal({
+    required String workspaceId,
+    required String assetRecordId,
+    required DateTime now,
+  }) async {
+    final linkedTaskRows = await (_db.select(_db.tasks).join([
+      innerJoin(_db.records, _db.records.id.equalsExp(_db.tasks.recordId)),
+    ])
+          ..where(
+            _db.records.recordType.equals('task') &
+                _db.records.deletedAt.isNull() &
+                _db.records.workspaceId.equals(workspaceId) &
+                _db.tasks.assetRecordId.equals(assetRecordId) &
+                _db.tasks.status.isIn(const ['pending', 'in_progress']),
+          ))
+        .get();
+
+    if (linkedTaskRows.isEmpty) return;
+
+    final taskIds =
+        linkedTaskRows.map((row) => row.readTable(_db.tasks).recordId).toList();
+    await (_db.update(_db.tasks)..where((t) => t.recordId.isIn(taskIds)))
+        .write(const TasksCompanion(status: Value('cancelled')));
+    await (_db.update(_db.records)
+          ..where((r) => r.id.isIn(taskIds) & r.deletedAt.isNull()))
+        .write(RecordsCompanion(updatedAt: Value(now)));
+  }
+
+  Future<void> _pauseLinkedAutoLogBillsInternal({
+    required String workspaceId,
+    required String assetRecordId,
+    required DateTime now,
+  }) async {
+    final linkedBillRows = await (_db.select(_db.bills).join([
+      innerJoin(_db.records, _db.records.id.equalsExp(_db.bills.recordId)),
+    ])
+          ..where(
+            _db.records.recordType.equals('bill') &
+                _db.records.deletedAt.isNull() &
+                _db.records.workspaceId.equals(workspaceId) &
+                _db.bills.linkedAssetRecordId.equals(assetRecordId) &
+                _db.bills.autoLogPayment.equals(true) &
+                _db.bills.paymentStatus.isIn(const ['unpaid', 'overdue']),
+          ))
+        .get();
+
+    if (linkedBillRows.isEmpty) return;
+
+    final billIds =
+        linkedBillRows.map((row) => row.readTable(_db.bills).recordId).toList();
+    await (_db.update(_db.bills)..where((b) => b.recordId.isIn(billIds))).write(
+      const BillsCompanion(
+        paymentStatus: Value('paused'),
+        autoLogPayment: Value(false),
       ),
     );
+    await (_db.update(_db.records)
+          ..where((r) => r.id.isIn(billIds) & r.deletedAt.isNull()))
+        .write(RecordsCompanion(updatedAt: Value(now)));
+  }
+
+  @override
+  Stream<List<Record>> watchDeletedRecordsByWorkspace(String workspaceId) {
+    final query = _db.select(_db.records)
+      ..where((r) => r.workspaceId.equals(workspaceId) & r.deletedAt.isNotNull())
+      ..orderBy([
+        (r) => OrderingTerm.desc(r.deletedAt),
+        (r) => OrderingTerm.desc(r.updatedAt),
+      ]);
+
+    return query.watch().map((rows) => rows.map(_toDomainRecord).toList());
+  }
+
+  @override
+  Future<bool> restoreRecord(String recordId) async {
+    return _db.transaction(() async {
+      final trashedRecord = await (_db.select(_db.records)
+            ..where((r) => r.id.equals(recordId) & r.deletedAt.isNotNull()))
+          .getSingleOrNull();
+      if (trashedRecord == null) return false;
+
+      final now = DateTime.now().toUtc();
+      await (_db.update(_db.records)
+            ..where((r) => r.id.equals(recordId) & r.deletedAt.isNotNull()))
+          .write(
+        RecordsCompanion(
+          deletedAt: const Value(null),
+          updatedAt: Value(now),
+        ),
+      );
+
+      if (trashedRecord.recordType == 'expense') {
+        await _reconcileRestoredExpenseInternal(recordId: recordId, now: now);
+      }
+
+      return true;
+    });
+  }
+
+  Future<void> _reconcileRestoredExpenseInternal({
+    required String recordId,
+    required DateTime now,
+  }) async {
+    final expenseRow = await (_db.select(_db.expenses)
+          ..where((e) => e.recordId.equals(recordId)))
+        .getSingleOrNull();
+    if (expenseRow == null) return;
+
+    final linkedAssetId = expenseRow.linkedAssetRecordId;
+    final expenseOdometer = expenseRow.odometerReading;
+    if (linkedAssetId != null && expenseOdometer != null) {
+      final activeAssetJoined = await (_db.select(_db.assets).join([
+        innerJoin(_db.records, _db.records.id.equalsExp(_db.assets.recordId)),
+      ])
+            ..where(
+              _db.records.id.equals(linkedAssetId) &
+                  _db.records.recordType.equals('asset') &
+                  _db.records.deletedAt.isNull(),
+            ))
+          .getSingleOrNull();
+
+      if (activeAssetJoined != null) {
+        final assetRow = activeAssetJoined.readTable(_db.assets);
+        if (assetRow.odometerReading == null ||
+            expenseOdometer > assetRow.odometerReading!) {
+          await (_db.update(_db.assets)
+                ..where((a) => a.recordId.equals(linkedAssetId)))
+              .write(AssetsCompanion(odometerReading: Value(expenseOdometer)));
+          await (_db.update(_db.records)
+                ..where((r) => r.id.equals(linkedAssetId) & r.deletedAt.isNull()))
+              .write(RecordsCompanion(updatedAt: Value(now)));
+        }
+      }
+    }
+
+    final linkedBillId = expenseRow.linkedBillRecordId;
+    if (linkedBillId != null) {
+      final activeBillJoined = await (_db.select(_db.bills).join([
+        innerJoin(_db.records, _db.records.id.equalsExp(_db.bills.recordId)),
+      ])
+            ..where(
+              _db.records.id.equals(linkedBillId) &
+                  _db.records.recordType.equals('bill') &
+                  _db.records.deletedAt.isNull(),
+            ))
+          .getSingleOrNull();
+
+      if (activeBillJoined != null) {
+        final billRow = activeBillJoined.readTable(_db.bills);
+        final txDateUtc = expenseRow.transactionDate.toUtc();
+        final isOneTimeBill = billRow.recurrenceCycle == null;
+
+        if (isOneTimeBill) {
+          if (billRow.paymentStatus == 'unpaid' &&
+              billRow.linkedExpenseRecordId == null) {
+            await (_db.update(_db.bills)
+                  ..where((b) => b.recordId.equals(linkedBillId)))
+                .write(
+              BillsCompanion(
+                paymentStatus: const Value('paid'),
+                paidAt: Value(txDateUtc),
+                linkedExpenseRecordId: Value(recordId),
+              ),
+            );
+            await (_db.update(_db.records)
+                  ..where((r) => r.id.equals(linkedBillId) & r.deletedAt.isNull()))
+                .write(RecordsCompanion(updatedAt: Value(now)));
+          }
+        } else {
+          if (billRow.paidAt == null || txDateUtc.isAfter(billRow.paidAt!.toUtc())) {
+            await (_db.update(_db.bills)
+                  ..where((b) => b.recordId.equals(linkedBillId)))
+                .write(
+              BillsCompanion(
+                paidAt: Value(txDateUtc),
+                linkedExpenseRecordId: Value(recordId),
+              ),
+            );
+            await (_db.update(_db.records)
+                  ..where((r) => r.id.equals(linkedBillId) & r.deletedAt.isNull()))
+                .write(RecordsCompanion(updatedAt: Value(now)));
+          }
+        }
+      }
+    }
+  }
+
+  @override
+  Future<String?> permanentlyDeleteRecord(String recordId) async {
+    return _db.transaction(() async {
+      final trashedRecord = await (_db.select(_db.records)
+            ..where((r) => r.id.equals(recordId) & r.deletedAt.isNotNull()))
+          .getSingleOrNull();
+      if (trashedRecord == null) {
+        throw StateError('Cannot permanently delete active or missing record: $recordId');
+      }
+
+      String? documentFilePath;
+      if (trashedRecord.recordType == 'document') {
+        final docRow = await (_db.select(_db.documents)
+              ..where((d) => d.recordId.equals(recordId)))
+            .getSingleOrNull();
+        final candidate = docRow?.filePath?.trim();
+        if (candidate != null && candidate.isNotEmpty) {
+          documentFilePath = candidate;
+        }
+      }
+
+      await (_db.delete(_db.records)
+            ..where((r) => r.id.equals(recordId) & r.deletedAt.isNotNull()))
+          .go();
+
+      return documentFilePath;
+    });
+  }
+
+  @override
+  Future<List<String>> emptyTrash(String workspaceId) async {
+    return _db.transaction(() async {
+      final trashedDocRows = await (_db.select(_db.documents).join([
+        innerJoin(_db.records, _db.records.id.equalsExp(_db.documents.recordId)),
+      ])
+            ..where(
+              _db.records.workspaceId.equals(workspaceId) &
+                  _db.records.recordType.equals('document') &
+                  _db.records.deletedAt.isNotNull() &
+                  _db.documents.filePath.isNotNull(),
+            ))
+          .get();
+
+      final filePaths = <String>[];
+      for (final row in trashedDocRows) {
+        final candidate = row.readTable(_db.documents).filePath?.trim();
+        if (candidate != null && candidate.isNotEmpty) {
+          filePaths.add(candidate);
+        }
+      }
+
+      await (_db.delete(_db.records)
+            ..where((r) => r.workspaceId.equals(workspaceId) & r.deletedAt.isNotNull()))
+          .go();
+
+      return filePaths;
+    });
   }
 
   @override

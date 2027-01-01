@@ -31,6 +31,77 @@ void main() {
     });
   });
 
+  group('CurrencyFormatter per-currency aggregation helpers', () {
+    test('normalizeCurrencyCode trims, uppercases, and falls back for null or blank values', () {
+      expect(CurrencyFormatter.normalizeCurrencyCode('php'), 'PHP');
+      expect(CurrencyFormatter.normalizeCurrencyCode('  usd  '), 'USD');
+      expect(CurrencyFormatter.normalizeCurrencyCode('EUR'), 'EUR');
+      expect(CurrencyFormatter.normalizeCurrencyCode(null), 'PHP');
+      expect(CurrencyFormatter.normalizeCurrencyCode(''), 'PHP');
+      expect(CurrencyFormatter.normalizeCurrencyCode('   '), 'PHP');
+    });
+
+    test('sumByCurrency merges case-insensitively, handles blanks, and sorts keys alphabetically', () {
+      final result = CurrencyFormatter.sumByCurrency([
+        (currencyCode: 'usd', amountMinor: 1000),
+        (currencyCode: 'PHP', amountMinor: 30000),
+        (currencyCode: ' php ', amountMinor: 20000),
+        (currencyCode: '', amountMinor: 5000),
+        (currencyCode: null, amountMinor: 1000),
+        (currencyCode: 'USD', amountMinor: 250),
+        (currencyCode: 'eur', amountMinor: 750),
+      ]);
+
+      expect(result.keys.toList(), ['EUR', 'PHP', 'USD']);
+      expect(result, {'EUR': 750, 'PHP': 56000, 'USD': 1250});
+    });
+
+    test('formatTotalsByCurrency handles empty, single, mixed, zero filtering, and negative values', () {
+      expect(CurrencyFormatter.formatTotalsByCurrency(const {}), 'PHP 0.00');
+      expect(
+        CurrencyFormatter.formatTotalsByCurrency(const {}, fallbackCurrency: 'usd'),
+        'USD 0.00',
+      );
+      expect(CurrencyFormatter.formatTotalsByCurrency(const {'USD': 12000}), 'USD 120.00');
+      expect(CurrencyFormatter.formatTotalsByCurrency(const {'USD': 0}), 'USD 0.00');
+      expect(
+        CurrencyFormatter.formatTotalsByCurrency(const {'usd': 0, 'USD': 0}),
+        'USD 0.00',
+      );
+      expect(
+        CurrencyFormatter.formatTotalsByCurrency(const {'PHP': 0, 'USD': 0}),
+        'PHP 0.00',
+      );
+      expect(
+        CurrencyFormatter.formatTotalsByCurrency(
+          const {'PHP': 0, 'USD': 0},
+          fallbackCurrency: 'eur',
+        ),
+        'EUR 0.00',
+      );
+      expect(
+        CurrencyFormatter.formatTotalsByCurrency(const {'usd': 1000, 'php': 50000}),
+        'PHP 500.00 + USD 10.00',
+      );
+      expect(
+        CurrencyFormatter.formatTotalsByCurrency(const {'PHP': 0, 'USD': 1000}),
+        'USD 10.00',
+      );
+      expect(
+        CurrencyFormatter.formatTotalsByCurrency(const {'PHP': 10000, 'php': -10000}),
+        'PHP 0.00',
+      );
+      expect(
+        CurrencyFormatter.formatTotalsByCurrency(const {'USD': -500, 'PHP': 1000}),
+        'PHP 10.00 + -USD 5.00',
+      );
+      expect(
+        CurrencyFormatter.formatTotalsByCurrency(const {'USD': -500}),
+        '-USD 5.00',
+      );
+    });
+  });
+
   group('CurrencyFormatter.parseMajorToMinor', () {
     test('parses plain, comma-formatted, and exact-decimal values without float drift', () {
       expect(CurrencyFormatter.parseMajorToMinor('0'), 0);

@@ -122,9 +122,30 @@ class AppUpdateService {
   static const String _userAgent = 'Domora-App';
   static const String _githubAcceptHeader = 'application/vnd.github.v3+json';
   static const String _apkMimeType = 'application/vnd.android.package-archive';
-  static const String _updatesDirName = 'domora_updates';
+  static const String updatesDirName = 'domora_updates';
   static const String _fallbackApkFileName = 'domora-update.apk';
   static const int _maxSanitizedFileNameLength = 120;
+  static const int _maxRedirects = 5;
+
+  /// Exact HTTPS hosts allowed for GitHub release pages (`html_url`).
+  static const Set<String> allowedReleasePageHosts = <String>{
+    'github.com',
+  };
+
+  /// Exact HTTPS hosts allowed for APK downloads and redirects.
+  static const Set<String> allowedApkDownloadHosts = <String>{
+    'github.com',
+    'objects.githubusercontent.com',
+    'release-assets.githubusercontent.com',
+  };
+
+  static const Set<int> _redirectStatusCodes = <int>{
+    301,
+    302,
+    303,
+    307,
+    308,
+  };
 
   final http.Client? _injectedHttpClient;
   final OpenApkFile _openFile;
@@ -151,6 +172,29 @@ class AppUpdateService {
         uri.host.isNotEmpty;
   }
 
+  /// Returns `true` when [rawUrl] is an HTTPS URL with no userInfo pointing to
+  /// an exact host in [allowedReleasePageHosts].
+  static bool isTrustedReleasePageUrl(String rawUrl) {
+    return _isTrustedHttpsUrl(rawUrl, allowedReleasePageHosts);
+  }
+
+  /// Returns `true` when [rawUrl] is an HTTPS URL with no userInfo pointing to
+  /// an exact host in [allowedApkDownloadHosts].
+  static bool isTrustedApkDownloadUrl(String rawUrl) {
+    return _isTrustedHttpsUrl(rawUrl, allowedApkDownloadHosts);
+  }
+
+  static bool _isTrustedHttpsUrl(String rawUrl, Set<String> allowedHosts) {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) return false;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null) return false;
+    if (uri.scheme.toLowerCase() != 'https') return false;
+    if (uri.host.isEmpty) return false;
+    if (uri.userInfo.isNotEmpty) return false;
+    return allowedHosts.contains(uri.host.toLowerCase());
+  }
+
   /// Extracts the first valid `.apk` asset from a GitHub release JSON object.
   static ApkAssetInfo? extractApkAsset(Map<String, dynamic> releaseData) {
     final rawAssets = releaseData['assets'];
@@ -166,7 +210,7 @@ class AppUpdateService {
       final fileName = rawName.trim();
       final downloadUrl = rawUrl.trim();
       if (!fileName.toLowerCase().endsWith('.apk')) continue;
-      if (!isValidHttpUrl(downloadUrl)) continue;
+      if (!isTrustedApkDownloadUrl(downloadUrl)) continue;
 
       final rawSize = item['size'];
       final sizeBytes = rawSize is num && rawSize >= 0 ? rawSize.toInt() : null;
@@ -221,11 +265,11 @@ class AppUpdateService {
     String? fileName,
     void Function(ApkDownloadProgress progress)? onProgress,
   }) async {
-    if (!isValidHttpUrl(apkUrl)) {
+    if (!isTrustedApkDownloadUrl(apkUrl)) {
       return const ApkInstallOutcome(
         succeeded: false,
         errorMessage:
-            'Invalid APK download URL. Please use View Release or Copy Link instead.',
+            'Untrusted APK download URL. Only trusted HTTPS GitHub URLs are allowed. Please use View Release or Copy Link instead.',
       );
     }
 
@@ -402,9 +446,10 @@ class AppUpdateService {
     if (version == null) return null;
 
     final rawHtmlUrl = data['html_url'];
-    final htmlUrl = (rawHtmlUrl is String && isValidHttpUrl(rawHtmlUrl))
-        ? rawHtmlUrl.trim()
-        : _defaultReleasesHtmlUrl;
+    final htmlUrl =
+        (rawHtmlUrl is String && isTrustedReleasePageUrl(rawHtmlUrl))
+            ? rawHtmlUrl.trim()
+            : _defaultReleasesHtmlUrl;
 
     return _ReleaseCandidate(
       version: version,
@@ -431,7 +476,7 @@ class AppUpdateService {
   Future<File?> _prepareTargetFile(String? fileName) async {
     try {
       final tempDir = await _tempDirProvider();
-      final updatesDir = Directory(p.join(tempDir.path, _updatesDirName));
+      final updatesDir = Directory(p.join(tempDir.path, updatesDirName));
       await updatesDir.create(recursive: true);
       final safeName = _sanitizeApkFileName(fileName);
       return File(p.join(updatesDir.path, safeName));
@@ -447,31 +492,80 @@ class AppUpdateService {
   }) {
     return _withHttpClient((client) async {
       final deadline = DateTime.now().add(downloadTimeout);
-      final request = http.Request('GET', apkUri)
-        ..headers['Accept'] = 'application/octet-stream'
-        ..headers['User-Agent'] = _userAgent;
+      var currentUri = apkUri;
+      var redirectCount = 0;
 
-      final http.StreamedResponse response;
-      try {
-        response = await client.send(request).timeout(downloadTimeout);
-      } on TimeoutException {
-        return 'APK download timed out. Please try again or use View Release / Copy Link.';
-      } catch (_) {
-        return 'Could not connect to download the APK. Please try again or use View Release / Copy Link.';
+      while (true) {
+        final remaining = deadline.difference(DateTime.now());
+        if (remaining <= Duration.zero) {
+          return 'APK download timed out. Please try again or use View Release / Copy Link.';
+        }
+
+        final request = http.Request('GET', currentUri)
+          ..followRedirects = false
+          ..headers['Accept'] = 'application/octet-stream'
+          ..headers['User-Agent'] = _userAgent;
+
+        final http.StreamedResponse response;
+        try {
+          response = await client.send(request).timeout(remaining);
+        } on TimeoutException {
+          return 'APK download timed out. Please try again or use View Release / Copy Link.';
+        } catch (_) {
+          return 'Could not connect to download the APK. Please try again or use View Release / Copy Link.';
+        }
+
+        if (_redirectStatusCodes.contains(response.statusCode)) {
+          await _cancelStreamSafely(response.stream);
+
+          if (redirectCount >= _maxRedirects) {
+            return 'APK download failed after too many redirects. Please use View Release or Copy Link instead.';
+          }
+
+          final rawLocation = _headerValue(response.headers, 'location');
+          if (rawLocation == null || rawLocation.trim().isEmpty) {
+            return 'APK download redirect was missing a Location header. Please use View Release or Copy Link instead.';
+          }
+
+          final Uri nextUri;
+          try {
+            nextUri = currentUri.resolve(rawLocation.trim());
+          } on FormatException {
+            return 'APK download redirected to an invalid URL. Only trusted HTTPS GitHub URLs are allowed.';
+          }
+
+          if (!isTrustedApkDownloadUrl(nextUri.toString())) {
+            return 'APK download redirected to an untrusted URL. Only trusted HTTPS GitHub URLs are allowed.';
+          }
+
+          currentUri = nextUri;
+          redirectCount++;
+          continue;
+        }
+
+        if (response.statusCode != 200) {
+          await _cancelStreamSafely(response.stream);
+          return 'Download failed (HTTP ${response.statusCode}). Please use View Release or Copy Link instead.';
+        }
+
+        return _writeAndVerifyApkStream(
+          response,
+          targetFile,
+          deadline: deadline,
+          onProgress: onProgress,
+        );
       }
-
-      if (response.statusCode != 200) {
-        await _cancelStreamSafely(response.stream);
-        return 'Download failed (HTTP ${response.statusCode}). Please use View Release or Copy Link instead.';
-      }
-
-      return _writeAndVerifyApkStream(
-        response,
-        targetFile,
-        deadline: deadline,
-        onProgress: onProgress,
-      );
     });
+  }
+
+  static String? _headerValue(Map<String, String> headers, String name) {
+    final target = name.toLowerCase();
+    for (final entry in headers.entries) {
+      if (entry.key.toLowerCase() == target) {
+        return entry.value;
+      }
+    }
+    return null;
   }
 
   Future<String?> _writeAndVerifyApkStream(
@@ -676,7 +770,7 @@ class AppUpdateService {
     cleaned = '$stem$suffix';
 
     if (cleaned.length > _maxSanitizedFileNameLength) {
-      final maxStemLength = _maxSanitizedFileNameLength - 4;
+      const maxStemLength = _maxSanitizedFileNameLength - 4;
       final truncatedStem = stem.substring(0, maxStemLength);
       cleaned = '$truncatedStem$suffix';
     }

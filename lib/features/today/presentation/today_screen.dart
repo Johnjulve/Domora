@@ -18,6 +18,7 @@ import '../../navigation/app_shell.dart';
 import '../../records/presentation/records_screen.dart';
 import '../../settings/presentation/settings_profile_screen.dart';
 import '../../tasks/domain/task_item.dart';
+import '../../tasks/presentation/pms_task_completion_helper.dart';
 import '../../tasks/presentation/tasks_screen.dart';
 import '../../vault/presentation/vault_screen.dart';
 import 'activity_history_screen.dart';
@@ -59,10 +60,12 @@ class TodayScreen extends ConsumerWidget {
             ref.invalidate(dashboardTasksStreamProvider);
             ref.invalidate(dashboardExpensesStreamProvider);
             ref.invalidate(workspaceTotalExpensesProvider);
+            ref.invalidate(workspaceTotalExpensesByCurrencyProvider);
             ref.invalidate(activeBillsStreamProvider);
             ref.invalidate(dashboardBillsStreamProvider);
             ref.invalidate(upcomingBillsStreamProvider);
             ref.invalidate(workspaceTotalUnpaidBillsProvider);
+            ref.invalidate(workspaceTotalUnpaidBillsByCurrencyProvider);
             ref.invalidate(dashboardDocumentsStreamProvider);
           },
           child: SingleChildScrollView(
@@ -75,7 +78,7 @@ class TodayScreen extends ConsumerWidget {
                 const SizedBox(height: 20),
                 _HeroStatusAndMetricsCard(now: now),
                 const SizedBox(height: 12),
-                _SummaryCardsSection(now: now),
+                const _SummaryCardsSection(),
                 const SizedBox(height: 28),
                 const _QuickAddSection(),
                 const SizedBox(height: 28),
@@ -454,14 +457,12 @@ class _HeroStatusAndMetricsCard extends ConsumerWidget {
 }
 
 class _SummaryCardsSection extends ConsumerWidget {
-  final DateTime now;
-
-  const _SummaryCardsSection({required this.now});
+  const _SummaryCardsSection();
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final recordsAsync = ref.watch(dashboardRecordsStreamProvider);
-    final expensesTotalAsync = ref.watch(workspaceTotalExpensesProvider);
+    final expensesTotalAsync = ref.watch(workspaceTotalExpensesByCurrencyProvider);
 
     final records = recordsAsync.value ?? const [];
     final activeAssets = records.where((r) => r.record.recordType == 'asset').length;
@@ -475,11 +476,8 @@ class _SummaryCardsSection extends ConsumerWidget {
       formattedExpenses = '...';
       expenseColor = null;
     } else {
-      final totalExpensesMinor = expensesTotalAsync.value ?? 0;
-      formattedExpenses = CurrencyFormatter.formatMinor(
-        totalExpensesMinor,
-        currencyCode: AppConstants.defaultCurrency,
-      );
+      final totalsByCurrency = expensesTotalAsync.value ?? const <String, int>{};
+      formattedExpenses = CurrencyFormatter.formatTotalsByCurrency(totalsByCurrency);
       expenseColor = null;
     }
 
@@ -606,7 +604,7 @@ class _SummaryCardsSection extends ConsumerWidget {
                       ),
                     ),
                     Text(
-                      'Spent in ${_monthsFull[now.month - 1]}',
+                      'Total spent',
                       style: TextStyle(
                         fontSize: 13,
                         height: 18 / 13,
@@ -1437,14 +1435,13 @@ class _FocusTaskTile extends ConsumerWidget {
 
   Future<void> _toggleTask(BuildContext context, WidgetRef ref, RecordWithTask item) async {
     final messenger = ScaffoldMessenger.of(context);
-    final repo = ref.read(taskRepositoryProvider);
     try {
-      await repo.updateTaskStatus(
-        recordId: item.record.id,
-        status: 'completed',
-        completedAt: DateTime.now().toUtc(),
+      final completed = await completeTaskWithPmsGuard(
+        context: context,
+        ref: ref,
+        item: item,
       );
-      if (!context.mounted) return;
+      if (!completed || !context.mounted) return;
       messenger.showSnackBar(
         SnackBar(
           content: Text('Completed "${item.record.title}"'),

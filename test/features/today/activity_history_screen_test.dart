@@ -553,7 +553,7 @@ void main() {
               dashboardTasksStreamProvider.overrideWith((ref) => Stream.value([taskItem])),
               dashboardRecordsStreamProvider.overrideWith((ref) => Stream.value([assetItem, nonAssetRecordInStream])),
               dashboardDocumentsStreamProvider.overrideWith((ref) => Stream.value([documentItem])),
-              workspaceTotalExpensesProvider.overrideWith((ref) => Stream.value(1084900)),
+              workspaceTotalExpensesByCurrencyProvider.overrideWith((ref) => Stream.value(const {'PHP': 1084900})),
               billPaymentHistoryStreamProvider.overrideWith((ref, _) => Stream.value(const [])),
             ],
             child: MaterialApp(

@@ -75,6 +75,26 @@ enum BillRecurrenceCycle {
     return _buildDate(from.isUtc, targetYear, targetMonth, targetDay, from);
   }
 
+  /// Moves [from] back by one cycle, clamping end-of-month days and preserving UTC/local kind.
+  DateTime previousDate(DateTime from) {
+    if (this == BillRecurrenceCycle.none) return from;
+    if (this == BillRecurrenceCycle.weekly) {
+      return _buildDate(
+        from.isUtc,
+        from.year,
+        from.month,
+        from.day - 7,
+        from,
+      );
+    }
+    final totalMonths = (from.year * 12 + (from.month - 1)) - months!;
+    final targetYear = totalMonths ~/ 12;
+    final targetMonth = (totalMonths % 12) + 1;
+    final maxDays = DateTime.utc(targetYear, targetMonth + 1, 0).day;
+    final targetDay = from.day > maxDays ? maxDays : from.day;
+    return _buildDate(from.isUtc, targetYear, targetMonth, targetDay, from);
+  }
+
   static DateTime _buildDate(
     bool isUtc,
     int year,

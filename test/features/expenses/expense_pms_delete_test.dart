@@ -3,18 +3,21 @@ import 'package:domora/core/database/app_database.dart';
 import 'package:domora/core/providers/database_providers.dart';
 import 'package:domora/core/theme/app_theme.dart';
 import 'package:domora/features/bills/data/bill_repository_impl.dart';
+import 'package:domora/features/bills/domain/bill_item.dart';
 import 'package:domora/features/categories/data/category_repository_impl.dart';
 import 'package:domora/features/expenses/data/expense_repository_impl.dart';
 import 'package:domora/features/expenses/domain/expense_item.dart';
+import 'package:domora/features/expenses/domain/expense_repository.dart';
 import 'package:domora/features/expenses/presentation/add_expense_sheet.dart';
 import 'package:domora/features/expenses/presentation/expense_detail_sheet.dart';
 import 'package:domora/features/records/data/record_repository_impl.dart';
 import 'package:domora/features/records/domain/record.dart';
 import 'package:domora/features/tasks/data/task_repository_impl.dart';
 import 'package:domora/features/tasks/domain/task_item.dart';
+import 'package:domora/features/tasks/presentation/pms_task_completion_helper.dart';
 import 'package:domora/features/vault/data/document_repository_impl.dart';
 import 'package:domora/features/workspaces/data/workspace_repository_impl.dart';
-import 'package:drift/drift.dart' hide isNotNull, isNull;
+import 'package:drift/drift.dart' hide Column, isNotNull, isNull;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -204,10 +207,219 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
   }
 
+  Future<void> seedMaintenanceLog({
+    required String id,
+    String vehicleId = 'veh-honda-v4',
+    String title = 'Prior PMS Service',
+    required int odometer,
+    required DateTime transactionDate,
+    String? linkedTaskRecordId,
+  }) async {
+    final now = transactionDate.toUtc();
+    await expenseRepo.createExpenseRecord(
+      record: Record(
+        id: id,
+        workspaceId: AppConstants.defaultWorkspaceId,
+        recordType: 'expense',
+        title: title,
+        createdAt: now,
+        updatedAt: now,
+      ),
+      expense: ExpenseItem(
+        recordId: id,
+        amountMinor: 85000,
+        transactionDate: transactionDate,
+        expenseCategory: ExpenseCategory.maintenance.value,
+        linkedAssetRecordId: vehicleId,
+        linkedTaskRecordId: linkedTaskRecordId,
+        odometerReading: odometer,
+      ),
+    );
+  }
+
   group('Pass 3E: Link Next PMS Task & Optional Cascade-Delete', () {
+    testWidgets(
+      'first maintenance log adapts Next PMS from unlogged baseline while preserving higher current odometer',
+      (tester) async {
+        final baselineDue = DateTime(DateTime.now().year + 2, 6, 1);
+        await seedVehicle(
+          odometer: 1345,
+          pmsDistance: 1000,
+          pmsMonths: 6,
+          nextPmsOdo: 2345,
+          nextPmsDue: baselineDue,
+        );
+
+        await logMaintenance(tester, 729);
+
+        expect(find.text('Schedule Next PMS?'), findsOneWidget);
+        expect(find.textContaining('1729 km'), findsOneWidget);
+        await tester.tap(find.text('Schedule Next PMS'));
+        await tester.pumpAndSettle();
+
+        final asset = await db.select(db.assets).getSingle();
+        expect(asset.odometerReading, 1345);
+        expect(asset.nextPmsOdometerTarget, 1729);
+        expect(asset.nextPmsDueDate, isNotNull);
+        expect(asset.nextPmsDueDate!.isBefore(baselineDue), isTrue);
+
+        final tasks = await db.select(db.tasks).get();
+        expect(tasks, hasLength(1));
+        final taskRecord = await (db.select(db.records)
+              ..where((r) => r.id.equals(tasks.single.recordId)))
+            .getSingle();
+        expect(taskRecord.title, 'Next PMS (1729 km) - Honda V4');
+        expect(tasks.single.taskKind, TaskItem.pmsKind);
+        expect(asset.nextPmsDueDate, tasks.single.dueDate);
+
+        final expense = await db.select(db.expenses).getSingle();
+        expect(expense.odometerReading, 729);
+        expect(expense.linkedTaskRecordId, tasks.single.recordId);
+
+        await flush(tester);
+      },
+    );
+
+    test(
+      'first maintenance log on Oct 8 at 729 km adapts Dec 1 baseline (1345 km -> 2345 km / Jun 1) to 1729 km / Apr 8',
+      () async {
+        final baselineDue = DateTime(2026, 6, 1);
+        await seedVehicle(
+          odometer: 1345,
+          pmsDistance: 1000,
+          pmsMonths: 6,
+          nextPmsOdo: 2345,
+          nextPmsDue: baselineDue,
+        );
+
+        final serviceDate = DateTime(2025, 10, 8);
+        await seedMaintenanceLog(
+          id: 'exp-first-pms',
+          title: '1st PMS',
+          odometer: 729,
+          transactionDate: serviceDate,
+        );
+
+        final vehicle = (await recordRepo.getRecordWithAsset('veh-honda-v4'))!;
+        final latestBefore = await expenseRepo.getLatestMaintenanceAnchor(
+          'veh-honda-v4',
+          excludeExpenseRecordId: 'exp-first-pms',
+        );
+        expect(latestBefore, isNull);
+
+        final proposal = nextPmsForService(
+          vehicle.asset!,
+          729,
+          serviceDate,
+          latestMaintenanceLog: latestBefore,
+        );
+        expect(proposal, isNotNull);
+        expect(proposal!.targetMileage, 1729);
+        expect(proposal.dueDate, DateTime(2026, 4, 8));
+
+        final scheduled = await expenseRepo.scheduleNextPms(
+          'exp-first-pms',
+          proposal,
+          expectedAssetNextPmsOdometerTarget: 2345,
+          expectedAssetNextPmsDueDate: baselineDue,
+          checkConcurrentAssetTargetChange: true,
+        );
+        expect(scheduled, isTrue);
+
+        final updated = (await recordRepo.getRecordWithAsset('veh-honda-v4'))!.asset!;
+        expect(updated.odometerReading, 1345);
+        expect(updated.nextPmsOdometerTarget, 1729);
+        expect(updated.nextPmsDueDate!.toLocal(), DateTime(2026, 4, 8));
+
+        final tasks = await db.select(db.tasks).get();
+        expect(tasks, hasLength(1));
+        expect(tasks.single.dueDate!.toLocal(), DateTime(2026, 4, 8));
+      },
+    );
+
+    test(
+      'getLatestMaintenanceAnchor prefers higher odometer on same local calendar day regardless of time-of-day',
+      () async {
+        await seedVehicle(odometer: 1500);
+        await seedMaintenanceLog(
+          id: 'exp-same-day-afternoon',
+          title: 'Morning/Afternoon Log',
+          odometer: 729,
+          transactionDate: DateTime(2025, 10, 8, 14, 30),
+        );
+        await seedMaintenanceLog(
+          id: 'exp-same-day-picker',
+          title: 'Date Picker Midnight Log',
+          odometer: 1000,
+          transactionDate: DateTime(2025, 10, 8, 0, 0),
+        );
+
+        final latest = await expenseRepo.getLatestMaintenanceAnchor('veh-honda-v4');
+        expect(latest, isNotNull);
+        expect(latest!.odometerReading, 1000);
+        expect(
+          DateTime(latest.serviceDate.year, latest.serviceDate.month, latest.serviceDate.day),
+          DateTime(2025, 10, 8),
+        );
+      },
+    );
+
+    test(
+      'getLatestMaintenanceAnchor ignores soft-deleted maintenance logs and logs without odometer reading',
+      () async {
+        await seedVehicle(odometer: 2000);
+        await seedMaintenanceLog(
+          id: 'exp-valid-729',
+          title: 'Valid 1st PMS',
+          odometer: 729,
+          transactionDate: DateTime(2025, 10, 8),
+        );
+        await seedMaintenanceLog(
+          id: 'exp-deleted-1500',
+          title: 'Soft-Deleted Newer PMS',
+          odometer: 1500,
+          transactionDate: DateTime(2025, 12, 1),
+        );
+        await expenseRepo.softDeleteExpense('exp-deleted-1500');
+
+        final noOdoDate = DateTime(2025, 12, 15);
+        await expenseRepo.createExpenseRecord(
+          record: Record(
+            id: 'exp-no-odometer',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'expense',
+            title: 'Car Wash / Tire Patch',
+            createdAt: noOdoDate.toUtc(),
+            updatedAt: noOdoDate.toUtc(),
+          ),
+          expense: ExpenseItem(
+            recordId: 'exp-no-odometer',
+            amountMinor: 25000,
+            transactionDate: noOdoDate,
+            expenseCategory: ExpenseCategory.maintenance.value,
+            linkedAssetRecordId: 'veh-honda-v4',
+            odometerReading: null,
+          ),
+        );
+
+        final latest = await expenseRepo.getLatestMaintenanceAnchor('veh-honda-v4');
+        expect(latest, isNotNull);
+        expect(latest!.odometerReading, 729);
+        expect(
+          DateTime(latest.serviceDate.year, latest.serviceDate.month, latest.serviceDate.day),
+          DateTime(2025, 10, 8),
+        );
+      },
+    );
+
     testWidgets('backfilled maintenance keeps current mileage and both PMS targets', (tester) async {
       final later = DateTime(DateTime.now().year + 2);
       await seedVehicle(odometer: 3000, nextPmsOdo: 4000, nextPmsDue: later);
+      await seedMaintenanceLog(
+        id: 'exp-latest-3000',
+        odometer: 3000,
+        transactionDate: DateTime.now(),
+      );
 
       await logMaintenance(tester, 729, themeMode: ThemeMode.dark);
       await tester.pumpAndSettle();
@@ -218,15 +430,112 @@ void main() {
       expect(asset.odometerReading, 3000);
       expect(asset.nextPmsOdometerTarget, 4000);
       expect(asset.nextPmsDueDate, later);
-      final expense = await db.select(db.expenses).getSingle();
-      expect(expense.odometerReading, 729);
-      expect(expense.linkedTaskRecordId, isNull);
+      final expenses = await db.select(db.expenses).get();
+      expect(expenses, hasLength(2));
+      final backfilled = expenses.firstWhere((e) => e.odometerReading == 729);
+      expect(backfilled.linkedTaskRecordId, isNull);
       expect(await db.select(db.tasks).get(), isEmpty);
       await flush(tester);
     });
 
+    test(
+      'maintenance log with earlier service date than latest log is saved in history without moving Next PMS',
+      () async {
+        final nextDue = DateTime(2026, 4, 8);
+        await seedVehicle(
+          odometer: 1345,
+          pmsDistance: 1000,
+          pmsMonths: 6,
+          nextPmsOdo: 1729,
+          nextPmsDue: nextDue,
+        );
+        await seedMaintenanceLog(
+          id: 'exp-oct-8',
+          odometer: 729,
+          transactionDate: DateTime(2025, 10, 8),
+        );
+
+        final earlierDate = DateTime(2025, 9, 15);
+        await seedMaintenanceLog(
+          id: 'exp-older-date',
+          title: 'Earlier Brake Check',
+          odometer: 800,
+          transactionDate: earlierDate,
+        );
+
+        final vehicle = (await recordRepo.getRecordWithAsset('veh-honda-v4'))!;
+        final latestLog = await expenseRepo.getLatestMaintenanceAnchor(
+          'veh-honda-v4',
+          excludeExpenseRecordId: 'exp-older-date',
+        );
+        expect(latestLog, isNotNull);
+        expect(latestLog!.odometerReading, 729);
+
+        final proposal = nextPmsForService(
+          vehicle.asset!,
+          800,
+          earlierDate,
+          latestMaintenanceLog: latestLog,
+        );
+        expect(proposal, isNull);
+
+        final scheduled = await expenseRepo.scheduleNextPms(
+          'exp-older-date',
+          (targetMileage: 1800, dueDate: DateTime(2026, 3, 15)),
+        );
+        expect(scheduled, isFalse);
+
+        final updated = (await recordRepo.getRecordWithAsset('veh-honda-v4'))!.asset!;
+        expect(updated.odometerReading, 1345);
+        expect(updated.nextPmsOdometerTarget, 1729);
+        expect(updated.nextPmsDueDate!.toLocal(), nextDue);
+        expect(await db.select(db.expenses).get(), hasLength(2));
+        expect(await db.select(db.tasks).get(), isEmpty);
+      },
+    );
+
+    testWidgets(
+      'newer maintenance log above latest log but below current vehicle odometer advances Next PMS while keeping higher odometer',
+      (tester) async {
+        final firstDue = DateTime.now().subtract(const Duration(days: 5));
+        await seedVehicle(
+          odometer: 2000,
+          pmsDistance: 1000,
+          pmsMonths: 6,
+          nextPmsOdo: 1729,
+          nextPmsDue: firstDue,
+        );
+        await seedMaintenanceLog(
+          id: 'exp-first-729',
+          odometer: 729,
+          transactionDate: DateTime.now().subtract(const Duration(days: 180)),
+        );
+
+        await logMaintenance(tester, 1500);
+
+        expect(find.text('Schedule Next PMS?'), findsOneWidget);
+        expect(find.textContaining('2500 km'), findsOneWidget);
+        await tester.tap(find.text('Schedule Next PMS'));
+        await tester.pumpAndSettle();
+
+        final asset = await db.select(db.assets).getSingle();
+        expect(asset.odometerReading, 2000);
+        expect(asset.nextPmsOdometerTarget, 2500);
+        expect(asset.nextPmsDueDate!.isAfter(firstDue), isTrue);
+        expect(await db.select(db.tasks).get(), hasLength(1));
+
+        await flush(tester);
+      },
+    );
+
     testWidgets('higher service mileage cannot lower an existing PMS target', (tester) async {
       await seedVehicle(odometer: 700, nextPmsOdo: 2500);
+      await seedMaintenanceLog(
+        id: 'exp-prior-700',
+        odometer: 700,
+        transactionDate: DateTime.now().subtract(const Duration(days: 30)),
+      );
+
       await logMaintenance(tester, 900);
       await tester.pumpAndSettle();
 
@@ -325,6 +634,7 @@ void main() {
             recordId: 'task-pms-1',
             dueDate: DateTime.utc(2026, 11, 1),
             status: 'pending',
+            taskKind: TaskItem.pmsKind,
             assetRecordId: 'veh-honda-v4',
           ),
         );
@@ -412,6 +722,7 @@ void main() {
             recordId: 'task-pms-keep',
             dueDate: nextDue,
             status: 'pending',
+            taskKind: TaskItem.pmsKind,
             assetRecordId: 'veh-honda-v4',
           ),
         );
@@ -499,6 +810,7 @@ void main() {
             recordId: 'task-pms-legacy',
             dueDate: DateTime.utc(2026, 11, 1),
             status: 'pending',
+            taskKind: TaskItem.pmsKind,
             assetRecordId: 'veh-honda-v4',
           ),
         );
@@ -596,6 +908,7 @@ void main() {
             recordId: 'task-pms-old',
             dueDate: DateTime.utc(2026, 11, 1),
             status: 'pending',
+            taskKind: TaskItem.pmsKind,
             assetRecordId: 'veh-honda-v4',
           ),
         );
@@ -612,6 +925,7 @@ void main() {
             recordId: 'task-pms-newer',
             dueDate: laterDue,
             status: 'pending',
+            taskKind: TaskItem.pmsKind,
             assetRecordId: 'veh-honda-v4',
           ),
         );
@@ -680,6 +994,7 @@ void main() {
             recordId: 'task-pms-owned-by-b',
             dueDate: nextDue,
             status: 'pending',
+            taskKind: TaskItem.pmsKind,
             assetRecordId: 'veh-honda-v4',
           ),
         );
@@ -768,6 +1083,7 @@ void main() {
             recordId: 'task-pms-safe',
             dueDate: nextDue,
             status: 'pending',
+            taskKind: TaskItem.pmsKind,
             assetRecordId: 'veh-honda-v4',
           ),
         );
@@ -813,6 +1129,187 @@ void main() {
         final vehicle = await recordRepo.getRecordWithAsset('veh-honda-v4');
         expect(vehicle?.asset?.nextPmsOdometerTarget, 1729);
         expect(vehicle?.asset?.nextPmsDueDate, nextDue);
+      },
+    );
+
+    test(
+      'renamed PMS task retains taskKind guard for isNextPmsTask and softDeleteExpense',
+      () async {
+        final now = DateTime.utc(2026, 5, 1);
+        final laterDue = DateTime.utc(2027, 2, 1);
+        await seedVehicle(nextPmsOdo: 3000, nextPmsDue: laterDue);
+
+        await taskRepo.createTaskRecord(
+          record: Record(
+            id: 'task-pms-renamed-old',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'task',
+            title: '2k Service Reminder',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          task: TaskItem(
+            recordId: 'task-pms-renamed-old',
+            dueDate: DateTime.utc(2026, 11, 1),
+            status: 'pending',
+            taskKind: TaskItem.pmsKind,
+            assetRecordId: 'veh-honda-v4',
+          ),
+        );
+        await taskRepo.createTaskRecord(
+          record: Record(
+            id: 'task-pms-renamed-active',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'task',
+            title: 'Custom Renamed Motorcycle Checkup',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          task: TaskItem(
+            recordId: 'task-pms-renamed-active',
+            dueDate: laterDue,
+            status: 'pending',
+            taskKind: TaskItem.pmsKind,
+            assetRecordId: 'veh-honda-v4',
+          ),
+        );
+        await expenseRepo.createExpenseRecord(
+          record: Record(
+            id: 'exp-renamed-1',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'expense',
+            title: 'Earlier Oil Change',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          expense: ExpenseItem(
+            recordId: 'exp-renamed-1',
+            amountMinor: 85000,
+            transactionDate: now,
+            expenseCategory: 'maintenance',
+            linkedAssetRecordId: 'veh-honda-v4',
+            linkedTaskRecordId: 'task-pms-renamed-old',
+          ),
+        );
+
+        final tasks = await taskRepo.getTasksByWorkspace(AppConstants.defaultWorkspaceId);
+        final renamedActive = tasks.firstWhere((t) => t.record.id == 'task-pms-renamed-active');
+        expect(isNextPmsTask(renamedActive), isTrue);
+
+        await expenseRepo.softDeleteExpense(
+          'exp-renamed-1',
+          linkedTaskRecordIdsToDelete: const ['task-pms-renamed-old'],
+          clearAssetNextPmsTarget: true,
+        );
+
+        // Even though the remaining PMS task was renamed (no 'Next PMS' prefix),
+        // taskKind == 'pms' keeps the guard active so vehicle targets are preserved.
+        final vehicle = await recordRepo.getRecordWithAsset('veh-honda-v4');
+        expect(vehicle?.asset?.nextPmsOdometerTarget, 3000);
+        expect(vehicle?.asset?.nextPmsDueDate, laterDue);
+      },
+    );
+
+    testWidgets(
+      'deleting a bill-linked expense via ExpenseDetailSheet warns user, rolls back parent bill, and refreshes bill providers',
+      (tester) async {
+        tester.view.physicalSize = const Size(430, 932);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() => tester.view.resetPhysicalSize());
+
+        final now = DateTime.utc(2026, 5, 1);
+        await billRepo.createBillRecord(
+          record: Record(
+            id: 'bill-electric-sheet',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'bill',
+            title: 'Meralco Electric',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          bill: BillItem(
+            recordId: 'bill-electric-sheet',
+            utilityType: 'electricity',
+            amountDueMinor: 350000,
+            dueDate: DateTime.utc(2026, 5, 20),
+          ),
+        );
+        final paidBill = await billRepo.markBillAsPaid(
+          billRecordId: 'bill-electric-sheet',
+          paidAt: DateTime.utc(2026, 5, 10),
+        );
+        final linkedExpenseId = paidBill.bill.linkedExpenseRecordId!;
+        final loadedExpenses = await expenseRepo.getExpensesByWorkspace(
+          AppConstants.defaultWorkspaceId,
+        );
+        final billExpenseItem = loadedExpenses.firstWhere((e) => e.record.id == linkedExpenseId);
+
+        await tester.pumpWidget(
+          buildApp(
+            Consumer(
+              builder: (ctx, ref, _) {
+                final bills = ref.watch(dashboardBillsStreamProvider).value ?? const [];
+                final history =
+                    ref.watch(billPaymentHistoryStreamProvider('bill-electric-sheet')).value ??
+                        const [];
+                final unpaidTotal = ref.watch(workspaceTotalUnpaidBillsProvider).value ?? -1;
+                final currentBill =
+                    bills.where((b) => b.record.id == 'bill-electric-sheet').firstOrNull;
+                return Scaffold(
+                  body: Column(
+                    children: [
+                      Text('bill_status:${currentBill?.bill.paymentStatus ?? 'none'}'),
+                      Text('history_count:${history.length}'),
+                      Text('unpaid_total:$unpaidTotal'),
+                      ElevatedButton(
+                        onPressed: () {
+                          showModalBottomSheet<void>(
+                            context: ctx,
+                            isScrollControlled: true,
+                            backgroundColor: Colors.transparent,
+                            builder: (_) => ExpenseDetailSheet(item: billExpenseItem),
+                          );
+                        },
+                        child: const Text('Open Bill Expense'),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('bill_status:paid'), findsOneWidget);
+        expect(find.text('history_count:1'), findsOneWidget);
+        expect(find.text('unpaid_total:0'), findsOneWidget);
+
+        await tester.tap(find.text('Open Bill Expense'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('expense_delete_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('delete_bill_linked_expense_notice')), findsOneWidget);
+        expect(
+          find.textContaining('linked to a bill payment'),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.widgetWithText(ElevatedButton, 'Move to Trash'));
+        await tester.pumpAndSettle();
+
+        final updatedBill = await billRepo.getBillById('bill-electric-sheet');
+        expect(updatedBill?.bill.paymentStatus, 'unpaid');
+        expect(updatedBill?.bill.paidAt, isNull);
+        expect(updatedBill?.bill.linkedExpenseRecordId, isNull);
+
+        expect(find.text('bill_status:unpaid'), findsOneWidget);
+        expect(find.text('history_count:0'), findsOneWidget);
+        expect(find.text('unpaid_total:350000'), findsOneWidget);
+
+        await flush(tester);
       },
     );
   });

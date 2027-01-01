@@ -11,6 +11,7 @@ import 'package:domora/features/settings/presentation/settings_profile_screen.da
 import 'package:domora/features/settings/presentation/widgets/emergency_info_sheet.dart';
 import 'package:domora/features/vault/domain/document_item.dart';
 import 'package:domora/features/workspaces/data/workspace_repository_impl.dart';
+import 'package:drift/drift.dart' show DatabaseConnection;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -24,7 +25,12 @@ void main() {
   late AppPreferences prefs;
 
   setUp(() {
-    db = AppDatabase.forTesting(NativeDatabase.memory());
+    db = AppDatabase.forTesting(
+      DatabaseConnection(
+        NativeDatabase.memory(),
+        closeStreamsSynchronously: true,
+      ),
+    );
     prefs = AppPreferences.forTesting({
       'household_name': 'Elena Miller',
       'household_address': '428 Elmwood',

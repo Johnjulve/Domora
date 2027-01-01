@@ -8,6 +8,7 @@ import 'package:domora/features/onboarding/presentation/widgets/terms_and_privac
 import 'package:domora/features/onboarding/presentation/widgets/welcome_step.dart';
 import 'package:domora/features/settings/presentation/settings_profile_screen.dart';
 import 'package:domora/features/workspaces/data/workspace_repository_impl.dart';
+import 'package:drift/drift.dart' show DatabaseConnection;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -275,7 +276,12 @@ void main() {
     });
 
     testWidgets('SettingsProfileScreen has Terms & Privacy Policy tile that opens sheet', (WidgetTester tester) async {
-      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      final db = AppDatabase.forTesting(
+        DatabaseConnection(
+          NativeDatabase.memory(),
+          closeStreamsSynchronously: true,
+        ),
+      );
       addTearDown(() => db.close());
 
       await tester.pumpWidget(

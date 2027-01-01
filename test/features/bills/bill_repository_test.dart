@@ -421,6 +421,15 @@ void main() {
           archived_at INTEGER,
           deleted_at INTEGER
         );
+        CREATE TABLE tasks (
+          record_id TEXT NOT NULL PRIMARY KEY REFERENCES records (id) ON DELETE CASCADE,
+          due_date INTEGER,
+          priority TEXT NOT NULL DEFAULT 'medium',
+          status TEXT NOT NULL DEFAULT 'pending',
+          completed_at INTEGER,
+          recurrence_rule TEXT,
+          asset_record_id TEXT REFERENCES records (id) ON DELETE SET NULL
+        );
         CREATE TABLE bills (
           record_id TEXT NOT NULL PRIMARY KEY REFERENCES records (id) ON DELETE CASCADE,
           utility_type TEXT NOT NULL DEFAULT 'utility',
@@ -1098,6 +1107,901 @@ void main() {
         (await billRepo.watchPaymentHistoryForBill('bill-repeat-late').first).length,
         equals(2),
       );
+    });
+
+    test('BillRecurrenceCycle.previousDate handles weekly, monthly with clamping, quarterly, semi-annual, annual, and preserves UTC/local', () {
+      // Weekly
+      final monUtc = DateTime.utc(2026, 3, 9, 9, 30);
+      final prevWeek = BillRecurrenceCycle.weekly.previousDate(monUtc);
+      expect(prevWeek, equals(DateTime.utc(2026, 3, 2, 9, 30)));
+      expect(prevWeek.isUtc, isTrue);
+
+      // Monthly: Mar 31 -> Feb 28 (non-leap 2026) and Mar 31 -> Feb 29 (leap 2028)
+      expect(
+        BillRecurrenceCycle.monthly.previousDate(DateTime.utc(2026, 3, 31, 8, 0)),
+        equals(DateTime.utc(2026, 2, 28, 8, 0)),
+      );
+      final localLeap = BillRecurrenceCycle.monthly.previousDate(DateTime(2028, 3, 31, 8, 0));
+      expect(localLeap, equals(DateTime(2028, 2, 29, 8, 0)));
+      expect(localLeap.isUtc, isFalse);
+
+      // Monthly across year boundary: Jan 15 -> Dec 15 prior year
+      expect(
+        BillRecurrenceCycle.monthly.previousDate(DateTime.utc(2026, 1, 15)),
+        equals(DateTime.utc(2025, 12, 15)),
+      );
+
+      // Quarterly: May 31 -> Feb 28
+      expect(
+        BillRecurrenceCycle.quarterly.previousDate(DateTime.utc(2026, 5, 31)),
+        equals(DateTime.utc(2026, 2, 28)),
+      );
+
+      // Semi-annual: Aug 31 -> Feb 28
+      expect(
+        BillRecurrenceCycle.semiAnnual.previousDate(DateTime.utc(2026, 8, 31)),
+        equals(DateTime.utc(2026, 2, 28)),
+      );
+
+      // Annual: Feb 29 (leap) -> Feb 28 prior year
+      expect(
+        BillRecurrenceCycle.annual.previousDate(DateTime.utc(2028, 2, 29)),
+        equals(DateTime.utc(2027, 2, 28)),
+      );
+    });
+
+    test('Manual payment on Dec 16 after Dec 15 payment (dueDate = Jan 15) saves to history without double-advancing dueDate', () async {
+      final created = DateTime.utc(2026, 11, 1);
+      await billRepo.createBillRecord(
+        record: Record(
+          id: 'bill-already-paid-cycle',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'bill',
+          title: 'Fiber Plan',
+          createdAt: created,
+          updatedAt: created,
+        ),
+        bill: BillItem(
+          recordId: 'bill-already-paid-cycle',
+          utilityType: UtilityType.internet.value,
+          dueDate: DateTime.utc(2026, 12, 15),
+          billingPeriodStart: DateTime.utc(2026, 11, 15),
+          billingPeriodEnd: DateTime.utc(2026, 12, 15),
+          amountDueMinor: 169900,
+          recurrenceCycle: BillRecurrenceCycle.monthly.value,
+          autoLogPayment: false,
+        ),
+      );
+
+      final first = await billRepo.markBillAsPaid(
+        billRecordId: 'bill-already-paid-cycle',
+        paidAt: DateTime.utc(2026, 12, 15),
+      );
+      expect(first.bill.dueDate, equals(DateTime.utc(2027, 1, 15)));
+
+      final second = await billRepo.markBillAsPaid(
+        billRecordId: 'bill-already-paid-cycle',
+        paidAt: DateTime.utc(2026, 12, 16),
+      );
+      expect(second.bill.dueDate, equals(DateTime.utc(2027, 1, 15)));
+      expect(second.bill.billingPeriodStart, equals(DateTime.utc(2026, 12, 15)));
+      expect(second.bill.billingPeriodEnd, equals(DateTime.utc(2027, 1, 15)));
+      expect(second.bill.paidAt, equals(DateTime.utc(2026, 12, 16)));
+
+      final history = await billRepo.watchPaymentHistoryForBill('bill-already-paid-cycle').first;
+      expect(history, hasLength(2));
+    });
+
+    test('processDueSubscriptions skips auto-logging a cycle if an active payment already exists in that cycle window', () async {
+      final created = DateTime.utc(2026, 11, 1);
+      await billRepo.createBillRecord(
+        record: Record(
+          id: 'sub-window-skip',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'bill',
+          title: 'Cloud Plan',
+          createdAt: created,
+          updatedAt: created,
+        ),
+        bill: BillItem(
+          recordId: 'sub-window-skip',
+          utilityType: UtilityType.subscription.value,
+          dueDate: DateTime.utc(2026, 12, 15),
+          amountDueMinor: 49900,
+          recurrenceCycle: BillRecurrenceCycle.monthly.value,
+          autoLogPayment: true,
+        ),
+      );
+
+      // Manually insert an active payment on Dec 10 (within (Nov 15, Dec 15]) without advancing dueDate
+      await db.into(db.records).insert(
+            RecordsCompanion(
+              id: const Value('exp-dec-10-manual'),
+              workspaceId: const Value(AppConstants.defaultWorkspaceId),
+              recordType: const Value('expense'),
+              title: const Value('Paid: Cloud Plan'),
+              status: const Value('active'),
+              createdAt: Value(DateTime.utc(2026, 12, 10)),
+              updatedAt: Value(DateTime.utc(2026, 12, 10)),
+            ),
+          );
+      await db.into(db.expenses).insert(
+            ExpensesCompanion(
+              recordId: const Value('exp-dec-10-manual'),
+              amountMinor: const Value(49900),
+              currencyCode: const Value('PHP'),
+              transactionDate: Value(DateTime.utc(2026, 12, 10)),
+              paymentMethod: const Value('bank_transfer'),
+              expenseCategory: const Value('subscription'),
+              linkedBillRecordId: const Value('sub-window-skip'),
+            ),
+          );
+
+      final newlyLogged = await billRepo.processDueSubscriptions(
+        AppConstants.defaultWorkspaceId,
+        now: DateTime.utc(2026, 12, 16),
+      );
+      expect(newlyLogged, equals(0));
+
+      final refreshed = await billRepo.getBillById('sub-window-skip');
+      expect(refreshed!.bill.dueDate, equals(DateTime.utc(2027, 1, 15)));
+      final history = await billRepo.watchPaymentHistoryForBill('sub-window-skip').first;
+      expect(history, hasLength(1));
+      expect(history.single.record.id, equals('exp-dec-10-manual'));
+    });
+
+    test('deleteBillPaymentLog restores latest payment, rolls back cycle when appropriate, preserves cycle for older logs, and resets one-time bill', () async {
+      final created = DateTime.utc(2026, 11, 1);
+
+      // 1. Recurring bill with accidental duplicate that had advanced dueDate to 2027-02-15
+      await billRepo.createBillRecord(
+        record: Record(
+          id: 'bill-del-dup',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'bill',
+          title: 'Monthly Internet',
+          createdAt: created,
+          updatedAt: created,
+        ),
+        bill: BillItem(
+          recordId: 'bill-del-dup',
+          utilityType: UtilityType.internet.value,
+          dueDate: DateTime.utc(2027, 2, 15),
+          billingPeriodStart: DateTime.utc(2027, 1, 15),
+          billingPeriodEnd: DateTime.utc(2027, 2, 15),
+          amountDueMinor: 169900,
+          recurrenceCycle: BillRecurrenceCycle.monthly.value,
+          paidAt: DateTime.utc(2026, 12, 16),
+        ),
+      );
+
+      for (final entry in [
+        ('exp-dec-10', DateTime.utc(2026, 12, 10)),
+        ('exp-dec-15', DateTime.utc(2026, 12, 15)),
+        ('exp-dec-16', DateTime.utc(2026, 12, 16)),
+      ]) {
+        await db.into(db.records).insert(
+              RecordsCompanion(
+                id: Value(entry.$1),
+                workspaceId: const Value(AppConstants.defaultWorkspaceId),
+                recordType: const Value('expense'),
+                title: const Value('Paid: Monthly Internet'),
+                status: const Value('active'),
+                createdAt: Value(entry.$2),
+                updatedAt: Value(entry.$2),
+              ),
+            );
+        await db.into(db.expenses).insert(
+              ExpensesCompanion(
+                recordId: Value(entry.$1),
+                amountMinor: const Value(169900),
+                currencyCode: const Value('PHP'),
+                transactionDate: Value(entry.$2),
+                paymentMethod: const Value('bank_transfer'),
+                expenseCategory: const Value('utility'),
+                linkedBillRecordId: const Value('bill-del-dup'),
+              ),
+            );
+      }
+      await (db.update(db.bills)..where((b) => b.recordId.equals('bill-del-dup'))).write(
+        const BillsCompanion(linkedExpenseRecordId: Value('exp-dec-16')),
+      );
+
+      // Deleting accidental duplicate 2026-12-16 restores paidAt to 2026-12-15 and rolls dueDate back to 2027-01-15
+      final afterDupDelete = await billRepo.deleteBillPaymentLog(
+        billRecordId: 'bill-del-dup',
+        expenseRecordId: 'exp-dec-16',
+      );
+      expect(afterDupDelete, isNotNull);
+      expect(afterDupDelete!.bill.paidAt, equals(DateTime.utc(2026, 12, 15)));
+      expect(afterDupDelete.bill.linkedExpenseRecordId, equals('exp-dec-15'));
+      expect(afterDupDelete.bill.dueDate, equals(DateTime.utc(2027, 1, 15)));
+      expect(afterDupDelete.bill.billingPeriodStart, equals(DateTime.utc(2026, 12, 15)));
+      expect(afterDupDelete.bill.billingPeriodEnd, equals(DateTime.utc(2027, 1, 15)));
+
+      // Deleting older historical payment 2026-12-10 preserves paidAt (2026-12-15) and dueDate (2027-01-15)
+      final afterOldDelete = await billRepo.deleteBillPaymentLog(
+        billRecordId: 'bill-del-dup',
+        expenseRecordId: 'exp-dec-10',
+      );
+      expect(afterOldDelete!.bill.paidAt, equals(DateTime.utc(2026, 12, 15)));
+      expect(afterOldDelete.bill.linkedExpenseRecordId, equals('exp-dec-15'));
+      expect(afterOldDelete.bill.dueDate, equals(DateTime.utc(2027, 1, 15)));
+      expect((await billRepo.watchPaymentHistoryForBill('bill-del-dup').first), hasLength(1));
+
+      // 2. Deleting sole payment on a one-time bill resets paymentStatus to unpaid and clears paidAt/linkedExpenseRecordId
+      await billRepo.createBillRecord(
+        record: Record(
+          id: 'bill-onetime-del',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'bill',
+          title: 'One-time Permit',
+          createdAt: created,
+          updatedAt: created,
+        ),
+        bill: BillItem(
+          recordId: 'bill-onetime-del',
+          utilityType: UtilityType.other.value,
+          dueDate: DateTime.utc(2026, 12, 15),
+          amountDueMinor: 50000,
+        ),
+      );
+      final paidOneTime = await billRepo.markBillAsPaid(
+        billRecordId: 'bill-onetime-del',
+        paidAt: DateTime.utc(2026, 12, 15),
+      );
+      expect(paidOneTime.bill.paymentStatus, equals('paid'));
+
+      final afterOneTimeDelete = await billRepo.deleteBillPaymentLog(
+        billRecordId: 'bill-onetime-del',
+        expenseRecordId: paidOneTime.bill.linkedExpenseRecordId!,
+      );
+      expect(afterOneTimeDelete!.bill.paymentStatus, equals('unpaid'));
+      expect(afterOneTimeDelete.bill.paidAt, isNull);
+      expect(afterOneTimeDelete.bill.linkedExpenseRecordId, isNull);
+      expect((await billRepo.watchPaymentHistoryForBill('bill-onetime-del').first), isEmpty);
+
+      // 3. Deleting sole early payment (May 2 on May 10 bill -> Jun 10) rolls dueDate back to May 10
+      await billRepo.createBillRecord(
+        record: Record(
+          id: 'bill-del-sole-early',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'bill',
+          title: 'Early Water Bill',
+          createdAt: created,
+          updatedAt: created,
+        ),
+        bill: BillItem(
+          recordId: 'bill-del-sole-early',
+          utilityType: UtilityType.water.value,
+          dueDate: DateTime.utc(2026, 5, 10),
+          billingPeriodStart: DateTime.utc(2026, 4, 10),
+          billingPeriodEnd: DateTime.utc(2026, 5, 10),
+          amountDueMinor: 75000,
+          recurrenceCycle: BillRecurrenceCycle.monthly.value,
+        ),
+      );
+      final paidEarly = await billRepo.markBillAsPaid(
+        billRecordId: 'bill-del-sole-early',
+        paidAt: DateTime.utc(2026, 5, 2),
+      );
+      expect(paidEarly.bill.dueDate, equals(DateTime.utc(2026, 6, 10)));
+
+      final afterEarlyDelete = await billRepo.deleteBillPaymentLog(
+        billRecordId: 'bill-del-sole-early',
+        expenseRecordId: paidEarly.bill.linkedExpenseRecordId!,
+      );
+      expect(afterEarlyDelete!.bill.dueDate, equals(DateTime.utc(2026, 5, 10)));
+      expect(afterEarlyDelete.bill.billingPeriodStart, equals(DateTime.utc(2026, 4, 10)));
+      expect(afterEarlyDelete.bill.billingPeriodEnd, equals(DateTime.utc(2026, 5, 10)));
+      expect(afterEarlyDelete.bill.paidAt, isNull);
+
+      // 4. Deleting duplicate logged after an early payment keeps advanced dueDate intact
+      await billRepo.createBillRecord(
+        record: Record(
+          id: 'bill-del-early-dup',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'bill',
+          title: 'Early Fiber Bill',
+          createdAt: created,
+          updatedAt: created,
+        ),
+        bill: BillItem(
+          recordId: 'bill-del-early-dup',
+          utilityType: UtilityType.internet.value,
+          dueDate: DateTime.utc(2026, 12, 15),
+          amountDueMinor: 169900,
+          recurrenceCycle: BillRecurrenceCycle.monthly.value,
+        ),
+      );
+      final firstEarly = await billRepo.markBillAsPaid(
+        billRecordId: 'bill-del-early-dup',
+        paidAt: DateTime.utc(2026, 12, 10),
+      );
+      expect(firstEarly.bill.dueDate, equals(DateTime.utc(2027, 1, 15)));
+
+      final dupAfterEarly = await billRepo.markBillAsPaid(
+        billRecordId: 'bill-del-early-dup',
+        paidAt: DateTime.utc(2026, 12, 12),
+      );
+      expect(dupAfterEarly.bill.dueDate, equals(DateTime.utc(2027, 1, 15)));
+
+      final afterEarlyDupDelete = await billRepo.deleteBillPaymentLog(
+        billRecordId: 'bill-del-early-dup',
+        expenseRecordId: dupAfterEarly.bill.linkedExpenseRecordId!,
+      );
+      expect(afterEarlyDupDelete!.bill.dueDate, equals(DateTime.utc(2027, 1, 15)));
+      expect(afterEarlyDupDelete.bill.paidAt, equals(DateTime.utc(2026, 12, 10)));
+      expect(
+        afterEarlyDupDelete.bill.linkedExpenseRecordId,
+        equals(firstEarly.bill.linkedExpenseRecordId),
+      );
+    });
+
+    test('watchTotalUnpaidBillsByCurrency groups unpaid and overdue PHP and USD bills and excludes paid, paused, cancelled, and deleted', () async {
+      final now = DateTime.now().toUtc();
+
+      Future<void> seedBill({
+        required String id,
+        required int amountMinor,
+        required String currencyCode,
+        required String status,
+      }) {
+        return billRepo.createBillRecord(
+          record: Record(
+            id: id,
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'bill',
+            title: id,
+            createdAt: now,
+            updatedAt: now,
+          ),
+          bill: BillItem(
+            recordId: id,
+            amountDueMinor: amountMinor,
+            currencyCode: currencyCode,
+            paymentStatus: status,
+          ),
+        );
+      }
+
+      await seedBill(id: 'unpaid-php', amountMinor: 100000, currencyCode: 'PHP', status: 'unpaid');
+      await seedBill(id: 'overdue-php-lower', amountMinor: 50000, currencyCode: 'php', status: 'overdue');
+      await seedBill(id: 'unpaid-usd', amountMinor: 1500, currencyCode: 'USD', status: 'unpaid');
+      await seedBill(id: 'overdue-usd', amountMinor: 2500, currencyCode: 'USD', status: 'overdue');
+      await seedBill(id: 'paid-usd', amountMinor: 9999, currencyCode: 'USD', status: 'paid');
+      await seedBill(id: 'paused-php', amountMinor: 88888, currencyCode: 'PHP', status: 'paused');
+      await seedBill(id: 'cancelled-php', amountMinor: 77777, currencyCode: 'PHP', status: 'cancelled');
+      await seedBill(id: 'deleted-usd', amountMinor: 6666, currencyCode: 'USD', status: 'unpaid');
+      await billRepo.softDeleteBillRecord('deleted-usd');
+
+      final totals = await billRepo
+          .watchTotalUnpaidBillsByCurrency(AppConstants.defaultWorkspaceId)
+          .first;
+      expect(totals.keys.toList(), ['PHP', 'USD']);
+      expect(totals, {'PHP': 150000, 'USD': 4000});
+    });
+
+    test('markBillAsPaid supports amount override, custom title/description, linked asset validation, and allowAdditionalPaymentWhenPaid', () async {
+      final now = DateTime.utc(2026, 6, 1);
+
+      await recordRepo.createAssetRecord(
+        record: Record(
+          id: 'asset-house',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'asset',
+          title: 'Family Home',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        asset: const Asset(recordId: 'asset-house'),
+      );
+
+      await billRepo.createBillRecord(
+        record: Record(
+          id: 'bill-surneco',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'bill',
+          title: 'Surneco Electricity',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        bill: BillItem(
+          recordId: 'bill-surneco',
+          utilityType: UtilityType.electricity.value,
+          providerName: 'Surneco',
+          dueDate: DateTime.utc(2026, 6, 10),
+          amountDueMinor: 250000,
+          currencyCode: 'PHP',
+        ),
+      );
+
+      // Non-positive amountMinor is rejected
+      await expectLater(
+        billRepo.markBillAsPaid(
+          billRecordId: 'bill-surneco',
+          paidAt: DateTime.utc(2026, 6, 10),
+          amountMinor: 0,
+        ),
+        throwsArgumentError,
+      );
+      await expectLater(
+        billRepo.markBillAsPaid(
+          billRecordId: 'bill-surneco',
+          paidAt: DateTime.utc(2026, 6, 10),
+          amountMinor: -500,
+        ),
+        throwsArgumentError,
+      );
+
+      // Invalid linkedAssetRecordId is rejected
+      await expectLater(
+        billRepo.markBillAsPaid(
+          billRecordId: 'bill-surneco',
+          paidAt: DateTime.utc(2026, 6, 10),
+          linkedAssetRecordId: 'missing-asset',
+        ),
+        throwsA(isA<StateError>()),
+      );
+
+      // Pay late with edited amount, custom title, custom description, and linked asset
+      final paid = await billRepo.markBillAsPaid(
+        billRecordId: 'bill-surneco',
+        paidAt: DateTime.utc(2026, 6, 12),
+        paymentMethod: 'e_wallet',
+        amountMinor: 287550,
+        expenseTitle: 'Surneco June Bill',
+        expenseDescription: 'GCash ref #9912',
+        linkedAssetRecordId: 'asset-house',
+      );
+
+      // Unpaid one-time bill updates amountDueMinor to actual paid amount
+      expect(paid.bill.paymentStatus, equals('paid'));
+      expect(paid.bill.amountDueMinor, equals(287550));
+      final historyAfterFirst = await billRepo.watchPaymentHistoryForBill('bill-surneco').first;
+      expect(historyAfterFirst, hasLength(1));
+      expect(historyAfterFirst.single.record.title, equals('Surneco June Bill'));
+      expect(
+        historyAfterFirst.single.record.description,
+        equals('GCash ref #9912 — Paid late (due 2026-06-10)'),
+      );
+      expect(historyAfterFirst.single.expense.amountMinor, equals(287550));
+      expect(historyAfterFirst.single.expense.linkedAssetRecordId, equals('asset-house'));
+
+      // Default idempotency on already-paid one-time bill skips inserting another expense
+      await billRepo.markBillAsPaid(
+        billRecordId: 'bill-surneco',
+        paidAt: DateTime.utc(2026, 6, 15),
+        amountMinor: 10000,
+      );
+      expect(
+        await billRepo.watchPaymentHistoryForBill('bill-surneco').first,
+        hasLength(1),
+      );
+
+      // allowAdditionalPaymentWhenPaid: true inserts an extra payment without falsely
+      // marking it late against the old cycle or overwriting amountDueMinor
+      final afterExtra = await billRepo.markBillAsPaid(
+        billRecordId: 'bill-surneco',
+        paidAt: DateTime.utc(2026, 6, 20),
+        amountMinor: 50000,
+        expenseTitle: 'Surneco Meter Fee',
+        expenseDescription: 'Extra adjustment',
+        allowAdditionalPaymentWhenPaid: true,
+      );
+      expect(afterExtra.bill.amountDueMinor, equals(287550));
+      expect(afterExtra.bill.paidAt, equals(DateTime.utc(2026, 6, 20)));
+      final historyAfterExtra = await billRepo.watchPaymentHistoryForBill('bill-surneco').first;
+      expect(historyAfterExtra, hasLength(2));
+      expect(historyAfterExtra.first.record.title, equals('Surneco Meter Fee'));
+      expect(historyAfterExtra.first.record.description, equals('Extra adjustment'));
+      expect(historyAfterExtra.first.record.description, isNot(contains('Paid late')));
+    });
+
+    test('markBillAsPaid with amountMinor on recurring bill logs override without changing recurring amountDueMinor', () async {
+      final now = DateTime.utc(2026, 6, 1);
+      await billRepo.createBillRecord(
+        record: Record(
+          id: 'bill-rec-var',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'bill',
+          title: 'Monthly Water',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        bill: BillItem(
+          recordId: 'bill-rec-var',
+          utilityType: UtilityType.water.value,
+          dueDate: DateTime.utc(2026, 6, 15),
+          amountDueMinor: 80000,
+          recurrenceCycle: BillRecurrenceCycle.monthly.value,
+        ),
+      );
+
+      final updated = await billRepo.markBillAsPaid(
+        billRecordId: 'bill-rec-var',
+        paidAt: DateTime.utc(2026, 6, 14),
+        amountMinor: 92500,
+      );
+      expect(updated.bill.amountDueMinor, equals(80000));
+      expect(updated.bill.dueDate, equals(DateTime.utc(2026, 7, 15)));
+      final history = await billRepo.watchPaymentHistoryForBill('bill-rec-var').first;
+      expect(history.single.expense.amountMinor, equals(92500));
+    });
+
+    test('startNewBillCycle reopens variable one-time bill, preserves history, and deleteBillPaymentLog handles multi-cycle rollbacks accurately', () async {
+      final now = DateTime.utc(2026, 5, 1);
+      await billRepo.createBillRecord(
+        record: Record(
+          id: 'bill-var-cycle',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'bill',
+          title: 'Surneco Electricity',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        bill: BillItem(
+          recordId: 'bill-var-cycle',
+          utilityType: UtilityType.electricity.value,
+          dueDate: DateTime.utc(2026, 5, 20),
+          amountDueMinor: 310000,
+        ),
+      );
+
+      // Validation errors
+      await expectLater(
+        billRepo.startNewBillCycle(billRecordId: 'bill-var-cycle', amountDueMinor: 0),
+        throwsArgumentError,
+      );
+      await expectLater(
+        billRepo.startNewBillCycle(billRecordId: 'does-not-exist', amountDueMinor: 10000),
+        throwsArgumentError,
+      );
+
+      // Pay Cycle 1 (May)
+      final paidCycle1 = await billRepo.markBillAsPaid(
+        billRecordId: 'bill-var-cycle',
+        paidAt: DateTime.utc(2026, 5, 18),
+      );
+      final cycle1ExpId = paidCycle1.bill.linkedExpenseRecordId!;
+      expect(paidCycle1.bill.paymentStatus, equals('paid'));
+
+      // Start Cycle 2 (June) with different amount and due date
+      final cycle2 = await billRepo.startNewBillCycle(
+        billRecordId: 'bill-var-cycle',
+        amountDueMinor: 345000,
+        dueDate: DateTime.utc(2026, 6, 22),
+        billingPeriodStart: DateTime.utc(2026, 5, 20),
+        billingPeriodEnd: DateTime.utc(2026, 6, 20),
+      );
+      expect(cycle2.bill.paymentStatus, equals('unpaid'));
+      expect(cycle2.bill.amountDueMinor, equals(345000));
+      expect(cycle2.bill.dueDate, equals(DateTime.utc(2026, 6, 22)));
+      expect(cycle2.bill.billingPeriodStart, equals(DateTime.utc(2026, 5, 20)));
+      expect(cycle2.bill.billingPeriodEnd, equals(DateTime.utc(2026, 6, 20)));
+      expect(cycle2.bill.paidAt, equals(DateTime.utc(2026, 5, 18)));
+      expect(cycle2.bill.linkedExpenseRecordId, equals(cycle1ExpId));
+
+      // Pay Cycle 2 (June) — inserts a second expense even with allowAdditionalPaymentWhenPaid: false
+      final paidCycle2 = await billRepo.markBillAsPaid(
+        billRecordId: 'bill-var-cycle',
+        paidAt: DateTime.utc(2026, 6, 21),
+        amountMinor: 350000,
+      );
+      final cycle2ExpId = paidCycle2.bill.linkedExpenseRecordId!;
+      expect(cycle2ExpId, isNot(equals(cycle1ExpId)));
+      expect(paidCycle2.bill.paymentStatus, equals('paid'));
+      expect(paidCycle2.bill.amountDueMinor, equals(350000));
+      expect(
+        await billRepo.watchPaymentHistoryForBill('bill-var-cycle').first,
+        hasLength(2),
+      );
+
+      // Start Cycle 3 (July) and pay it so we have 3 historical payments
+      await billRepo.startNewBillCycle(
+        billRecordId: 'bill-var-cycle',
+        amountDueMinor: 390000,
+        dueDate: DateTime.utc(2026, 7, 22),
+      );
+      final paidCycle3 = await billRepo.markBillAsPaid(
+        billRecordId: 'bill-var-cycle',
+        paidAt: DateTime.utc(2026, 7, 20),
+      );
+      final cycle3ExpId = paidCycle3.bill.linkedExpenseRecordId!;
+      expect(
+        await billRepo.watchPaymentHistoryForBill('bill-var-cycle').first,
+        hasLength(3),
+      );
+
+      // Deleting older Cycle 1 payment keeps paymentStatus == 'paid' and Cycle 3 pinned
+      final afterDeleteOld = await billRepo.deleteBillPaymentLog(
+        billRecordId: 'bill-var-cycle',
+        expenseRecordId: cycle1ExpId,
+      );
+      expect(afterDeleteOld!.bill.paymentStatus, equals('paid'));
+      expect(afterDeleteOld.bill.linkedExpenseRecordId, equals(cycle3ExpId));
+
+      // Deleting current Cycle 3 payment while Cycle 2 remains reverts paymentStatus to 'unpaid'
+      final afterDeleteCurrent = await billRepo.deleteBillPaymentLog(
+        billRecordId: 'bill-var-cycle',
+        expenseRecordId: cycle3ExpId,
+      );
+      expect(afterDeleteCurrent!.bill.paymentStatus, equals('unpaid'));
+      expect(afterDeleteCurrent.bill.linkedExpenseRecordId, equals(cycle2ExpId));
+      expect(afterDeleteCurrent.bill.paidAt, equals(DateTime.utc(2026, 6, 21)));
+
+      // Paused or cancelled bill rejects startNewBillCycle
+      await billRepo.pauseSubscription('bill-var-cycle');
+      await expectLater(
+        billRepo.startNewBillCycle(billRecordId: 'bill-var-cycle', amountDueMinor: 10000),
+        throwsStateError,
+      );
+      await billRepo.cancelSubscription('bill-var-cycle');
+      await expectLater(
+        billRepo.startNewBillCycle(billRecordId: 'bill-var-cycle', amountDueMinor: 10000),
+        throwsStateError,
+      );
+    });
+
+    test('markBillAsPaid rejects soft-deleted and cross-workspace linkedAssetRecordId even when matching existing bill asset', () async {
+      final now = DateTime.utc(2026, 6, 1);
+
+      // Seed active asset in default workspace and another workspace with its own asset
+      await recordRepo.createAssetRecord(
+        record: Record(
+          id: 'asset-to-delete',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'asset',
+          title: 'Old Condo',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        asset: const Asset(recordId: 'asset-to-delete'),
+      );
+      await db.into(db.workspaces).insert(
+            WorkspacesCompanion(
+              id: const Value('ws-other'),
+              name: const Value('Other Workspace'),
+              createdAt: Value(now),
+              updatedAt: Value(now),
+            ),
+          );
+      await recordRepo.createAssetRecord(
+        record: Record(
+          id: 'asset-other-ws',
+          workspaceId: 'ws-other',
+          recordType: 'asset',
+          title: 'Other WS Asset',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        asset: const Asset(recordId: 'asset-other-ws'),
+      );
+
+      await billRepo.createBillRecord(
+        record: Record(
+          id: 'bill-asset-guard',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'bill',
+          title: 'Condo Electric',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        bill: BillItem(
+          recordId: 'bill-asset-guard',
+          utilityType: UtilityType.electricity.value,
+          dueDate: DateTime.utc(2026, 6, 15),
+          amountDueMinor: 150000,
+          linkedAssetRecordId: 'asset-to-delete',
+        ),
+      );
+
+      // Soft-delete the asset linked on the bill
+      await recordRepo.softDeleteRecord('asset-to-delete');
+
+      // Explicitly passing the soft-deleted asset ID (even though it matches bill.linkedAssetRecordId) must throw
+      await expectLater(
+        billRepo.markBillAsPaid(
+          billRecordId: 'bill-asset-guard',
+          paidAt: DateTime.utc(2026, 6, 15),
+          linkedAssetRecordId: 'asset-to-delete',
+        ),
+        throwsStateError,
+      );
+
+      // Explicitly passing a cross-workspace asset ID must throw
+      await expectLater(
+        billRepo.markBillAsPaid(
+          billRecordId: 'bill-asset-guard',
+          paidAt: DateTime.utc(2026, 6, 15),
+          linkedAssetRecordId: 'asset-other-ws',
+        ),
+        throwsStateError,
+      );
+    });
+
+    test('createBillRecord, updateBillRecord, and startNewBillCycle reject inverted billing periods', () async {
+      final now = DateTime.utc(2026, 6, 1);
+
+      await expectLater(
+        billRepo.createBillRecord(
+          record: Record(
+            id: 'bill-inverted-create',
+            workspaceId: AppConstants.defaultWorkspaceId,
+            recordType: 'bill',
+            title: 'Inverted Create',
+            createdAt: now,
+            updatedAt: now,
+          ),
+          bill: BillItem(
+            recordId: 'bill-inverted-create',
+            amountDueMinor: 10000,
+            billingPeriodStart: DateTime.utc(2026, 6, 20),
+            billingPeriodEnd: DateTime.utc(2026, 6, 10),
+          ),
+        ),
+        throwsArgumentError,
+      );
+
+      final valid = await billRepo.createBillRecord(
+        record: Record(
+          id: 'bill-inverted-ops',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'bill',
+          title: 'Valid Period Bill',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        bill: BillItem(
+          recordId: 'bill-inverted-ops',
+          amountDueMinor: 10000,
+          billingPeriodStart: DateTime.utc(2026, 5, 1),
+          billingPeriodEnd: DateTime.utc(2026, 5, 31),
+        ),
+      );
+
+      await expectLater(
+        billRepo.updateBillRecord(
+          record: valid.record,
+          bill: valid.bill.copyWith(
+            billingPeriodStart: DateTime.utc(2026, 6, 25),
+            billingPeriodEnd: DateTime.utc(2026, 6, 10),
+          ),
+        ),
+        throwsArgumentError,
+      );
+
+      await expectLater(
+        billRepo.startNewBillCycle(
+          billRecordId: 'bill-inverted-ops',
+          amountDueMinor: 20000,
+          billingPeriodStart: DateTime.utc(2026, 7, 15),
+          billingPeriodEnd: DateTime.utc(2026, 7, 1),
+        ),
+        throwsArgumentError,
+      );
+    });
+
+    test('updateBillRecord normalizes lifecycle transitions and deleteBillPaymentLog preserves paused/cancelled one-time status', () async {
+      final now = DateTime.utc(2026, 6, 1);
+
+      // 1. Paid one-time bill converted to recurring -> normalized to unpaid
+      final oneTime = await billRepo.createBillRecord(
+        record: Record(
+          id: 'bill-paid-to-rec',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'bill',
+          title: 'Paid One-Time',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        bill: BillItem(
+          recordId: 'bill-paid-to-rec',
+          dueDate: DateTime.utc(2026, 6, 10),
+          amountDueMinor: 120000,
+          paymentStatus: BillPaymentStatus.paid.value,
+        ),
+      );
+      final convertedToRec = await billRepo.updateBillRecord(
+        record: oneTime.record,
+        bill: oneTime.bill.copyWith(
+          recurrenceCycle: BillRecurrenceCycle.monthly.value,
+          autoLogPayment: true,
+        ),
+      );
+      expect(convertedToRec.bill.paymentStatus, equals('unpaid'));
+      expect(convertedToRec.bill.recurrenceCycle, equals('monthly'));
+      expect(convertedToRec.bill.autoLogPayment, isTrue);
+
+      // 2. Paused recurring bill converted to one-time -> normalized to unpaid & autoLogPayment = false
+      final pausedRec = await billRepo.pauseSubscription('bill-paid-to-rec');
+      expect(pausedRec.bill.isPaused, isTrue);
+      final pausedToOneTime = await billRepo.updateBillRecord(
+        record: pausedRec.record,
+        bill: BillItem(
+          recordId: pausedRec.record.id,
+          utilityType: pausedRec.bill.utilityType,
+          dueDate: pausedRec.bill.dueDate,
+          amountDueMinor: pausedRec.bill.amountDueMinor,
+          currencyCode: pausedRec.bill.currencyCode,
+          paymentStatus: pausedRec.bill.paymentStatus,
+          recurrenceCycle: null,
+          autoLogPayment: true,
+        ),
+      );
+      expect(pausedToOneTime.bill.paymentStatus, equals('unpaid'));
+      expect(pausedToOneTime.bill.recurrenceCycle, isNull);
+      expect(pausedToOneTime.bill.autoLogPayment, isFalse);
+
+      // 3. Cancelled recurring bill forces autoLogPayment = false while cancelled,
+      //    and converting to one-time normalizes to unpaid
+      final cancelledRec = await billRepo.createBillRecord(
+        record: Record(
+          id: 'bill-cancel-norm',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'bill',
+          title: 'Cancelled Sub',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        bill: BillItem(
+          recordId: 'bill-cancel-norm',
+          dueDate: DateTime.utc(2026, 6, 15),
+          amountDueMinor: 50000,
+          paymentStatus: BillPaymentStatus.cancelled.value,
+          recurrenceCycle: BillRecurrenceCycle.monthly.value,
+          autoLogPayment: false,
+        ),
+      );
+      final updatedCancelledRec = await billRepo.updateBillRecord(
+        record: cancelledRec.record,
+        bill: cancelledRec.bill.copyWith(autoLogPayment: true),
+      );
+      expect(updatedCancelledRec.bill.paymentStatus, equals('cancelled'));
+      expect(updatedCancelledRec.bill.autoLogPayment, isFalse);
+
+      final cancelledToOneTime = await billRepo.updateBillRecord(
+        record: updatedCancelledRec.record,
+        bill: BillItem(
+          recordId: updatedCancelledRec.record.id,
+          utilityType: updatedCancelledRec.bill.utilityType,
+          dueDate: updatedCancelledRec.bill.dueDate,
+          amountDueMinor: updatedCancelledRec.bill.amountDueMinor,
+          currencyCode: updatedCancelledRec.bill.currencyCode,
+          paymentStatus: BillPaymentStatus.cancelled.value,
+          recurrenceCycle: null,
+          autoLogPayment: true,
+        ),
+      );
+      expect(cancelledToOneTime.bill.paymentStatus, equals('unpaid'));
+      expect(cancelledToOneTime.bill.autoLogPayment, isFalse);
+
+      // 4. deleteBillPaymentLog on a paused one-time bill does NOT revert it to unpaid
+      await billRepo.createBillRecord(
+        record: Record(
+          id: 'bill-paused-onetime-del',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'bill',
+          title: 'Paused One-Time',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        bill: BillItem(
+          recordId: 'bill-paused-onetime-del',
+          dueDate: DateTime.utc(2026, 6, 10),
+          amountDueMinor: 50000,
+        ),
+      );
+      final paidBeforePause = await billRepo.markBillAsPaid(
+        billRecordId: 'bill-paused-onetime-del',
+        paidAt: DateTime.utc(2026, 6, 10),
+      );
+      await billRepo.pauseSubscription('bill-paused-onetime-del');
+      final afterDeleteWhilePaused = await billRepo.deleteBillPaymentLog(
+        billRecordId: 'bill-paused-onetime-del',
+        expenseRecordId: paidBeforePause.bill.linkedExpenseRecordId!,
+      );
+      expect(afterDeleteWhilePaused!.bill.paymentStatus, equals('paused'));
     });
   });
 }

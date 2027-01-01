@@ -2887,6 +2887,17 @@ class $TasksTable extends Tasks with TableInfo<$TasksTable, TaskEntity> {
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _taskKindMeta = const VerificationMeta(
+    'taskKind',
+  );
+  @override
+  late final GeneratedColumn<String> taskKind = GeneratedColumn<String>(
+    'task_kind',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _assetRecordIdMeta = const VerificationMeta(
     'assetRecordId',
   );
@@ -2909,6 +2920,7 @@ class $TasksTable extends Tasks with TableInfo<$TasksTable, TaskEntity> {
     status,
     completedAt,
     recurrenceRule,
+    taskKind,
     assetRecordId,
   ];
   @override
@@ -2967,6 +2979,12 @@ class $TasksTable extends Tasks with TableInfo<$TasksTable, TaskEntity> {
         ),
       );
     }
+    if (data.containsKey('task_kind')) {
+      context.handle(
+        _taskKindMeta,
+        taskKind.isAcceptableOrUnknown(data['task_kind']!, _taskKindMeta),
+      );
+    }
     if (data.containsKey('asset_record_id')) {
       context.handle(
         _assetRecordIdMeta,
@@ -3009,6 +3027,10 @@ class $TasksTable extends Tasks with TableInfo<$TasksTable, TaskEntity> {
         DriftSqlType.string,
         data['${effectivePrefix}recurrence_rule'],
       ),
+      taskKind: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}task_kind'],
+      ),
       assetRecordId: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}asset_record_id'],
@@ -3029,6 +3051,7 @@ class TaskEntity extends DataClass implements Insertable<TaskEntity> {
   final String status;
   final DateTime? completedAt;
   final String? recurrenceRule;
+  final String? taskKind;
   final String? assetRecordId;
   const TaskEntity({
     required this.recordId,
@@ -3037,6 +3060,7 @@ class TaskEntity extends DataClass implements Insertable<TaskEntity> {
     required this.status,
     this.completedAt,
     this.recurrenceRule,
+    this.taskKind,
     this.assetRecordId,
   });
   @override
@@ -3053,6 +3077,9 @@ class TaskEntity extends DataClass implements Insertable<TaskEntity> {
     }
     if (!nullToAbsent || recurrenceRule != null) {
       map['recurrence_rule'] = Variable<String>(recurrenceRule);
+    }
+    if (!nullToAbsent || taskKind != null) {
+      map['task_kind'] = Variable<String>(taskKind);
     }
     if (!nullToAbsent || assetRecordId != null) {
       map['asset_record_id'] = Variable<String>(assetRecordId);
@@ -3074,6 +3101,9 @@ class TaskEntity extends DataClass implements Insertable<TaskEntity> {
       recurrenceRule: recurrenceRule == null && nullToAbsent
           ? const Value.absent()
           : Value(recurrenceRule),
+      taskKind: taskKind == null && nullToAbsent
+          ? const Value.absent()
+          : Value(taskKind),
       assetRecordId: assetRecordId == null && nullToAbsent
           ? const Value.absent()
           : Value(assetRecordId),
@@ -3092,6 +3122,7 @@ class TaskEntity extends DataClass implements Insertable<TaskEntity> {
       status: serializer.fromJson<String>(json['status']),
       completedAt: serializer.fromJson<DateTime?>(json['completedAt']),
       recurrenceRule: serializer.fromJson<String?>(json['recurrenceRule']),
+      taskKind: serializer.fromJson<String?>(json['taskKind']),
       assetRecordId: serializer.fromJson<String?>(json['assetRecordId']),
     );
   }
@@ -3105,6 +3136,7 @@ class TaskEntity extends DataClass implements Insertable<TaskEntity> {
       'status': serializer.toJson<String>(status),
       'completedAt': serializer.toJson<DateTime?>(completedAt),
       'recurrenceRule': serializer.toJson<String?>(recurrenceRule),
+      'taskKind': serializer.toJson<String?>(taskKind),
       'assetRecordId': serializer.toJson<String?>(assetRecordId),
     };
   }
@@ -3116,6 +3148,7 @@ class TaskEntity extends DataClass implements Insertable<TaskEntity> {
     String? status,
     Value<DateTime?> completedAt = const Value.absent(),
     Value<String?> recurrenceRule = const Value.absent(),
+    Value<String?> taskKind = const Value.absent(),
     Value<String?> assetRecordId = const Value.absent(),
   }) => TaskEntity(
     recordId: recordId ?? this.recordId,
@@ -3126,6 +3159,7 @@ class TaskEntity extends DataClass implements Insertable<TaskEntity> {
     recurrenceRule: recurrenceRule.present
         ? recurrenceRule.value
         : this.recurrenceRule,
+    taskKind: taskKind.present ? taskKind.value : this.taskKind,
     assetRecordId: assetRecordId.present
         ? assetRecordId.value
         : this.assetRecordId,
@@ -3142,6 +3176,7 @@ class TaskEntity extends DataClass implements Insertable<TaskEntity> {
       recurrenceRule: data.recurrenceRule.present
           ? data.recurrenceRule.value
           : this.recurrenceRule,
+      taskKind: data.taskKind.present ? data.taskKind.value : this.taskKind,
       assetRecordId: data.assetRecordId.present
           ? data.assetRecordId.value
           : this.assetRecordId,
@@ -3157,6 +3192,7 @@ class TaskEntity extends DataClass implements Insertable<TaskEntity> {
           ..write('status: $status, ')
           ..write('completedAt: $completedAt, ')
           ..write('recurrenceRule: $recurrenceRule, ')
+          ..write('taskKind: $taskKind, ')
           ..write('assetRecordId: $assetRecordId')
           ..write(')'))
         .toString();
@@ -3170,6 +3206,7 @@ class TaskEntity extends DataClass implements Insertable<TaskEntity> {
     status,
     completedAt,
     recurrenceRule,
+    taskKind,
     assetRecordId,
   );
   @override
@@ -3182,6 +3219,7 @@ class TaskEntity extends DataClass implements Insertable<TaskEntity> {
           other.status == this.status &&
           other.completedAt == this.completedAt &&
           other.recurrenceRule == this.recurrenceRule &&
+          other.taskKind == this.taskKind &&
           other.assetRecordId == this.assetRecordId);
 }
 
@@ -3192,6 +3230,7 @@ class TasksCompanion extends UpdateCompanion<TaskEntity> {
   final Value<String> status;
   final Value<DateTime?> completedAt;
   final Value<String?> recurrenceRule;
+  final Value<String?> taskKind;
   final Value<String?> assetRecordId;
   final Value<int> rowid;
   const TasksCompanion({
@@ -3201,6 +3240,7 @@ class TasksCompanion extends UpdateCompanion<TaskEntity> {
     this.status = const Value.absent(),
     this.completedAt = const Value.absent(),
     this.recurrenceRule = const Value.absent(),
+    this.taskKind = const Value.absent(),
     this.assetRecordId = const Value.absent(),
     this.rowid = const Value.absent(),
   });
@@ -3211,6 +3251,7 @@ class TasksCompanion extends UpdateCompanion<TaskEntity> {
     this.status = const Value.absent(),
     this.completedAt = const Value.absent(),
     this.recurrenceRule = const Value.absent(),
+    this.taskKind = const Value.absent(),
     this.assetRecordId = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : recordId = Value(recordId);
@@ -3221,6 +3262,7 @@ class TasksCompanion extends UpdateCompanion<TaskEntity> {
     Expression<String>? status,
     Expression<DateTime>? completedAt,
     Expression<String>? recurrenceRule,
+    Expression<String>? taskKind,
     Expression<String>? assetRecordId,
     Expression<int>? rowid,
   }) {
@@ -3231,6 +3273,7 @@ class TasksCompanion extends UpdateCompanion<TaskEntity> {
       if (status != null) 'status': status,
       if (completedAt != null) 'completed_at': completedAt,
       if (recurrenceRule != null) 'recurrence_rule': recurrenceRule,
+      if (taskKind != null) 'task_kind': taskKind,
       if (assetRecordId != null) 'asset_record_id': assetRecordId,
       if (rowid != null) 'rowid': rowid,
     });
@@ -3243,6 +3286,7 @@ class TasksCompanion extends UpdateCompanion<TaskEntity> {
     Value<String>? status,
     Value<DateTime?>? completedAt,
     Value<String?>? recurrenceRule,
+    Value<String?>? taskKind,
     Value<String?>? assetRecordId,
     Value<int>? rowid,
   }) {
@@ -3253,6 +3297,7 @@ class TasksCompanion extends UpdateCompanion<TaskEntity> {
       status: status ?? this.status,
       completedAt: completedAt ?? this.completedAt,
       recurrenceRule: recurrenceRule ?? this.recurrenceRule,
+      taskKind: taskKind ?? this.taskKind,
       assetRecordId: assetRecordId ?? this.assetRecordId,
       rowid: rowid ?? this.rowid,
     );
@@ -3279,6 +3324,9 @@ class TasksCompanion extends UpdateCompanion<TaskEntity> {
     if (recurrenceRule.present) {
       map['recurrence_rule'] = Variable<String>(recurrenceRule.value);
     }
+    if (taskKind.present) {
+      map['task_kind'] = Variable<String>(taskKind.value);
+    }
     if (assetRecordId.present) {
       map['asset_record_id'] = Variable<String>(assetRecordId.value);
     }
@@ -3297,6 +3345,7 @@ class TasksCompanion extends UpdateCompanion<TaskEntity> {
           ..write('status: $status, ')
           ..write('completedAt: $completedAt, ')
           ..write('recurrenceRule: $recurrenceRule, ')
+          ..write('taskKind: $taskKind, ')
           ..write('assetRecordId: $assetRecordId, ')
           ..write('rowid: $rowid')
           ..write(')'))
@@ -10207,6 +10256,7 @@ typedef $$TasksTableCreateCompanionBuilder =
       Value<String> status,
       Value<DateTime?> completedAt,
       Value<String?> recurrenceRule,
+      Value<String?> taskKind,
       Value<String?> assetRecordId,
       Value<int> rowid,
     });
@@ -10218,6 +10268,7 @@ typedef $$TasksTableUpdateCompanionBuilder =
       Value<String> status,
       Value<DateTime?> completedAt,
       Value<String?> recurrenceRule,
+      Value<String?> taskKind,
       Value<String?> assetRecordId,
       Value<int> rowid,
     });
@@ -10291,6 +10342,11 @@ class $$TasksTableFilterComposer extends Composer<_$AppDatabase, $TasksTable> {
 
   ColumnFilters<String> get recurrenceRule => $composableBuilder(
     column: $table.recurrenceRule,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get taskKind => $composableBuilder(
+    column: $table.taskKind,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -10375,6 +10431,11 @@ class $$TasksTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get taskKind => $composableBuilder(
+    column: $table.taskKind,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   $$RecordsTableOrderingComposer get recordId {
     final $$RecordsTableOrderingComposer composer = $composerBuilder(
       composer: this,
@@ -10449,6 +10510,9 @@ class $$TasksTableAnnotationComposer
     column: $table.recurrenceRule,
     builder: (column) => column,
   );
+
+  GeneratedColumn<String> get taskKind =>
+      $composableBuilder(column: $table.taskKind, builder: (column) => column);
 
   $$RecordsTableAnnotationComposer get recordId {
     final $$RecordsTableAnnotationComposer composer = $composerBuilder(
@@ -10531,6 +10595,7 @@ class $$TasksTableTableManager
                 Value<String> status = const Value.absent(),
                 Value<DateTime?> completedAt = const Value.absent(),
                 Value<String?> recurrenceRule = const Value.absent(),
+                Value<String?> taskKind = const Value.absent(),
                 Value<String?> assetRecordId = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => TasksCompanion(
@@ -10540,6 +10605,7 @@ class $$TasksTableTableManager
                 status: status,
                 completedAt: completedAt,
                 recurrenceRule: recurrenceRule,
+                taskKind: taskKind,
                 assetRecordId: assetRecordId,
                 rowid: rowid,
               ),
@@ -10551,6 +10617,7 @@ class $$TasksTableTableManager
                 Value<String> status = const Value.absent(),
                 Value<DateTime?> completedAt = const Value.absent(),
                 Value<String?> recurrenceRule = const Value.absent(),
+                Value<String?> taskKind = const Value.absent(),
                 Value<String?> assetRecordId = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => TasksCompanion.insert(
@@ -10560,6 +10627,7 @@ class $$TasksTableTableManager
                 status: status,
                 completedAt: completedAt,
                 recurrenceRule: recurrenceRule,
+                taskKind: taskKind,
                 assetRecordId: assetRecordId,
                 rowid: rowid,
               ),

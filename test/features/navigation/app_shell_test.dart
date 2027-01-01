@@ -324,7 +324,11 @@ void main() {
       expect(find.descendant(of: find.byType(BottomSheet), matching: find.text('Kitchen Counter')), findsOneWidget);
 
       // Tap Move to Trash button
-      await tester.tap(find.text('Move to Trash'));
+      final moveToTrashBtn = find.text('Move to Trash');
+      await tester.ensureVisible(moveToTrashBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(moveToTrashBtn);
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
       await tester.pumpAndSettle();
 
       // Confirmation dialog appears
@@ -704,7 +708,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Verify dashboard metrics reflect the recorded expense
-      expect(find.textContaining('Spent in'), findsOneWidget);
+      expect(find.text('Total spent'), findsOneWidget);
       expect(find.text('PHP 1,250.00'), findsOneWidget);
 
       // Verify Recent Records Activity shows the expense
@@ -833,7 +837,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // In TodayScreen, verify Recorded Expenses now includes the PHP 3,450.50 utility expense
-      expect(find.textContaining('Spent in'), findsOneWidget);
+      expect(find.text('Total spent'), findsOneWidget);
       expect(find.text('PHP 3,450.50'), findsWidgets);
 
       await tester.pumpWidget(const SizedBox.shrink());
