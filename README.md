@@ -1,8 +1,8 @@
 # Domora — Personal Life OS
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
-[![Version](https://img.shields.io/badge/Version-0.1.0--alpha.16-emerald.svg)](CHANGELOG.md)
-[![Automated Tests](https://img.shields.io/badge/Tests-567%20Passing-success.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-0.1.0--alpha.17-emerald.svg)](CHANGELOG.md)
+[![Automated Tests](https://img.shields.io/badge/Tests-Flutter-blue.svg)](test/)
 [![Aesthetic](https://img.shields.io/badge/Design-Sanctuary%20Archival-1E4B38.svg)](docs/design/Design/domora_design.md)
 
 > **Know what you have, what needs attention, what it costs, and what you need to do next.**
@@ -11,7 +11,16 @@ Domora is an offline-first, local-ownership personal and household management pl
 
 ---
 
-## What's new in 0.1.0-alpha.16
+## What's new in 0.1.0-alpha.17
+
+- Open **Financial Analytics** to compare spending across periods. For multiple currencies, choose **By date** to see separate totals. Category totals and trend charts require a single currency.
+- Open **Transaction History** from Life Records, select a preset or custom date range, and check daily totals for each currency.
+- Use **Log Again** on a repeated expense and edit individual entries in **Log History**.
+- Choose how early recurring bills and subscriptions appear in **Tasks**. The default is five days before the due date. Paying a bill completes its linked task.
+
+Alpha 17 upgrades local storage to Drift schema **v12**. Save an encrypted backup before upgrading. Opening an upgraded database with Alpha 16 is unverified.
+
+### Previous release (0.1.0-alpha.16)
 
 - **Recently Deleted / Trash** lets you review, restore (with odometer, bill-link, and reminder reconciliation), or permanently delete soft-deleted assets, tasks, bills, expenses, and documents from **Settings → Storage → Recently Deleted**.
 - **Google Drive backups** now rotate your previous encrypted snapshot (`domora_vault_backup_v1.prev.enc.json`) before overwriting the latest snapshot, and backup export/restore uses workspace-scoped SQL subqueries with no record-count bind limit.
@@ -19,7 +28,7 @@ Domora is an offline-first, local-ownership personal and household management pl
 - **Security & updater hardening** adds strict HTTPS + GitHub host pinning and validated redirect handling in `AppUpdateService`, serialized atomic `AppPreferences` writes with fail-closed app lock on corrupt prefs, and full `/vault`, `/domora_updates`, and notification cleanup on factory erase.
 - **Financial & cross-entity guardrails** group expense, unpaid bill, Today spend, and asset Total Ownership Cost totals strictly by currency (`GROUP BY currency_code`), migrate `Tasks` to Drift schema **v11** (`taskKind`), enforce active same-workspace link & numeric bounds across repositories, sync pending `Next PMS` tasks on vehicle edit, roll back vehicle odometers & bill cycles on linked expense deletes, wire recurring task completion (`daily`–`yearly`) and OS due reminders, and tighten `analysis_options.yaml` lints while modularizing `records_screen.dart`.
 
-### Save and restore a local backup
+## Save and restore a local backup
 
 Choose **Export Vault → Save encrypted backup** and keep the `.domora` extension if you rename the file.
 
@@ -40,7 +49,7 @@ In **Restore Vault**, choose **Open .domora backup**, enter the recovery words u
 ## 🏗 Architecture & Tech Stack
 
 - **Framework**: [Flutter](https://flutter.dev) (Dart 3.x) — mobile-first (Android target)
-- **Local Persistence**: SQLite via [Drift](https://drift.simonbinder.eu/) (strongly-typed DAOs, transactions, and schema migrations through v11)
+- **Local Persistence**: SQLite via [Drift](https://drift.simonbinder.eu/) (strongly-typed DAOs, transactions, and schema migrations through v12)
 - **State Management**: [Riverpod 3.x](https://riverpod.dev/) (reactive `StreamProvider` bindings)
 - **Navigation**: [GoRouter](https://pub.dev/packages/go_router) with offstage route concealing
 - **Hardware Enclave Security**: [`local_auth`](https://pub.dev/packages/local_auth) running on `FlutterFragmentActivity` with `FLAG_SECURE`, Android `allowBackup="false"` / `dataExtractionRules` D2D protection, PBKDF2-hashed 6-digit Fallback PIN, persistent lockout, and [`flutter_secure_storage`](https://pub.dev/packages/flutter_secure_storage) OS Keystore/Keychain storage
@@ -56,7 +65,7 @@ In **Restore Vault**, choose **Open .domora backup**, enter the recovery words u
 ```text
 lib/
 ├── core/             # Shared contracts, database, design tokens, background services
-│   ├── database/     # Drift SQLite tables, DAOs, and v1-v11 migrations
+│   ├── database/     # Drift SQLite tables, DAOs, and v1-v12 migrations
 │   ├── services/     # Biometric, GoogleAuth, Notification, and Backup services
 │   └── theme/        # Sanctuary Archival light & dark themes, typography, tokens
 ├── features/         # Modular feature slices
@@ -92,7 +101,7 @@ cd Domora
 # Install dependencies
 flutter pub get
 
-# Run test suite (567 tests)
+# Run the test suite
 flutter test
 
 # Run on connected device or emulator
