@@ -420,7 +420,7 @@ void main() {
 
         // Typing exact plate auto-preselects and displays vault_auto_match_banner
         await tester.enterText(
-          find.widgetWithText(TextFormField, 'File Name *'),
+          find.widgetWithText(TextFormField, 'File name'),
           'ORCR_ABC-1234.pdf',
         );
         await tester.pumpAndSettle();
@@ -441,11 +441,11 @@ void main() {
         await tester.pumpAndSettle();
 
         await tester.enterText(
-          find.widgetWithText(TextFormField, 'Document Title *'),
+          find.widgetWithText(TextFormField, 'Title'),
           'Honda Civic Service Booklet',
         );
         await tester.enterText(
-          find.widgetWithText(TextFormField, 'File Name *'),
+          find.widgetWithText(TextFormField, 'File name'),
           'booklet.pdf',
         );
         await tester.pumpAndSettle();
@@ -459,8 +459,8 @@ void main() {
         expect(find.byKey(const Key('vault_suggested_match_banner')), findsNothing);
 
         // Save and verify link persisted in SQLite
-        await tester.ensureVisible(find.text('Save Document'));
-        await tester.tap(find.text('Save Document'));
+        await tester.ensureVisible(find.text('Save document'));
+        await tester.tap(find.text('Save document'));
         await tester.pumpAndSettle();
 
         final savedDocs = await db.select(db.documents).get();
@@ -637,7 +637,7 @@ void main() {
 
         // First matches Honda Civic
         await tester.enterText(
-          find.widgetWithText(TextFormField, 'File Name *'),
+          find.widgetWithText(TextFormField, 'File name'),
           'ORCR_ABC-1234.pdf',
         );
         await tester.pumpAndSettle();
@@ -645,7 +645,7 @@ void main() {
 
         // Changing filename to second car's plate switches auto-link cleanly
         await tester.enterText(
-          find.widgetWithText(TextFormField, 'File Name *'),
+          find.widgetWithText(TextFormField, 'File name'),
           'ORCR_XYZ-9999.pdf',
         );
         await tester.pumpAndSettle();
@@ -653,7 +653,7 @@ void main() {
 
         // Changing to unrelated file clears auto-link & banner
         await tester.enterText(
-          find.widgetWithText(TextFormField, 'File Name *'),
+          find.widgetWithText(TextFormField, 'File name'),
           'groceries.pdf',
         );
         await tester.pumpAndSettle();

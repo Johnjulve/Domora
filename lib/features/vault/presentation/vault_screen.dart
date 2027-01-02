@@ -13,6 +13,7 @@ import '../../../core/providers/database_providers.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/app_typography.dart';
+import '../../../core/widgets/sanctuary_confirm_dialog.dart';
 import '../../records/domain/record.dart';
 import '../../records/presentation/widgets/asset_picker_sheet.dart';
 import '../../records/presentation/widgets/record_section_card.dart';
@@ -30,6 +31,21 @@ const _allowedDocumentExtensions = [
   'csv',
 ];
 
+const _monthNames = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
 /// Checks asynchronously whether a local Vault attachment path still exists on disk.
 final localFileExistsProvider = FutureProvider.autoDispose.family<bool, String>((ref, path) async {
   if (path.trim().isEmpty) return false;
@@ -37,6 +53,16 @@ final localFileExistsProvider = FutureProvider.autoDispose.family<bool, String>(
 });
 
 bool _hasLocalFilePath(String? filePath) => filePath != null && filePath.trim().isNotEmpty;
+
+bool _isImageDocument(DocumentItem doc) {
+  final mime = doc.mimeType?.toLowerCase() ?? '';
+  if (mime.startsWith('image/')) return true;
+  final lower = doc.fileName.toLowerCase();
+  return lower.endsWith('.png') ||
+      lower.endsWith('.jpg') ||
+      lower.endsWith('.jpeg') ||
+      lower.endsWith('.webp');
+}
 
 String _detectDocumentMimeType(String fileName) {
   final lower = fileName.toLowerCase();
@@ -47,6 +73,55 @@ String _detectDocumentMimeType(String fileName) {
   if (lower.endsWith('.doc') || lower.endsWith('.docx')) return 'application/msword';
   if (lower.endsWith('.csv')) return 'text/csv';
   return 'application/octet-stream';
+}
+
+String _formatMonthYear(DateTime dateTime) {
+  final local = dateTime.toLocal();
+  return '${_monthNames[local.month - 1]} ${local.year}';
+}
+
+String _formatCardSubtitle(DocumentItem doc, DocumentType docType) {
+  final lower = doc.fileName.toLowerCase();
+  final mime = doc.mimeType?.toLowerCase() ?? '';
+  final String kind;
+  if (_isImageDocument(doc)) {
+    kind = '${docType.label} photo';
+  } else if (mime == 'application/pdf' || lower.endsWith('.pdf')) {
+    kind = 'PDF document';
+  } else {
+    kind = '${docType.label} document';
+  }
+  if (doc.fileSizeBytes != null && doc.fileSizeBytes! > 0) {
+    return '$kind, ${doc.formattedFileSize}';
+  }
+  return kind;
+}
+
+String _formatFileSummary(DocumentItem doc) {
+  final mime = doc.mimeType?.toLowerCase() ?? '';
+  final lower = doc.fileName.toLowerCase();
+  final String typeLabel;
+  if (mime == 'image/jpeg' || lower.endsWith('.jpg') || lower.endsWith('.jpeg')) {
+    typeLabel = 'JPEG image';
+  } else if (mime == 'image/png' || lower.endsWith('.png')) {
+    typeLabel = 'PNG image';
+  } else if (mime.startsWith('image/')) {
+    typeLabel = 'Image file';
+  } else if (mime == 'application/pdf' || lower.endsWith('.pdf')) {
+    typeLabel = 'PDF document';
+  } else if (mime == 'text/plain' || lower.endsWith('.txt')) {
+    typeLabel = 'Text file';
+  } else if (mime == 'text/csv' || lower.endsWith('.csv')) {
+    typeLabel = 'CSV file';
+  } else if (mime == 'application/msword' || lower.endsWith('.doc') || lower.endsWith('.docx')) {
+    typeLabel = 'Word document';
+  } else {
+    typeLabel = 'Document';
+  }
+  if (doc.fileSizeBytes != null && doc.fileSizeBytes! > 0) {
+    return '$typeLabel, ${doc.formattedFileSize}';
+  }
+  return typeLabel;
 }
 
 Future<String> _copyFileToVault(String sourcePath, String fileName) async {
@@ -70,76 +145,202 @@ class VaultScreen extends ConsumerStatefulWidget {
 }
 
 class _VaultScreenState extends ConsumerState<VaultScreen> {
+  final _searchController = TextEditingController();
+  String _searchQuery = '';
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  List<RecordWithDocument> _applySearch(List<RecordWithDocument> docs) {
+    final query = _searchQuery.trim().toLowerCase();
+    if (query.isEmpty) return docs;
+    return docs.where((item) {
+      final docType = DocumentType.fromString(item.document.documentType);
+      return item.record.title.toLowerCase().contains(query) ||
+          item.document.fileName.toLowerCase().contains(query) ||
+          docType.label.toLowerCase().contains(query) ||
+          (item.linkedAssetTitle?.toLowerCase().contains(query) ?? false) ||
+          (item.record.description?.toLowerCase().contains(query) ?? false);
+    }).toList();
+  }
+
+  List<({String monthYear, List<RecordWithDocument> items})> _groupByMonthYear(
+    List<RecordWithDocument> docs,
+  ) {
+    final groups = <String, List<RecordWithDocument>>{};
+    for (final item in docs) {
+      final key = _formatMonthYear(item.record.createdAt);
+      groups.putIfAbsent(key, () => []).add(item);
+    }
+    return [
+      for (final entry in groups.entries) (monthYear: entry.key, items: entry.value),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final docsAsync = ref.watch(activeDocumentsStreamProvider);
     final selectedFilter = ref.watch(selectedVaultFilterProvider);
+    final colorScheme = Theme.of(context).colorScheme;
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Document Vault'),
-        actions: [
-          IconButton(
-            icon: Icon(Icons.note_add_outlined, color: context.brandAccent),
-            tooltip: 'Add Document',
-            onPressed: () => _openAddDocumentModal(context),
-          ),
-        ],
-      ),
-      body: Column(
-        children: [
-          // Filter Chips
-          _VaultFilterChips(
-            selectedFilter: selectedFilter,
-            onFilterSelected: (filter) => ref.read(selectedVaultFilterProvider.notifier).setFilter(filter),
-          ),
-
-          // Documents List
-          Expanded(
-            child: docsAsync.when(
-              loading: () => Center(
-                child: CircularProgressIndicator(color: context.brandAccent),
+      body: SafeArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // Header
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
+              child: Text(
+                'Document Vault',
+                style: AppTypography.pageHeader.copyWith(
+                  color: context.textPrimary,
+                ),
               ),
-              error: (err, _) => Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(24.0),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(Icons.error_outline, color: AppColors.statusDangerStroke, size: 48),
-                      const SizedBox(height: 12),
-                      const Text('Failed to load documents', style: AppTypography.cardTitle),
-                      const SizedBox(height: 8),
-                      Text(err.toString(), style: AppTypography.bodySecondary, textAlign: TextAlign.center),
-                    ],
+            ),
+
+            // Search Bar
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: TextField(
+                controller: _searchController,
+                onChanged: (value) => setState(() => _searchQuery = value),
+                textInputAction: TextInputAction.search,
+                decoration: InputDecoration(
+                  hintText: 'Search documents',
+                  prefixIcon: Icon(Icons.search, color: context.textTertiary, size: 20),
+                  suffixIcon: _searchQuery.isNotEmpty
+                      ? IconButton(
+                          icon: Icon(Icons.close, color: context.textTertiary, size: 18),
+                          onPressed: () {
+                            _searchController.clear();
+                            setState(() => _searchQuery = '');
+                          },
+                        )
+                      : null,
+                  filled: true,
+                  fillColor: context.surfaceCard,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide(color: context.borderSubtle),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide(color: context.borderSubtle),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide(color: colorScheme.primary, width: 1.4),
                   ),
                 ),
               ),
-              data: (docs) {
-                if (docs.isEmpty) {
-                  return _VaultEmptyState(
-                    selectedFilter: selectedFilter,
-                    onAddDocumentPressed: () => _openAddDocumentModal(context),
-                    onResetFilterPressed: () => ref.read(selectedVaultFilterProvider.notifier).setFilter('all'),
-                  );
-                }
-
-                return ListView.separated(
-                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-                  itemCount: docs.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 12),
-                  itemBuilder: (context, index) {
-                    final item = docs[index];
-                    return _DocumentCard(
-                      item: item,
-                      onTap: () => _openDocumentDetailModal(context, item),
-                    );
-                  },
-                );
-              },
             ),
-          ),
-        ],
+
+            // Filter Pills
+            _VaultFilterChips(
+              selectedFilter: selectedFilter,
+              onFilterSelected: (filter) =>
+                  ref.read(selectedVaultFilterProvider.notifier).setFilter(filter),
+            ),
+
+            // Documents List
+            Expanded(
+              child: docsAsync.when(
+                loading: () => Center(
+                  child: CircularProgressIndicator(color: context.brandAccent),
+                ),
+                error: (err, _) => Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24.0),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.error_outline,
+                          color: AppColors.statusDangerStroke,
+                          size: 48,
+                        ),
+                        const SizedBox(height: 12),
+                        const Text('Failed to load documents', style: AppTypography.cardTitle),
+                        const SizedBox(height: 8),
+                        Text(
+                          err.toString(),
+                          style: AppTypography.bodySecondary,
+                          textAlign: TextAlign.center,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                data: (docs) {
+                  final filteredDocs = _applySearch(docs);
+                  if (filteredDocs.isEmpty) {
+                    return _VaultEmptyState(
+                      selectedFilter: selectedFilter,
+                      hasSearchQuery: _searchQuery.trim().isNotEmpty,
+                      onAddDocumentPressed: () => _openAddDocumentModal(context),
+                      onResetFilterPressed: () {
+                        _searchController.clear();
+                        setState(() => _searchQuery = '');
+                        ref.read(selectedVaultFilterProvider.notifier).setFilter('all');
+                      },
+                    );
+                  }
+
+                  final grouped = _groupByMonthYear(filteredDocs);
+
+                  return ListView.builder(
+                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 96),
+                    itemCount: grouped.length,
+                    itemBuilder: (context, groupIndex) {
+                      final group = grouped[groupIndex];
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Padding(
+                            padding: EdgeInsets.only(
+                              top: groupIndex == 0 ? 4 : 18,
+                              bottom: 10,
+                            ),
+                            child: Text(
+                              group.monthYear,
+                              style: AppTypography.caption.copyWith(
+                                color: context.textSecondary,
+                                fontWeight: FontWeight.w600,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ),
+                          for (int i = 0; i < group.items.length; i++) ...[
+                            _DocumentCard(
+                              item: group.items[i],
+                              onTap: () => _openDocumentDetailModal(context, group.items[i]),
+                            ),
+                            if (i < group.items.length - 1) const SizedBox(height: 10),
+                          ],
+                        ],
+                      );
+                    },
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: () => _openAddDocumentModal(context),
+        backgroundColor: colorScheme.primary,
+        foregroundColor: colorScheme.onPrimary,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+        ),
+        icon: const Icon(Icons.add),
+        label: const Text('Add document'),
       ),
     );
   }
@@ -197,7 +398,7 @@ class _VaultFilterChips extends StatelessWidget {
               borderRadius: BorderRadius.circular(999),
               onTap: () => onFilterSelected(opt.value),
               child: Container(
-                constraints: const BoxConstraints(minHeight: 44),
+                constraints: const BoxConstraints(minHeight: 40),
                 alignment: Alignment.center,
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                 decoration: BoxDecoration(
@@ -230,17 +431,20 @@ class _VaultFilterChips extends StatelessWidget {
 
 class _VaultEmptyState extends StatelessWidget {
   final String selectedFilter;
+  final bool hasSearchQuery;
   final VoidCallback onAddDocumentPressed;
   final VoidCallback onResetFilterPressed;
 
   const _VaultEmptyState({
     required this.selectedFilter,
+    required this.hasSearchQuery,
     required this.onAddDocumentPressed,
     required this.onResetFilterPressed,
   });
 
   @override
   Widget build(BuildContext context) {
+    final isFiltered = selectedFilter != 'all' || hasSearchQuery;
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(24.0),
@@ -253,26 +457,28 @@ class _VaultEmptyState extends StatelessWidget {
                 Container(
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
-                    color: context.isDarkMode ? context.surfaceContainerLow : AppColors.brandAccentSage,
+                    color: context.isDarkMode
+                        ? context.surfaceContainerLow
+                        : AppColors.brandAccentSage,
                     shape: BoxShape.circle,
                   ),
                   child: Icon(Icons.lock_outline, color: context.brandAccent, size: 36),
                 ),
                 const SizedBox(height: 20),
                 Text(
-                  selectedFilter != 'all' ? 'No Matching Documents' : 'Encrypted Vault Empty',
+                  isFiltered ? 'No Matching Documents' : 'Encrypted Vault Empty',
                   style: AppTypography.cardTitle,
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  selectedFilter != 'all'
-                      ? 'Try selecting a different filter chip or adding a new document.'
+                  isFiltered
+                      ? 'Try selecting a different filter chip or clearing your search.'
                       : 'Store appliance warranties, purchase receipts, vehicle titles, and user manuals offline.',
                   style: AppTypography.bodySecondary,
                   textAlign: TextAlign.center,
                 ),
                 const SizedBox(height: 24),
-                if (selectedFilter == 'all')
+                if (!isFiltered)
                   ElevatedButton.icon(
                     onPressed: onAddDocumentPressed,
                     icon: const Icon(Icons.add),
@@ -308,6 +514,7 @@ class _DocumentCard extends ConsumerWidget {
     final docType = DocumentType.fromString(doc.documentType);
     final hasFilePath = _hasLocalFilePath(doc.filePath);
     final fileExistsAsync = hasFilePath ? ref.watch(localFileExistsProvider(doc.filePath!)) : null;
+    final fileExists = hasFilePath && fileExistsAsync?.asData?.value == true;
     final isFileMissing = hasFilePath && fileExistsAsync?.asData?.value == false;
     final warningFill = context.isDarkMode
         ? AppColors.statusWarningStroke.withValues(alpha: 0.22)
@@ -315,128 +522,175 @@ class _DocumentCard extends ConsumerWidget {
     final warningText =
         context.isDarkMode ? AppColors.statusWarningStroke : AppColors.statusWarningText;
 
-    return Card(
-      child: InkWell(
-        borderRadius: BorderRadius.circular(18),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(14.0),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Document Type Icon
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: context.isDarkMode ? context.surfaceContainerLow : AppColors.brandAccentSage,
-                  shape: BoxShape.circle,
+    return Container(
+      decoration: BoxDecoration(
+        color: context.surfaceCard,
+        borderRadius: BorderRadius.circular(AppTheme.cardRadius),
+        border: Border.all(color: context.borderSubtle),
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(AppTheme.cardRadius),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(12.0),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                // Thumbnail Preview Box (52x58)
+                _DocumentThumbnail(
+                  doc: doc,
+                  docType: docType,
+                  fileExists: fileExists,
                 ),
-                child: Icon(
-                  _getDocumentIcon(docType),
-                  color: context.brandAccent,
-                  size: 24,
-                ),
-              ),
-              const SizedBox(width: 12),
+                const SizedBox(width: 14),
 
-              // Title and Meta
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      record.title,
-                      style: AppTypography.cardTitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '${doc.fileName} • ${doc.formattedFileSize}',
-                      style: AppTypography.caption,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        // Type Badge
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: context.surfaceContainerLow,
-                            borderRadius: BorderRadius.circular(4),
-                            border: Border.all(color: context.borderSubtle),
-                          ),
-                          child: Text(
-                            docType.label.toUpperCase(),
-                            style: AppTypography.badge.copyWith(color: context.textSecondary),
-                          ),
+                // Title & Metadata
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        record.title,
+                        style: AppTypography.cardTitle.copyWith(
+                          color: context.textPrimary,
+                          fontSize: 15,
                         ),
-
-                        // Missing Local File Badge
-                        if (isFileMissing)
-                          Container(
-                            key: Key('vault_missing_file_badge_${record.id}'),
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: warningFill,
-                              borderRadius: BorderRadius.circular(4),
-                              border: Border.all(color: AppColors.statusWarningStroke),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.warning_amber_rounded,
-                                  size: 12,
-                                  color: warningText,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        _formatCardSubtitle(doc, docType),
+                        style: AppTypography.bodySecondary.copyWith(
+                          color: context.textSecondary,
+                          fontSize: 13,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      if (isFileMissing || item.linkedAssetTitle != null) ...[
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            if (isFileMissing)
+                              Container(
+                                key: Key('vault_missing_file_badge_${record.id}'),
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: warningFill,
+                                  borderRadius: BorderRadius.circular(4),
+                                  border: Border.all(color: AppColors.statusWarningStroke),
                                 ),
-                                const SizedBox(width: 4),
-                                Text(
-                                  'FILE MISSING',
-                                  style: AppTypography.badge.copyWith(color: warningText),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.warning_amber_rounded,
+                                      size: 12,
+                                      color: warningText,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      'FILE MISSING',
+                                      style: AppTypography.badge.copyWith(color: warningText),
+                                    ),
+                                  ],
                                 ),
-                              ],
-                            ),
-                          ),
-
-                        // Linked Asset Badge
-                        if (item.linkedAssetTitle != null)
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: context.isDarkMode ? context.surfaceContainerLow : AppColors.brandAccentSage,
-                              borderRadius: BorderRadius.circular(4),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(Icons.link, size: 12, color: context.brandAccent),
-                                const SizedBox(width: 4),
-                                ConstrainedBox(
-                                  constraints: const BoxConstraints(maxWidth: 140),
-                                  child: Text(
-                                    item.linkedAssetTitle!,
-                                    style: AppTypography.badge.copyWith(color: context.brandAccent),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
+                              ),
+                            if (item.linkedAssetTitle != null)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: context.isDarkMode
+                                      ? context.surfaceContainerLow
+                                      : AppColors.brandAccentSage,
+                                  borderRadius: BorderRadius.circular(4),
                                 ),
-                              ],
-                            ),
-                          ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.link, size: 12, color: context.brandAccent),
+                                    const SizedBox(width: 4),
+                                    ConstrainedBox(
+                                      constraints: const BoxConstraints(maxWidth: 150),
+                                      child: Text(
+                                        item.linkedAssetTitle!,
+                                        style: AppTypography.badge.copyWith(
+                                          color: context.brandAccent,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                          ],
+                        ),
                       ],
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-            ],
+                const SizedBox(width: 8),
+                Icon(Icons.chevron_right, color: context.textTertiary, size: 20),
+              ],
+            ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _DocumentThumbnail extends StatelessWidget {
+  final DocumentItem doc;
+  final DocumentType docType;
+  final bool fileExists;
+
+  const _DocumentThumbnail({
+    required this.doc,
+    required this.docType,
+    required this.fileExists,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final canRenderImage = fileExists && _isImageDocument(doc) && _hasLocalFilePath(doc.filePath);
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        width: 52,
+        height: 58,
+        decoration: BoxDecoration(
+          color: context.isDarkMode ? context.surfaceContainerLow : AppColors.brandAccentSage,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: context.borderSubtle),
+        ),
+        child: canRenderImage
+            ? Image.file(
+                File(doc.filePath!),
+                width: 52,
+                height: 58,
+                fit: BoxFit.cover,
+                errorBuilder: (_, _, _) => _buildIconFallback(context),
+              )
+            : _buildIconFallback(context),
+      ),
+    );
+  }
+
+  Widget _buildIconFallback(BuildContext context) {
+    return Center(
+      child: Icon(
+        _getDocumentIcon(docType),
+        color: context.brandAccent,
+        size: 24,
       ),
     );
   }
@@ -577,11 +831,11 @@ class _AddDocumentSheetState extends ConsumerState<AddDocumentSheet> {
     }
   }
 
-  Future<void> _pickFile() async {
+  Future<void> _pickFile({bool imageOnly = false}) async {
     try {
       final file = await FilePicker.pickFile(
-        type: FileType.custom,
-        allowedExtensions: _allowedDocumentExtensions,
+        type: imageOnly ? FileType.image : FileType.custom,
+        allowedExtensions: imageOnly ? null : _allowedDocumentExtensions,
       );
 
       if (file != null) {
@@ -604,9 +858,13 @@ class _AddDocumentSheetState extends ConsumerState<AddDocumentSheet> {
             _documentType = DocumentType.receipt.value;
           } else if (nameLower.contains('manual') || nameLower.contains('guide')) {
             _documentType = DocumentType.manual.value;
-          } else if (nameLower.contains('deed') || nameLower.contains('title') || nameLower.contains('or_cr')) {
+          } else if (nameLower.contains('deed') ||
+              nameLower.contains('title') ||
+              nameLower.contains('or_cr')) {
             _documentType = DocumentType.deed.value;
-          } else if (nameLower.contains('id') || nameLower.contains('license') || nameLower.contains('passport')) {
+          } else if (nameLower.contains('id') ||
+              nameLower.contains('license') ||
+              nameLower.contains('passport')) {
             _documentType = DocumentType.idCard.value;
           }
         });
@@ -642,9 +900,8 @@ class _AddDocumentSheetState extends ConsumerState<AddDocumentSheet> {
       }
 
       final parsedSizeKb = int.tryParse(_fileSizeController.text.trim());
-      final int? fileSizeBytes = parsedSizeKb != null && parsedSizeKb > 0
-          ? parsedSizeKb * 1024
-          : null;
+      final int? fileSizeBytes =
+          parsedSizeKb != null && parsedSizeKb > 0 ? parsedSizeKb * 1024 : null;
 
       final mimeType = _pickedMimeType ?? _detectDocumentMimeType(fileName);
 
@@ -690,6 +947,7 @@ class _AddDocumentSheetState extends ConsumerState<AddDocumentSheet> {
     ref.listen(activeAssetsStreamProvider, (_, _) => _evaluateAutoMatch());
     ref.listen(workspaceLicensePlatesStreamProvider, (_, _) => _evaluateAutoMatch());
 
+    final colorScheme = Theme.of(context).colorScheme;
     final sheetBg = Theme.of(context).bottomSheetTheme.backgroundColor ?? context.surfaceCard;
     final activeAssets = ref.watch(activeAssetsStreamProvider).asData?.value ?? const [];
     ref.watch(workspaceLicensePlatesStreamProvider);
@@ -711,7 +969,7 @@ class _AddDocumentSheetState extends ConsumerState<AddDocumentSheet> {
         padding: EdgeInsets.only(
           left: 20,
           right: 20,
-          top: 24,
+          top: 20,
           bottom: MediaQuery.of(context).viewInsets.bottom + 24,
         ),
         child: Form(
@@ -721,75 +979,95 @@ class _AddDocumentSheetState extends ConsumerState<AddDocumentSheet> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                // Header
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Text('New Vault Document', style: AppTypography.sectionTitle),
+                    Text(
+                      'New document',
+                      style: AppTypography.sectionTitle.copyWith(
+                        color: context.textPrimary,
+                      ),
+                    ),
                     IconButton(
-                      icon: const Icon(Icons.close),
+                      icon: Icon(Icons.close, color: context.textSecondary),
                       onPressed: () => Navigator.of(context).pop(),
                     ),
                   ],
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 14),
 
-                // Choose File Interactive Card
-                InkWell(
-                  onTap: _pickFile,
-                  borderRadius: BorderRadius.circular(12),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
+                // Top 2-column Picker Cards
+                Row(
+                  children: [
+                    Expanded(
+                      child: _PickerOptionCard(
+                        icon: Icons.photo_camera_outlined,
+                        title: 'Take photo',
+                        subtitle: 'Use the camera',
+                        isSelected: false,
+                        onTap: () => _pickFile(imageOnly: true),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: _PickerOptionCard(
+                        icon: Icons.upload_file_outlined,
+                        title: 'Choose file',
+                        subtitle: 'From this device',
+                        isSelected: _pickedFilePath != null,
+                        onTap: () => _pickFile(),
+                      ),
+                    ),
+                  ],
+                ),
+
+                if (_pickedFilePath != null) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                     decoration: BoxDecoration(
-                      color: _pickedFilePath != null
-                          ? (context.isDarkMode ? context.surfaceContainerLow : AppColors.brandAccentSage)
-                          : context.surfaceContainerLow,
+                      color: context.isDarkMode
+                          ? context.surfaceContainerLow
+                          : AppColors.brandAccentSage,
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(
-                        color: _pickedFilePath != null
-                            ? (context.isDarkMode ? context.brandAccent : AppColors.brandAccentBorder)
-                            : context.borderSubtle,
+                        color: context.isDarkMode
+                            ? context.brandAccent
+                            : AppColors.brandAccentBorder,
                       ),
                     ),
                     child: Row(
                       children: [
-                        Icon(
-                          _pickedFilePath != null ? Icons.check_circle_outline : Icons.upload_file_outlined,
-                          color: context.brandAccent,
-                          size: 24,
-                        ),
-                        const SizedBox(width: 12),
+                        Icon(Icons.check_circle_outline, color: context.brandAccent, size: 20),
+                        const SizedBox(width: 10),
                         Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                _pickedFilePath != null ? 'File Attached from Device' : 'Choose File from Device',
-                                style: AppTypography.cardTitle.copyWith(fontSize: 14),
-                              ),
-                              Text(
-                                _pickedFilePath != null ? _fileNameController.text : 'Tap to auto-fill name, size & save copy',
-                                style: AppTypography.caption.copyWith(color: context.textTertiary),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ],
+                          child: Text(
+                            _fileNameController.text,
+                            style: AppTypography.bodyPrimary.copyWith(
+                              fontWeight: FontWeight.w600,
+                              color: context.textPrimary,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
                         TextButton(
-                          onPressed: _pickFile,
-                          child: Text(_pickedFilePath != null ? 'Change' : 'Browse'),
+                          onPressed: () => _pickFile(),
+                          child: const Text('Change'),
                         ),
                       ],
                     ),
                   ),
-                ),
+                ],
                 const SizedBox(height: 16),
 
+                // Title
                 TextFormField(
                   controller: _titleController,
                   decoration: const InputDecoration(
-                    labelText: 'Document Title *',
-                    hintText: 'e.g. Samsung Refrigerator Warranty',
+                    labelText: 'Title',
+                    hintText: 'e.g. Fridge warranty',
                   ),
                   validator: (val) {
                     if (val == null || val.trim().isEmpty) {
@@ -800,53 +1078,40 @@ class _AddDocumentSheetState extends ConsumerState<AddDocumentSheet> {
                 ),
                 const SizedBox(height: 12),
 
-                TextFormField(
-                  controller: _fileNameController,
-                  decoration: const InputDecoration(
-                    labelText: 'File Name *',
-                    hintText: 'e.g. warranty_card.pdf',
-                  ),
-                  validator: (val) {
-                    if (val == null || val.trim().isEmpty) {
-                      return 'File name is required';
-                    }
-                    return null;
-                  },
-                ),
-                const SizedBox(height: 12),
-
+                // File Name & Size
                 Row(
                   children: [
                     Expanded(
-                      child: DropdownButtonFormField<String>(
-                        isExpanded: true,
-                        initialValue: _documentType,
-                        decoration: const InputDecoration(labelText: 'Document Type'),
-                        items: DocumentType.values.map((t) {
-                          return DropdownMenuItem(
-                            value: t.value,
-                            child: Text(t.label, overflow: TextOverflow.ellipsis),
-                          );
-                        }).toList(),
-                        onChanged: (val) {
-                          if (val != null) setState(() => _documentType = val);
+                      flex: 3,
+                      child: TextFormField(
+                        controller: _fileNameController,
+                        decoration: const InputDecoration(
+                          labelText: 'File name',
+                          hintText: 'e.g. warranty_card.pdf',
+                        ),
+                        validator: (val) {
+                          if (val == null || val.trim().isEmpty) {
+                            return 'File name is required';
+                          }
+                          return null;
                         },
                       ),
                     ),
-                    const SizedBox(width: 12),
+                    const SizedBox(width: 10),
                     Expanded(
+                      flex: 2,
                       child: TextFormField(
                         controller: _fileSizeController,
                         keyboardType: TextInputType.number,
                         decoration: const InputDecoration(
-                          labelText: 'File Size (KB)',
-                          hintText: 'e.g. 1024',
+                          labelText: 'Size (KB)',
+                          hintText: 'Optional',
                         ),
                         validator: (val) {
                           if (val != null && val.trim().isNotEmpty) {
                             final parsed = int.tryParse(val.trim());
                             if (parsed == null || parsed <= 0) {
-                              return 'Enter positive number';
+                              return 'Positive #';
                             }
                           }
                           return null;
@@ -857,16 +1122,24 @@ class _AddDocumentSheetState extends ConsumerState<AddDocumentSheet> {
                 ),
                 const SizedBox(height: 12),
 
-                TextFormField(
-                  controller: _notesController,
-                  decoration: const InputDecoration(
-                    labelText: 'Notes (Optional)',
-                    hintText: 'Coverage duration, claim procedures, policy numbers...',
-                  ),
-                  maxLines: 2,
+                // Type Dropdown
+                DropdownButtonFormField<String>(
+                  isExpanded: true,
+                  initialValue: _documentType,
+                  decoration: const InputDecoration(labelText: 'Type'),
+                  items: DocumentType.values.map((t) {
+                    return DropdownMenuItem(
+                      value: t.value,
+                      child: Text(t.label, overflow: TextOverflow.ellipsis),
+                    );
+                  }).toList(),
+                  onChanged: (val) {
+                    if (val != null) setState(() => _documentType = val);
+                  },
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 12),
 
+                // Auto-match / Suggested match banners
                 if (_wasAutoMatched && _selectedAssetRecordId != null && _autoMatchedReason != null) ...[
                   _buildAutoMatchBanner(
                     context,
@@ -882,7 +1155,7 @@ class _AddDocumentSheetState extends ConsumerState<AddDocumentSheet> {
                   const SizedBox(height: 10),
                 ],
 
-                // Reusable AssetPickerTile eliminating popup dropdown misalignment
+                // Property or asset picker
                 AssetPickerTile(
                   selectedAssetRecordId: _selectedAssetRecordId,
                   onAssetChanged: (assetId) {
@@ -896,24 +1169,50 @@ class _AddDocumentSheetState extends ConsumerState<AddDocumentSheet> {
                     });
                   },
                 ),
+                const SizedBox(height: 12),
 
-                const SizedBox(height: 20),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Theme.of(context).colorScheme.primary,
-                    foregroundColor: Theme.of(context).colorScheme.onPrimary,
+                // Notes
+                TextFormField(
+                  controller: _notesController,
+                  decoration: const InputDecoration(
+                    labelText: 'Notes (optional)',
+                    hintText: 'Coverage duration, claim procedures, policy numbers...',
                   ),
-                  onPressed: _isSubmitting ? null : _submit,
-                  child: _isSubmitting
-                      ? SizedBox(
-                          height: 20,
-                          width: 20,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Theme.of(context).colorScheme.onPrimary,
-                          ),
-                        )
-                      : const Text('Save Document'),
+                  maxLines: 2,
+                ),
+                const SizedBox(height: 16),
+
+                if (_pickedFilePath == null && _fileNameController.text.trim().isEmpty) ...[
+                  Text(
+                    'Add a photo or file to save',
+                    textAlign: TextAlign.center,
+                    style: AppTypography.caption.copyWith(color: context.textSecondary),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+
+                SizedBox(
+                  height: 50,
+                  child: FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: colorScheme.primary,
+                      foregroundColor: colorScheme.onPrimary,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                    onPressed: _isSubmitting ? null : _submit,
+                    child: _isSubmitting
+                        ? SizedBox(
+                            height: 20,
+                            width: 20,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: colorScheme.onPrimary,
+                            ),
+                          )
+                        : const Text('Save document'),
+                  ),
                 ),
               ],
             ),
@@ -1006,6 +1305,69 @@ class _AddDocumentSheetState extends ConsumerState<AddDocumentSheet> {
             child: const Text('Link'),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _PickerOptionCard extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final bool isSelected;
+  final VoidCallback onTap;
+
+  const _PickerOptionCard({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.isSelected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 12),
+        decoration: BoxDecoration(
+          color: isSelected
+              ? (context.isDarkMode ? context.surfaceContainerLow : AppColors.brandAccentSage)
+              : context.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: isSelected
+                ? (context.isDarkMode ? context.brandAccent : AppColors.brandAccentBorder)
+                : context.borderSubtle,
+          ),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, color: context.brandAccent, size: 24),
+            const SizedBox(height: 8),
+            Text(
+              title,
+              style: AppTypography.cardTitle.copyWith(
+                fontSize: 14,
+                color: context.textPrimary,
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            const SizedBox(height: 2),
+            Text(
+              subtitle,
+              style: AppTypography.caption.copyWith(
+                color: context.textSecondary,
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1161,7 +1523,9 @@ class _DocumentDetailSheetState extends ConsumerState<DocumentDetailSheet> {
     final docType = DocumentType.fromString(doc.documentType);
     final hasFilePath = _hasLocalFilePath(doc.filePath);
     final fileExistsAsync = hasFilePath ? ref.watch(localFileExistsProvider(doc.filePath!)) : null;
+    final fileExists = hasFilePath && fileExistsAsync?.asData?.value == true;
     final isFileMissing = hasFilePath && fileExistsAsync?.asData?.value == false;
+    final colorScheme = Theme.of(context).colorScheme;
     final sheetBg = Theme.of(context).bottomSheetTheme.backgroundColor ?? context.surfaceCard;
     final dangerForeground =
         context.isDarkMode ? AppColors.statusDangerStroke : AppColors.statusDangerText;
@@ -1189,7 +1553,7 @@ class _DocumentDetailSheetState extends ConsumerState<DocumentDetailSheet> {
         padding: EdgeInsets.only(
           left: 20,
           right: 20,
-          top: 24,
+          top: 20,
           bottom: MediaQuery.of(context).viewInsets.bottom + 24,
         ),
         child: SingleChildScrollView(
@@ -1197,16 +1561,29 @@ class _DocumentDetailSheetState extends ConsumerState<DocumentDetailSheet> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              // Header
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Expanded(
-                    child: Text(
-                      record.title,
-                      style: AppTypography.pageHeader.copyWith(
-                        fontSize: 22,
-                        color: context.textPrimary,
-                      ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          record.title,
+                          style: AppTypography.pageHeader.copyWith(
+                            fontSize: 21,
+                            color: context.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Added to ${docType.label}',
+                          style: AppTypography.bodySecondary.copyWith(
+                            color: context.textSecondary,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                   IconButton(
@@ -1216,95 +1593,116 @@ class _DocumentDetailSheetState extends ConsumerState<DocumentDetailSheet> {
                 ],
               ),
               const SizedBox(height: 16),
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16.0),
-                  child: Column(
-                    children: [
-                      _buildDetailRow(context, 'Document Type', docType.label.toUpperCase()),
-                      const Divider(),
-                      _buildDetailRow(context, 'File Name', doc.fileName),
-                      const Divider(),
-                      _buildDetailRow(context, 'File Size', doc.formattedFileSize),
-                      if (doc.mimeType != null) ...[
-                        const Divider(),
-                        _buildDetailRow(context, 'MIME Type', doc.mimeType!),
-                      ],
-                      if (doc.linkedAssetRecordId != null) ...[
-                        const Divider(),
-                        _buildLinkedAssetRow(context, currentItem),
-                      ],
-                      if (record.description != null && record.description!.isNotEmpty) ...[
-                        const Divider(),
-                        _buildDetailRow(context, 'Notes', record.description!),
-                      ],
-                    ],
-                  ),
-                ),
+
+              // Preview Container or Missing-File Banner
+              if (isFileMissing)
+                _buildMissingFileBanner(context)
+              else
+                _buildPreviewContainer(context, doc, docType, fileExists),
+
+              const SizedBox(height: 16),
+
+              // Clean Divider-Separated Metadata Rows
+              Column(
+                children: [
+                  _buildDetailRow(context, 'File name', doc.fileName),
+                  Divider(color: context.borderSubtle, height: 1),
+                  _buildDetailRow(context, 'File', _formatFileSummary(doc)),
+                  if (doc.linkedAssetRecordId != null) ...[
+                    Divider(color: context.borderSubtle, height: 1),
+                    _buildLinkedAssetRow(context, currentItem),
+                  ],
+                  if (record.description != null && record.description!.isNotEmpty) ...[
+                    Divider(color: context.borderSubtle, height: 1),
+                    _buildDetailRow(context, 'Notes', record.description!),
+                  ],
+                ],
               ),
-              if (isFileMissing) ...[
-                const SizedBox(height: 14),
-                _buildMissingFileBanner(context),
-              ],
+
               if (suggestedMatch != null) ...[
-                const SizedBox(height: 14),
+                const SizedBox(height: 16),
                 _buildSuggestedMatchCard(context, currentItem, suggestedMatch),
               ],
-              const SizedBox(height: 16),
+              const SizedBox(height: 20),
+
+              // Primary Action
               if (isFileMissing) ...[
-                FilledButton.icon(
-                  key: const Key('vault_reattach_file_button'),
-                  onPressed: _isBusy ? null : () => _reattachFile(currentItem),
-                  icon: _isReattaching
-                      ? SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Theme.of(context).colorScheme.onPrimary,
-                          ),
-                        )
-                      : const Icon(Icons.attach_file_outlined),
-                  label: const Text('Re-attach File'),
+                SizedBox(
+                  height: 50,
+                  child: FilledButton.icon(
+                    key: const Key('vault_reattach_file_button'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: colorScheme.primary,
+                      foregroundColor: colorScheme.onPrimary,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                    onPressed: _isBusy ? null : () => _reattachFile(currentItem),
+                    icon: _isReattaching
+                        ? SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: colorScheme.onPrimary,
+                            ),
+                          )
+                        : const Icon(Icons.attach_file_outlined),
+                    label: const Text('Re-attach file'),
+                  ),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
               ] else if (hasFilePath) ...[
-                FilledButton.icon(
+                SizedBox(
+                  height: 50,
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: colorScheme.primary,
+                      foregroundColor: colorScheme.onPrimary,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                    onPressed: _isBusy
+                        ? null
+                        : () async {
+                            final filePath = doc.filePath!;
+                            final result = await OpenFilex.open(filePath);
+                            if (result.type == ResultType.fileNotFound && mounted) {
+                              ref.invalidate(localFileExistsProvider(filePath));
+                            }
+                            if (result.type != ResultType.done && context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    'Could not open file: ${result.message}',
+                                    style: const TextStyle(color: Colors.white),
+                                  ),
+                                  backgroundColor: AppColors.statusDangerStroke,
+                                ),
+                              );
+                            }
+                          },
+                    icon: const Icon(Icons.file_open_outlined),
+                    label: const Text('Open document'),
+                  ),
+                ),
+                const SizedBox(height: 10),
+              ],
+
+              // Centered Danger Text Button
+              Center(
+                child: TextButton.icon(
+                  style: TextButton.styleFrom(
+                    foregroundColor: dangerForeground,
+                  ),
                   onPressed: _isBusy
                       ? null
-                      : () async {
-                          final filePath = doc.filePath!;
-                          final result = await OpenFilex.open(filePath);
-                          if (result.type == ResultType.fileNotFound && mounted) {
-                            ref.invalidate(localFileExistsProvider(filePath));
-                          }
-                          if (result.type != ResultType.done && context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  'Could not open file: ${result.message}',
-                                  style: const TextStyle(color: Colors.white),
-                                ),
-                                backgroundColor: AppColors.statusDangerStroke,
-                              ),
-                            );
-                          }
-                        },
-                  icon: const Icon(Icons.file_open_outlined),
-                  label: const Text('Open / View Document'),
+                      : () => _confirmDeleteDocument(context, ref, record.id, record.title),
+                  icon: const Icon(Icons.delete_outline, size: 18),
+                  label: const Text('Move to Trash'),
                 ),
-                const SizedBox(height: 12),
-              ],
-              OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: dangerForeground,
-                  side: const BorderSide(color: AppColors.statusDangerStroke),
-                ),
-                onPressed: _isBusy
-                    ? null
-                    : () => _confirmDeleteDocument(context, ref, record.id, record.title),
-                icon: const Icon(Icons.delete_outline),
-                label: const Text('Move to Trash'),
               ),
             ],
           ),
@@ -1313,13 +1711,86 @@ class _DocumentDetailSheetState extends ConsumerState<DocumentDetailSheet> {
     );
   }
 
+  Widget _buildPreviewContainer(
+    BuildContext context,
+    DocumentItem doc,
+    DocumentType docType,
+    bool fileExists,
+  ) {
+    final canRenderImage = fileExists && _isImageDocument(doc) && _hasLocalFilePath(doc.filePath);
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        height: 180,
+        width: double.infinity,
+        decoration: BoxDecoration(
+          color: context.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: context.borderSubtle),
+        ),
+        child: canRenderImage
+            ? Image.file(
+                File(doc.filePath!),
+                height: 180,
+                width: double.infinity,
+                fit: BoxFit.cover,
+                errorBuilder: (_, _, _) => _buildPreviewFallback(context, doc, docType),
+              )
+            : _buildPreviewFallback(context, doc, docType),
+      ),
+    );
+  }
+
+  Widget _buildPreviewFallback(
+    BuildContext context,
+    DocumentItem doc,
+    DocumentType docType,
+  ) {
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: context.isDarkMode ? context.surfaceCard : AppColors.brandAccentSage,
+            shape: BoxShape.circle,
+          ),
+          child: Icon(
+            _isImageDocument(doc) ? Icons.image_outlined : Icons.description_outlined,
+            color: context.brandAccent,
+            size: 32,
+          ),
+        ),
+        const SizedBox(height: 10),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Text(
+            doc.fileName,
+            style: AppTypography.bodyPrimary.copyWith(
+              fontWeight: FontWeight.w600,
+              color: context.textPrimary,
+            ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          _formatFileSummary(doc),
+          style: AppTypography.caption.copyWith(color: context.textSecondary),
+        ),
+      ],
+    );
+  }
+
   Widget _buildLinkedAssetRow(BuildContext context, RecordWithDocument currentItem) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4.0),
+      padding: const EdgeInsets.symmetric(vertical: 8.0),
       child: Row(
         children: [
           Text(
-            'Linked Asset',
+            'Linked asset',
             style: AppTypography.bodySecondary.copyWith(color: context.textSecondary),
           ),
           const SizedBox(width: 12),
@@ -1476,7 +1947,7 @@ class _DocumentDetailSheetState extends ConsumerState<DocumentDetailSheet> {
 
   Widget _buildDetailRow(BuildContext context, String label, String value) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8.0),
+      padding: const EdgeInsets.symmetric(vertical: 12.0),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
@@ -1504,64 +1975,43 @@ class _DocumentDetailSheetState extends ConsumerState<DocumentDetailSheet> {
     final colorScheme = Theme.of(context).colorScheme;
     showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: ctx.surfaceCard,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppTheme.sheetRadius),
-          side: BorderSide(color: ctx.borderSubtle),
-        ),
-        title: Text(
-          'Move to Trash?',
-          style: AppTypography.cardTitle.copyWith(color: ctx.textPrimary),
-        ),
-        content: Text(
-          'Are you sure you want to remove "$title"?',
-          style: AppTypography.bodyPrimary.copyWith(color: ctx.textPrimary),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.statusDangerStroke,
-              foregroundColor: Colors.white,
-              minimumSize: const Size(120, 44),
-            ),
-            onPressed: () async {
-              final messenger = ScaffoldMessenger.of(context);
-              Navigator.of(ctx).pop();
-              Navigator.of(context).pop();
+      builder: (ctx) => SanctuaryConfirmDialog(
+        title: 'Move to Trash?',
+        highlightedSubject: title,
+        message: ' will be moved to Trash.',
+        cancelLabel: 'Cancel',
+        confirmLabel: 'Move to Trash',
+        onCancel: () => Navigator.of(ctx).pop(),
+        onConfirm: () async {
+          final messenger = ScaffoldMessenger.of(context);
+          Navigator.of(ctx).pop();
+          Navigator.of(context).pop();
 
-              try {
-                final repo = ref.read(documentRepositoryProvider);
-                await repo.softDeleteDocument(recordId);
+          try {
+            final repo = ref.read(documentRepositoryProvider);
+            await repo.softDeleteDocument(recordId);
 
-                messenger.showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      'Moved "$title" to trash',
-                      style: TextStyle(color: colorScheme.onPrimary),
-                    ),
-                    backgroundColor: colorScheme.primary,
-                  ),
-                );
-              } catch (e) {
-                messenger.showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      'Failed to delete document: $e',
-                      style: const TextStyle(color: Colors.white),
-                    ),
-                    backgroundColor: AppColors.statusDangerStroke,
-                  ),
-                );
-              }
-            },
-            child: const Text('Move to Trash'),
-          ),
-        ],
+            messenger.showSnackBar(
+              SnackBar(
+                content: Text(
+                  'Moved "$title" to trash',
+                  style: TextStyle(color: colorScheme.onPrimary),
+                ),
+                backgroundColor: colorScheme.primary,
+              ),
+            );
+          } catch (e) {
+            messenger.showSnackBar(
+              SnackBar(
+                content: Text(
+                  'Failed to delete document: $e',
+                  style: const TextStyle(color: Colors.white),
+                ),
+                backgroundColor: AppColors.statusDangerStroke,
+              ),
+            );
+          }
+        },
       ),
     );
   }
