@@ -9,6 +9,7 @@ import '../../../core/services/notification_service.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/app_typography.dart';
+import '../../../core/widgets/sanctuary_confirm_dialog.dart';
 import '../../bills/presentation/bill_detail_sheet.dart';
 import '../../records/domain/record.dart';
 import '../../records/presentation/widgets/asset_picker_sheet.dart';
@@ -27,7 +28,363 @@ const List<String> _monthsFull = [
 ];
 
 String _formatShortDate(DateTime dt) => '${_monthsShort[dt.month - 1]} ${dt.day}, ${dt.year}';
+String _formatShortMonthDay(DateTime dt) => '${_monthsShort[dt.month - 1]} ${dt.day}';
 String _formatFullDate(DateTime dt) => '${_monthsFull[dt.month - 1]} ${dt.day}, ${dt.year}';
+
+String _formatThousands(int value) {
+  final digits = value.abs().toString();
+  final buffer = StringBuffer();
+  for (var i = 0; i < digits.length; i++) {
+    if (i > 0 && (digits.length - i) % 3 == 0) {
+      buffer.write(',');
+    }
+    buffer.write(digits[i]);
+  }
+  return value < 0 ? '-${buffer.toString()}' : buffer.toString();
+}
+
+Color _semanticDangerColor(BuildContext context) =>
+    context.isDarkMode ? AppColors.statusDangerStroke : AppColors.statusDangerText;
+
+Color _semanticWarningColor(BuildContext context) =>
+    context.isDarkMode ? AppColors.statusWarningStroke : AppColors.statusWarningText;
+
+final RegExp _pmsKmPattern = RegExp(
+  r'\(\s*(?:at\s+)?([\d,]+)\s*km\s*\)',
+  caseSensitive: false,
+);
+
+class _TaskDisplayInfo {
+  final String primaryTitle;
+  final String? secondaryLine;
+  final String? tertiaryLine;
+  final String? detailSubtitle;
+
+  const _TaskDisplayInfo({
+    required this.primaryTitle,
+    this.secondaryLine,
+    this.tertiaryLine,
+    this.detailSubtitle,
+  });
+}
+
+_TaskDisplayInfo _resolveTaskDisplay(
+  RecordWithTask item, {
+  int? assetNextPmsOdometerTarget,
+}) {
+  final record = item.record;
+  final task = item.task;
+  final assetLabel = item.linkedAssetTitle?.trim();
+  final hasAssetLabel = assetLabel != null && assetLabel.isNotEmpty;
+
+  if (task.isPmsTask && record.title.startsWith('Next PMS')) {
+    final kmMatch = _pmsKmPattern.firstMatch(record.title);
+    final parsedKm = kmMatch != null
+        ? int.tryParse(kmMatch.group(1)!.replaceAll(',', ''))
+        : null;
+    final effectiveKm = assetNextPmsOdometerTarget ?? parsedKm;
+    final hasCompositeTitle = kmMatch != null ||
+        record.title.contains('—') ||
+        record.title.contains('–') ||
+        record.title.contains(' - ');
+
+    if (hasCompositeTitle || effectiveKm != null) {
+      final kmFormatted = effectiveKm != null ? _formatThousands(effectiveKm) : null;
+      final subtitleParts = <String>[
+        if (hasAssetLabel) assetLabel,
+        if (kmFormatted != null) 'at $kmFormatted km',
+      ];
+      return _TaskDisplayInfo(
+        primaryTitle: 'Next PMS',
+        secondaryLine: hasAssetLabel ? assetLabel : null,
+        tertiaryLine: kmFormatted != null ? 'At $kmFormatted km' : null,
+        detailSubtitle: subtitleParts.isEmpty ? null : subtitleParts.join(' · '),
+      );
+    }
+  }
+
+  final recurrenceLabel =
+      (task.recurrenceRule != null && task.recurrenceRule != 'none')
+          ? _formatRecurrenceLabel(task.recurrenceRule!)
+          : null;
+  final subtitleParts = <String>[
+    if (hasAssetLabel) assetLabel,
+    ?recurrenceLabel,
+  ];
+  return _TaskDisplayInfo(
+    primaryTitle: record.title,
+    secondaryLine: hasAssetLabel ? assetLabel : null,
+    tertiaryLine: recurrenceLabel,
+    detailSubtitle: subtitleParts.isEmpty ? null : subtitleParts.join(' · '),
+  );
+}
+
+Future<bool> _toggleTaskCompletion({
+  required BuildContext context,
+  required WidgetRef ref,
+  required RecordWithTask item,
+}) async {
+  final messenger = ScaffoldMessenger.of(context);
+
+  if (!item.task.isCompleted &&
+      item.task.isBillDueTask &&
+      item.task.linkedBillRecordId != null) {
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: ctx.surfaceCard,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppTheme.cardRadius),
+          side: BorderSide(color: ctx.borderSubtle),
+        ),
+        title: Text(
+          'Complete Bill Reminder?',
+          style: AppTypography.cardTitle.copyWith(color: ctx.textPrimary),
+        ),
+        content: Text(
+          'Open the linked bill to enter the exact amount and log payment (which automatically completes this task), or mark only the task done.',
+          style: AppTypography.bodyPrimary.copyWith(color: ctx.textPrimary),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text('Cancel', style: TextStyle(color: ctx.textSecondary)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop('done_only'),
+            child: Text('Mark Task Done Only', style: TextStyle(color: ctx.textSecondary)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.primary,
+              foregroundColor: Theme.of(ctx).colorScheme.onPrimary,
+            ),
+            onPressed: () => Navigator.of(ctx).pop('open_bill'),
+            child: const Text('Open Bill to Pay'),
+          ),
+        ],
+      ),
+    );
+
+    if (action == 'open_bill') {
+      final billItem = await ref
+          .read(billRepositoryProvider)
+          .getBillById(item.task.linkedBillRecordId!);
+      if (!context.mounted) return false;
+      if (billItem == null) {
+        messenger.showSnackBar(
+          const SnackBar(content: Text('Linked bill could not be found.')),
+        );
+        return false;
+      }
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Colors.transparent,
+        builder: (_) => BillDetailSheet(item: billItem),
+      );
+      return false;
+    }
+    if (action != 'done_only') return false;
+  }
+
+  try {
+    if (!context.mounted) return false;
+    return await completeTaskWithPmsGuard(context: context, ref: ref, item: item);
+  } catch (e) {
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text('Failed to update task: $e'),
+        backgroundColor: AppColors.statusDangerStroke,
+      ),
+    );
+    return false;
+  }
+}
+
+Future<void> _rescheduleSnoozedTask({
+  required BuildContext context,
+  required BuildContext sheetContext,
+  required WidgetRef ref,
+  required RecordWithTask item,
+  required int daysToAdd,
+  VoidCallback? onSnoozed,
+}) async {
+  final taskRepo = ref.read(taskRepositoryProvider);
+  final notifications = ref.read(notificationServiceProvider);
+  final reminderTime = ref.read(appPreferencesProvider).reminderTime;
+  final messenger = ScaffoldMessenger.of(context);
+  Navigator.of(sheetContext).pop();
+  try {
+    final now = DateTime.now();
+    final newDueDate = DateTime(now.year, now.month, now.day + daysToAdd);
+    await taskRepo.rescheduleTask(
+      recordId: item.record.id,
+      newDueDate: newDueDate,
+    );
+    await syncTaskDueReminder(
+      notifications: notifications,
+      taskRecordId: item.record.id,
+      title: item.record.title,
+      dueDate: newDueDate,
+      reminderTime: reminderTime,
+      isActivePending: true,
+    );
+    onSnoozed?.call();
+  } catch (e) {
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text('Failed to reschedule task: $e'),
+        backgroundColor: AppColors.statusDangerStroke,
+      ),
+    );
+  }
+}
+
+void _showSnoozeTaskModal({
+  required BuildContext context,
+  required WidgetRef ref,
+  required RecordWithTask item,
+  VoidCallback? onSnoozed,
+}) {
+  showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (ctx) => Container(
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: Theme.of(ctx).bottomSheetTheme.backgroundColor ?? ctx.surfaceCard,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(AppTheme.sheetRadius)),
+        border: Border(
+          top: BorderSide(color: ctx.borderSubtle),
+          left: BorderSide(color: ctx.borderSubtle),
+          right: BorderSide(color: ctx.borderSubtle),
+        ),
+      ),
+      child: Material(
+        type: MaterialType.transparency,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.snooze, color: ctx.brandAccent),
+                    const SizedBox(width: 8),
+                    Text(
+                      'Snooze Task',
+                      style: AppTypography.cardTitle.copyWith(color: ctx.textPrimary),
+                    ),
+                  ],
+                ),
+                IconButton(
+                  icon: Icon(Icons.close, color: ctx.textPrimary),
+                  onPressed: () => Navigator.of(ctx).pop(),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              item.record.title,
+              style: AppTypography.bodySecondary.copyWith(
+                fontWeight: FontWeight.w600,
+                color: ctx.textSecondary,
+              ),
+            ),
+            const SizedBox(height: 16),
+            ListTile(
+              leading: Icon(Icons.today, color: ctx.brandAccent),
+              title: Text('Tomorrow (+1 Day)', style: TextStyle(color: ctx.textPrimary)),
+              onTap: () => _rescheduleSnoozedTask(
+                context: context,
+                sheetContext: ctx,
+                ref: ref,
+                item: item,
+                daysToAdd: 1,
+                onSnoozed: onSnoozed,
+              ),
+            ),
+            ListTile(
+              leading: Icon(Icons.date_range, color: ctx.brandAccent),
+              title: Text('In 3 Days (+3 Days)', style: TextStyle(color: ctx.textPrimary)),
+              onTap: () => _rescheduleSnoozedTask(
+                context: context,
+                sheetContext: ctx,
+                ref: ref,
+                item: item,
+                daysToAdd: 3,
+                onSnoozed: onSnoozed,
+              ),
+            ),
+            ListTile(
+              leading: Icon(Icons.next_week, color: ctx.brandAccent),
+              title: Text('Next Week (+7 Days)', style: TextStyle(color: ctx.textPrimary)),
+              onTap: () => _rescheduleSnoozedTask(
+                context: context,
+                sheetContext: ctx,
+                ref: ref,
+                item: item,
+                daysToAdd: 7,
+                onSnoozed: onSnoozed,
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+Widget _buildPriorityPill(BuildContext context, String priority) {
+  final parsed = TaskPriority.fromString(priority);
+  Color bg;
+  Color fg;
+
+  switch (parsed) {
+    case TaskPriority.urgent:
+      bg = context.isDarkMode
+          ? AppColors.statusDangerStroke.withValues(alpha: 0.18)
+          : AppColors.statusDangerFill;
+      fg = _semanticDangerColor(context);
+      break;
+    case TaskPriority.high:
+      bg = context.isDarkMode
+          ? AppColors.statusWarningStroke.withValues(alpha: 0.18)
+          : AppColors.statusWarningFill;
+      fg = _semanticWarningColor(context);
+      break;
+    case TaskPriority.low:
+      bg = context.surfaceContainerLow;
+      fg = context.textSecondary;
+      break;
+    case TaskPriority.medium:
+      bg = context.isDarkMode
+          ? AppTheme.darkBrandSecondary.withValues(alpha: 0.16)
+          : AppColors.brandAccentSage;
+      fg = context.brandAccent;
+      break;
+  }
+
+  return Container(
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+    decoration: BoxDecoration(
+      color: bg,
+      borderRadius: BorderRadius.circular(999),
+    ),
+    child: Text(
+      parsed.label,
+      style: AppTypography.badge.copyWith(
+        color: fg,
+        fontSize: 11,
+        fontWeight: FontWeight.w600,
+      ),
+    ),
+  );
+}
 
 String _formatRecurrenceLabel(String rule) {
   switch (rule.toLowerCase()) {
@@ -59,485 +416,294 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
   @override
   Widget build(BuildContext context) {
     final tasksAsync = ref.watch(activeTasksStreamProvider);
+    final allTasks = ref.watch(dashboardTasksStreamProvider).asData?.value;
+    final activeAssets = ref.watch(activeAssetsStreamProvider).asData?.value;
     final selectedFilter = ref.watch(selectedTaskFilterProvider);
     final now = DateTime.now();
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text('Tasks & Cadence'),
-            Row(
-              children: [
-                Container(
-                  width: 6,
-                  height: 6,
-                  decoration: BoxDecoration(
-                    color: context.brandAccent,
-                    shape: BoxShape.circle,
-                  ),
-                ),
-                const SizedBox(width: 4),
-                Text(
-                  'Domestic cadence active • Local vault',
-                  style: AppTypography.caption.copyWith(
-                    color: context.textTertiary,
-                    fontSize: 11,
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
-        actions: [
-          IconButton(
-            icon: Icon(Icons.add_task, color: context.brandAccent),
-            tooltip: 'Add Task',
-            onPressed: () => _openAddTaskModal(context),
-          ),
-        ],
-      ),
-      body: Column(
-        children: [
-          // Filter Chips (Pending, Completed, All)
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-            child: Row(
-              children: [
-                _buildSegmentChip(
-                  label: 'Pending',
-                  isSelected: selectedFilter == 'pending',
-                  onTap: () => ref.read(selectedTaskFilterProvider.notifier).setFilter('pending'),
-                ),
-                const SizedBox(width: 8),
-                _buildSegmentChip(
-                  label: 'Completed',
-                  isSelected: selectedFilter == 'completed',
-                  onTap: () => ref.read(selectedTaskFilterProvider.notifier).setFilter('completed'),
-                ),
-                const SizedBox(width: 8),
-                _buildSegmentChip(
-                  label: 'All',
-                  isSelected: selectedFilter == 'all',
-                  onTap: () => ref.read(selectedTaskFilterProvider.notifier).setFilter('all'),
-                ),
-              ],
-            ),
-          ),
+    final pendingCount = allTasks != null
+        ? allTasks.where((t) => t.task.isPending).length
+        : (selectedFilter == 'pending'
+            ? (tasksAsync.asData?.value.where((t) => t.task.isPending).length ?? 0)
+            : 0);
 
-          // Tasks Content
-          Expanded(
-            child: tasksAsync.when(
-              loading: () => Center(
-                child: CircularProgressIndicator(color: context.brandAccent),
-              ),
-              error: (err, _) => Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(24.0),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(Icons.error_outline, color: AppColors.statusDangerStroke, size: 48),
-                      const SizedBox(height: 12),
-                      const Text('Failed to load tasks', style: AppTypography.cardTitle),
-                      const SizedBox(height: 8),
-                      Text(err.toString(), style: AppTypography.bodySecondary, textAlign: TextAlign.center),
-                    ],
-                  ),
-                ),
-              ),
-              data: (tasks) {
-                if (tasks.isEmpty) {
-                  return Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24.0),
-                      child: Card(
-                        color: context.surfaceCard,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(AppTheme.cardRadius),
-                          side: BorderSide(color: context.borderSubtle),
+    final assetPmsTargets = <String, int?>{
+      if (activeAssets != null)
+        for (final a in activeAssets) a.record.id: a.asset?.nextPmsOdometerTarget,
+    };
+
+    return Scaffold(
+      body: SafeArea(
+        child: Column(
+          children: [
+            // Crisp Sanctuary Archival Header
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'Tasks & Cadence',
+                          style: AppTypography.pageHeader.copyWith(
+                            fontSize: 26,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: -0.5,
+                            color: context.textPrimary,
+                          ),
                         ),
-                        child: Padding(
-                          padding: const EdgeInsets.all(32.0),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.all(16),
-                                decoration: BoxDecoration(
-                                  color: context.isDarkMode
-                                      ? AppTheme.darkBrandSecondary.withValues(alpha: 0.2)
-                                      : AppColors.brandAccentSage,
-                                  shape: BoxShape.circle,
-                                ),
-                                child: Icon(Icons.check_circle_outline, color: context.brandAccent, size: 36),
-                              ),
-                              const SizedBox(height: 20),
-                              Text(
-                                selectedFilter == 'completed'
-                                    ? 'No Completed Tasks'
-                                    : 'All Caught Up',
-                                style: AppTypography.cardTitle.copyWith(color: context.textPrimary),
-                              ),
-                              const SizedBox(height: 8),
-                              Text(
-                                selectedFilter == 'completed'
-                                    ? 'Completed tasks will show up here once checked off.'
-                                    : 'Keep your domestic maintenance, filter replacements, and household bills on schedule.',
-                                style: AppTypography.bodySecondary.copyWith(color: context.textSecondary),
-                                textAlign: TextAlign.center,
-                              ),
-                              const SizedBox(height: 24),
-                              if (selectedFilter != 'completed')
-                                ElevatedButton.icon(
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: context.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary,
-                                    foregroundColor: AppColors.brandOnPrimary,
-                                  ),
-                                  onPressed: () => _openAddTaskModal(context),
-                                  icon: const Icon(Icons.add),
-                                  label: const Text('Add First Task'),
-                                )
-                               else
-                                OutlinedButton(
-                                  style: OutlinedButton.styleFrom(
-                                    foregroundColor: context.textPrimary,
-                                    side: BorderSide(color: context.borderSubtle),
-                                  ),
-                                  onPressed: () => ref.read(selectedTaskFilterProvider.notifier).setFilter('pending'),
-                                  child: const Text('View Pending Tasks'),
-                                ),
-                            ],
+                        const SizedBox(height: 2),
+                        Text(
+                          'Saved in your local vault',
+                          style: AppTypography.caption.copyWith(
+                            color: context.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Tooltip(
+                    message: 'Add Task',
+                    child: Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: context.surfaceContainerLow,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: context.borderSubtle),
+                      ),
+                      child: Material(
+                        color: Colors.transparent,
+                        child: InkWell(
+                          key: const Key('tasks_add_button'),
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: () => _openAddTaskModal(context),
+                          child: Icon(
+                            Icons.add,
+                            color: context.brandAccent,
+                            size: 22,
                           ),
                         ),
                       ),
                     ),
-                  );
-                }
-
-                if (selectedFilter == 'pending') {
-                  return _buildAgendaView(context, tasks, now);
-                }
-
-                return ListView.separated(
-                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-                  itemCount: tasks.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 10),
-                  itemBuilder: (ctx, index) {
-                    final item = tasks[index];
-                    return _TaskCard(
-                      item: item,
-                      onToggleCompletion: () => _toggleTask(context, item),
-                      onTap: () => _openTaskDetailModal(context, item),
-                    );
-                  },
-                );
-              },
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildAgendaView(BuildContext context, List<RecordWithTask> tasks, DateTime now) {
-    final overdueTasks = tasks.where((t) => t.task.isPending && t.task.isOverdue(now)).toList();
-    final todayTasks = tasks.where((t) => t.task.isPending && t.task.isDueToday(now)).toList();
-    final upcomingRoutines = tasks.where((t) => t.task.isPending && !t.task.isOverdue(now) && !t.task.isDueToday(now)).toList();
-
-    return ListView(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-      children: [
-                if (overdueTasks.isNotEmpty) ...[
-          _SectionHeader(
-            icon: Icons.priority_high,
-            iconColor: AppColors.statusDangerText,
-            iconBgColor: AppColors.statusDangerFill,
-            title: 'Overdue (${overdueTasks.length})',
-            badgeText: 'ATTENTION',
-            badgeColor: AppColors.statusDangerText,
-          ),
-          const SizedBox(height: 8),
-          ...overdueTasks.map((item) => Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: _OverdueTaskCard(
-              item: item,
-              now: now,
-              onToggleCompletion: () => _toggleTask(context, item),
-              onTap: () => _openTaskDetailModal(context, item),
-              onSnooze: () => _showSnoozeModal(context, item),
-            ),
-          )),
-          const SizedBox(height: 16),
-        ],
-
-                if (todayTasks.isNotEmpty) ...[
-          _SectionHeader(
-            icon: Icons.today,
-            iconColor: context.brandAccent,
-            iconBgColor: context.isDarkMode
-                ? AppTheme.darkBrandSecondary.withValues(alpha: 0.2)
-                : AppColors.brandAccentSage,
-            title: 'Today (${todayTasks.length} remaining)',
-          ),
-          const SizedBox(height: 8),
-          ...todayTasks.map((item) => Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: _TaskCard(
-              item: item,
-              onToggleCompletion: () => _toggleTask(context, item),
-              onTap: () => _openTaskDetailModal(context, item),
-            ),
-          )),
-          const SizedBox(height: 16),
-        ],
-
-                if (upcomingRoutines.isNotEmpty) ...[
-          _SectionHeader(
-            icon: Icons.autorenew,
-            iconColor: context.brandAccent,
-            iconBgColor: context.isDarkMode
-                ? AppTheme.darkBrandSecondary.withValues(alpha: 0.2)
-                : AppColors.brandAccentSage,
-            title: 'Upcoming & Routines',
-          ),
-          const SizedBox(height: 8),
-          ...upcomingRoutines.map((item) => Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: _TaskCard(
-              item: item,
-              onToggleCompletion: () => _toggleTask(context, item),
-              onTap: () => _openTaskDetailModal(context, item),
-            ),
-          )),
-          const SizedBox(height: 16),
-        ],
-
-                const _MindfulHomePaceBanner(),
-        const SizedBox(height: 24),
-      ],
-    );
-  }
-
-  Widget _buildSegmentChip({
-    required String label,
-    required bool isSelected,
-    required VoidCallback onTap,
-  }) {
-    return Semantics(
-      button: true,
-      selected: isSelected,
-      label: '$label tasks filter',
-      child: GestureDetector(
-        onTap: onTap,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 44),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 200),
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: isSelected
-                  ? (context.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary)
-                  : context.surfaceCard,
-              borderRadius: BorderRadius.circular(999),
-              border: Border.all(
-                color: isSelected
-                    ? (context.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary)
-                    : context.borderSubtle,
-                width: 1,
-              ),
-            ),
-            child: Text(
-              label,
-              style: AppTypography.caption.copyWith(
-                fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
-                color: isSelected ? AppColors.brandOnPrimary : context.textPrimary,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Future<void> _toggleTask(BuildContext context, RecordWithTask item) async {
-    final messenger = ScaffoldMessenger.of(context);
-
-    if (!item.task.isCompleted &&
-        item.task.isBillDueTask &&
-        item.task.linkedBillRecordId != null) {
-      final action = await showDialog<String>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          backgroundColor: ctx.surfaceCard,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(AppTheme.cardRadius),
-            side: BorderSide(color: ctx.borderSubtle),
-          ),
-          title: Text(
-            'Complete Bill Reminder?',
-            style: AppTypography.cardTitle.copyWith(color: ctx.textPrimary),
-          ),
-          content: Text(
-            'Open the linked bill to enter the exact amount and log payment (which automatically completes this task), or mark only the task done.',
-            style: AppTypography.bodyPrimary.copyWith(color: ctx.textPrimary),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: Text('Cancel', style: TextStyle(color: ctx.textSecondary)),
-            ),
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop('done_only'),
-              child: Text('Mark Task Done Only', style: TextStyle(color: ctx.textSecondary)),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Theme.of(ctx).colorScheme.primary,
-                foregroundColor: Theme.of(ctx).colorScheme.onPrimary,
-              ),
-              onPressed: () => Navigator.of(ctx).pop('open_bill'),
-              child: const Text('Open Bill to Pay'),
-            ),
-          ],
-        ),
-      );
-
-      if (action == 'open_bill') {
-        final billItem = await ref
-            .read(billRepositoryProvider)
-            .getBillById(item.task.linkedBillRecordId!);
-        if (!context.mounted) return;
-        if (billItem == null) {
-          messenger.showSnackBar(
-            const SnackBar(content: Text('Linked bill could not be found.')),
-          );
-          return;
-        }
-        await showModalBottomSheet<void>(
-          context: context,
-          isScrollControlled: true,
-          backgroundColor: Colors.transparent,
-          builder: (_) => BillDetailSheet(item: billItem),
-        );
-        return;
-      }
-      if (action != 'done_only') return;
-    }
-
-    try {
-      if (!context.mounted) return;
-      await completeTaskWithPmsGuard(context: context, ref: ref, item: item);
-    } catch (e) {
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text('Failed to update task: $e'),
-          backgroundColor: AppColors.statusDangerStroke,
-        ),
-      );
-    }
-  }
-
-  Future<void> _snoozeTask(
-    BuildContext context,
-    BuildContext sheetContext,
-    RecordWithTask item,
-    int daysToAdd,
-  ) async {
-    final taskRepo = ref.read(taskRepositoryProvider);
-    final notifications = ref.read(notificationServiceProvider);
-    final reminderTime = ref.read(appPreferencesProvider).reminderTime;
-    final messenger = ScaffoldMessenger.of(context);
-    Navigator.of(sheetContext).pop();
-    try {
-      final now = DateTime.now();
-      final newDueDate = DateTime(now.year, now.month, now.day + daysToAdd);
-      await taskRepo.rescheduleTask(
-        recordId: item.record.id,
-        newDueDate: newDueDate,
-      );
-      await syncTaskDueReminder(
-        notifications: notifications,
-        taskRecordId: item.record.id,
-        title: item.record.title,
-        dueDate: newDueDate,
-        reminderTime: reminderTime,
-        isActivePending: true,
-      );
-    } catch (e) {
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text('Failed to reschedule task: $e'),
-          backgroundColor: AppColors.statusDangerStroke,
-        ),
-      );
-    }
-  }
-
-  void _showSnoozeModal(BuildContext context, RecordWithTask item) {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) => Container(
-        padding: const EdgeInsets.all(20),
-        decoration: BoxDecoration(
-          color: Theme.of(ctx).bottomSheetTheme.backgroundColor ?? ctx.surfaceCard,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(AppTheme.sheetRadius)),
-          border: Border(
-            top: BorderSide(color: ctx.borderSubtle),
-            left: BorderSide(color: ctx.borderSubtle),
-            right: BorderSide(color: ctx.borderSubtle),
-          ),
-        ),
-        child: Material(
-          type: MaterialType.transparency,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Row(
-                    children: [
-                      Icon(Icons.snooze, color: ctx.brandAccent),
-                      const SizedBox(width: 8),
-                      Text('Snooze Overdue Task', style: AppTypography.cardTitle.copyWith(color: ctx.textPrimary)),
-                    ],
-                  ),
-                  IconButton(
-                    icon: Icon(Icons.close, color: ctx.textPrimary),
-                    onPressed: () => Navigator.of(ctx).pop(),
                   ),
                 ],
               ),
-              const SizedBox(height: 8),
-              Text(
-                item.record.title,
-                style: AppTypography.bodySecondary.copyWith(fontWeight: FontWeight.w600, color: ctx.textSecondary),
+            ),
+
+            // 3-Segment Filter Bar
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+              child: Container(
+                padding: const EdgeInsets.all(4),
+                decoration: BoxDecoration(
+                  color: context.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: context.borderSubtle),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: _buildSegmentItem(
+                        label: pendingCount > 0 ? 'Pending · $pendingCount' : 'Pending',
+                        semanticsLabel: 'Pending tasks filter',
+                        isSelected: selectedFilter == 'pending',
+                        onTap: () => ref.read(selectedTaskFilterProvider.notifier).setFilter('pending'),
+                      ),
+                    ),
+                    Expanded(
+                      child: _buildSegmentItem(
+                        label: 'Completed',
+                        semanticsLabel: 'Completed tasks filter',
+                        isSelected: selectedFilter == 'completed',
+                        onTap: () => ref.read(selectedTaskFilterProvider.notifier).setFilter('completed'),
+                      ),
+                    ),
+                    Expanded(
+                      child: _buildSegmentItem(
+                        label: 'All',
+                        semanticsLabel: 'All tasks filter',
+                        isSelected: selectedFilter == 'all',
+                        onTap: () => ref.read(selectedTaskFilterProvider.notifier).setFilter('all'),
+                      ),
+                    ),
+                  ],
+                ),
               ),
-              const SizedBox(height: 16),
-              ListTile(
-                leading: Icon(Icons.today, color: ctx.brandAccent),
-                title: Text('Tomorrow (+1 Day)', style: TextStyle(color: ctx.textPrimary)),
-                onTap: () => _snoozeTask(context, ctx, item, 1),
+            ),
+
+            // Tasks Content
+            Expanded(
+              child: tasksAsync.when(
+                loading: () => Center(
+                  child: CircularProgressIndicator(color: context.brandAccent),
+                ),
+                error: (err, _) => Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24.0),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.error_outline, color: AppColors.statusDangerStroke, size: 48),
+                        const SizedBox(height: 12),
+                        const Text('Failed to load tasks', style: AppTypography.cardTitle),
+                        const SizedBox(height: 8),
+                        Text(err.toString(), style: AppTypography.bodySecondary, textAlign: TextAlign.center),
+                      ],
+                    ),
+                  ),
+                ),
+                data: (tasks) {
+                  if (tasks.isEmpty) {
+                    return Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24.0),
+                        child: Card(
+                          color: context.surfaceCard,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(AppTheme.cardRadius),
+                            side: BorderSide(color: context.borderSubtle),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.all(32.0),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(16),
+                                  decoration: BoxDecoration(
+                                    color: context.isDarkMode
+                                        ? AppTheme.darkBrandSecondary.withValues(alpha: 0.2)
+                                        : AppColors.brandAccentSage,
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: Icon(Icons.check_circle_outline, color: context.brandAccent, size: 36),
+                                ),
+                                const SizedBox(height: 20),
+                                Text(
+                                  selectedFilter == 'completed'
+                                      ? 'No Completed Tasks'
+                                      : 'All Caught Up',
+                                  style: AppTypography.cardTitle.copyWith(color: context.textPrimary),
+                                ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  selectedFilter == 'completed'
+                                      ? 'Completed tasks will show up here once checked off.'
+                                      : 'Keep your domestic maintenance, filter replacements, and household bills on schedule.',
+                                  style: AppTypography.bodySecondary.copyWith(color: context.textSecondary),
+                                  textAlign: TextAlign.center,
+                                ),
+                                const SizedBox(height: 24),
+                                if (selectedFilter != 'completed')
+                                  ElevatedButton.icon(
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: context.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary,
+                                      foregroundColor: AppColors.brandOnPrimary,
+                                    ),
+                                    onPressed: () => _openAddTaskModal(context),
+                                    icon: const Icon(Icons.add),
+                                    label: const Text('Add First Task'),
+                                  )
+                                else
+                                  OutlinedButton(
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: context.textPrimary,
+                                      side: BorderSide(color: context.borderSubtle),
+                                    ),
+                                    onPressed: () => ref.read(selectedTaskFilterProvider.notifier).setFilter('pending'),
+                                    child: const Text('View Pending Tasks'),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  }
+
+                  return ListView.separated(
+                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+                    itemCount: tasks.length + 1,
+                    separatorBuilder: (_, index) =>
+                        SizedBox(height: index == tasks.length - 1 ? 20 : 12),
+                    itemBuilder: (ctx, index) {
+                      if (index == tasks.length) {
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          child: Text(
+                            'Recurring seasonal routines stay queued until their active cycle.',
+                            style: AppTypography.caption.copyWith(
+                              color: context.textTertiary,
+                            ),
+                            textAlign: TextAlign.center,
+                          ),
+                        );
+                      }
+                      final item = tasks[index];
+                      final assetTarget = item.task.assetRecordId != null
+                          ? assetPmsTargets[item.task.assetRecordId!]
+                          : null;
+                      return _TaskCard(
+                        item: item,
+                        now: now,
+                        assetNextPmsOdometerTarget: assetTarget,
+                        onToggleCompletion: () => _toggleTaskCompletion(
+                          context: context,
+                          ref: ref,
+                          item: item,
+                        ),
+                        onTap: () => _openTaskDetailModal(context, item),
+                      );
+                    },
+                  );
+                },
               ),
-              ListTile(
-                leading: Icon(Icons.date_range, color: ctx.brandAccent),
-                title: Text('In 3 Days (+3 Days)', style: TextStyle(color: ctx.textPrimary)),
-                onTap: () => _snoozeTask(context, ctx, item, 3),
-              ),
-              ListTile(
-                leading: Icon(Icons.next_week, color: ctx.brandAccent),
-                title: Text('Next Week (+7 Days)', style: TextStyle(color: ctx.textPrimary)),
-                onTap: () => _snoozeTask(context, ctx, item, 7),
-              ),
-            ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSegmentItem({
+    required String label,
+    required String semanticsLabel,
+    required bool isSelected,
+    required VoidCallback onTap,
+  }) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Semantics(
+      button: true,
+      selected: isSelected,
+      label: semanticsLabel,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOutCubic,
+          constraints: const BoxConstraints(minHeight: 38),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: isSelected ? colorScheme.primary : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: AppTypography.caption.copyWith(
+              fontSize: 13,
+              fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+              color: isSelected ? colorScheme.onPrimary : context.textSecondary,
+            ),
           ),
         ),
       ),
@@ -558,457 +724,158 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      backgroundColor: Colors.transparent,
       builder: (_) => TaskDetailSheet(item: item),
-    );
-  }
-}
-
-class _SectionHeader extends StatelessWidget {
-  final IconData icon;
-  final Color? iconColor;
-  final Color? iconBgColor;
-  final String title;
-  final String? badgeText;
-  final Color? badgeColor;
-
-  const _SectionHeader({
-    required this.icon,
-    this.iconColor,
-    this.iconBgColor,
-    required this.title,
-    this.badgeText,
-    this.badgeColor,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final effectiveIconColor = iconColor ?? context.brandAccent;
-    final effectiveIconBgColor = iconBgColor ??
-        (context.isDarkMode
-            ? AppTheme.darkBrandSecondary.withValues(alpha: 0.2)
-            : AppColors.brandAccentSage);
-
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Row(
-          children: [
-            Container(
-              width: 24,
-              height: 24,
-              decoration: BoxDecoration(
-                color: effectiveIconBgColor,
-                shape: BoxShape.circle,
-              ),
-              child: Icon(icon, size: 14, color: effectiveIconColor),
-            ),
-            const SizedBox(width: 8),
-            Text(
-              title,
-              style: AppTypography.cardTitle.copyWith(fontSize: 16, color: context.textPrimary),
-            ),
-          ],
-        ),
-        if (badgeText != null)
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-            decoration: BoxDecoration(
-              color: AppColors.statusDangerFill,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: AppColors.statusDangerStroke),
-            ),
-            child: Text(
-              badgeText!,
-              style: AppTypography.caption.copyWith(
-                fontWeight: FontWeight.w700,
-                color: badgeColor ?? AppColors.statusDangerText,
-                fontSize: 10,
-                letterSpacing: 0.5,
-              ),
-            ),
-          ),
-      ],
-    );
-  }
-}
-
-class _OverdueTaskCard extends StatelessWidget {
-  final RecordWithTask item;
-  final DateTime now;
-  final VoidCallback onToggleCompletion;
-  final VoidCallback onTap;
-  final VoidCallback onSnooze;
-
-  const _OverdueTaskCard({
-    required this.item,
-    required this.now,
-    required this.onToggleCompletion,
-    required this.onTap,
-    required this.onSnooze,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final record = item.record;
-    final task = item.task;
-    final isCompleted = task.isCompleted;
-
-    int daysOverdue = 1;
-    if (task.dueDate != null) {
-      final nowDate = DateTime(now.year, now.month, now.day);
-      final dueDate = DateTime(task.dueDate!.year, task.dueDate!.month, task.dueDate!.day);
-      final diff = nowDate.difference(dueDate).inDays;
-      daysOverdue = diff > 0 ? diff : 1;
-    }
-
-    return Card(
-      color: context.surfaceCard,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
-        side: BorderSide(color: context.borderSubtle),
-      ),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(18),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(14.0),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  IconButton(
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-                    tooltip: isCompleted ? 'Mark as pending' : 'Mark as completed',
-                    icon: Icon(
-                      isCompleted ? Icons.check_circle : Icons.radio_button_unchecked,
-                      color: isCompleted ? context.brandAccent : AppColors.statusDangerStroke,
-                      size: 26,
-                    ),
-                    onPressed: onToggleCompletion,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          record.title,
-                          style: AppTypography.cardTitle.copyWith(
-                            decoration: isCompleted ? TextDecoration.lineThrough : null,
-                            color: isCompleted ? context.textTertiary : context.textPrimary,
-                          ),
-                        ),
-                        if (record.description != null && record.description!.isNotEmpty) ...[
-                          const SizedBox(height: 4),
-                          Text(
-                            record.description!,
-                            style: AppTypography.bodySecondary.copyWith(color: context.textSecondary),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: AppColors.statusDangerFill,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      '$daysOverdue ${daysOverdue == 1 ? 'day' : 'days'} overdue',
-                      style: AppTypography.badge.copyWith(
-                        color: AppColors.statusDangerText,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  if (item.linkedAssetTitle != null)
-                    Row(
-                      children: [
-                        Icon(Icons.link, size: 13, color: context.textSecondary),
-                        const SizedBox(width: 4),
-                        Text(
-                          item.linkedAssetTitle!,
-                          style: AppTypography.caption.copyWith(color: context.textSecondary),
-                        ),
-                      ],
-                    )
-                  else
-                    const SizedBox.shrink(),
-                  Row(
-                    children: [
-                      TextButton.icon(
-                        style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
-                        onPressed: onSnooze,
-                        icon: Icon(Icons.snooze, size: 15, color: context.textSecondary),
-                        label: Text('Snooze', style: AppTypography.caption.copyWith(color: context.textSecondary)),
-                      ),
-                      const SizedBox(width: 4),
-                      FilledButton.tonal(
-                        style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
-                        onPressed: onToggleCompletion,
-                        child: Text('Complete', style: AppTypography.caption.copyWith(fontWeight: FontWeight.w600)),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 }
 
 class _TaskCard extends StatelessWidget {
   final RecordWithTask item;
+  final DateTime now;
+  final int? assetNextPmsOdometerTarget;
   final VoidCallback onToggleCompletion;
   final VoidCallback onTap;
 
   const _TaskCard({
     required this.item,
+    required this.now,
+    this.assetNextPmsOdometerTarget,
     required this.onToggleCompletion,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
-    final record = item.record;
     final task = item.task;
     final isCompleted = task.isCompleted;
-    final isOverdue = task.isOverdue();
-    final isDueToday = task.isDueToday();
+    final isOverdue = task.isOverdue(now);
+    final display = _resolveTaskDisplay(
+      item,
+      assetNextPmsOdometerTarget: assetNextPmsOdometerTarget,
+    );
+
+    String? dueLabel;
+    Color dueColor = context.textSecondary;
+    if (task.dueDate != null) {
+      final dueLocal = task.dueDate!.toLocal();
+      final dueDay = DateTime(dueLocal.year, dueLocal.month, dueLocal.day);
+      final todayDay = DateTime(now.year, now.month, now.day);
+      final diffDays = dueDay.difference(todayDay).inDays;
+
+      dueLabel = diffDays == 0 ? 'Today' : _formatShortMonthDay(dueLocal);
+      if (isCompleted) {
+        dueColor = context.textTertiary;
+      } else if (diffDays < 0) {
+        dueColor = _semanticDangerColor(context);
+      } else if (diffDays <= 7) {
+        dueColor = _semanticWarningColor(context);
+      } else {
+        dueColor = context.textSecondary;
+      }
+    }
 
     return Card(
       color: context.surfaceCard,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(AppTheme.cardRadius),
         side: BorderSide(color: context.borderSubtle),
       ),
       child: InkWell(
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(AppTheme.cardRadius),
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.all(14.0),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              IconButton(
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-                tooltip: isCompleted ? 'Mark as pending' : 'Mark as completed',
-                icon: Icon(
-                  isCompleted ? Icons.check_circle : Icons.radio_button_unchecked,
-                  color: isCompleted ? context.brandAccent : context.textSecondary,
-                  size: 26,
+              SizedBox(
+                width: 36,
+                height: 36,
+                child: IconButton(
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                  tooltip: isCompleted ? 'Mark as pending' : 'Mark as completed',
+                  icon: Icon(
+                    isCompleted ? Icons.check_circle : Icons.radio_button_unchecked,
+                    color: isCompleted
+                        ? context.brandAccent
+                        : isOverdue
+                            ? AppColors.statusDangerStroke
+                            : context.textTertiary,
+                    size: 24,
+                  ),
+                  onPressed: onToggleCompletion,
                 ),
-                onPressed: onToggleCompletion,
               ),
-              const SizedBox(width: 8),
-
+              const SizedBox(width: 10),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      record.title,
-                      style: AppTypography.cardTitle.copyWith(
-                        decoration: isCompleted ? TextDecoration.lineThrough : null,
-                        color: isCompleted ? context.textTertiary : context.textPrimary,
-                      ),
-                    ),
-                    if (record.description != null && record.description!.isNotEmpty) ...[
-                      const SizedBox(height: 4),
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
                       Text(
-                        record.description!,
-                        style: AppTypography.bodySecondary.copyWith(color: context.textSecondary),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
+                        display.primaryTitle,
+                        style: AppTypography.cardTitle.copyWith(
+                          fontSize: 16,
+                          decoration: isCompleted ? TextDecoration.lineThrough : null,
+                          color: isCompleted ? context.textTertiary : context.textPrimary,
+                        ),
                       ),
-                    ],
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        _buildPriorityBadge(context, task.priority),
-
-                        if (task.recurrenceRule != null && task.recurrenceRule != 'none')
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                            decoration: BoxDecoration(
-                              color: context.surfaceContainerLow,
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(color: context.borderSubtle),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(Icons.autorenew, size: 12, color: context.brandAccent),
-                                const SizedBox(width: 4),
-                                Text(
-                                  _formatRecurrenceLabel(task.recurrenceRule!),
-                                  style: AppTypography.badge.copyWith(color: context.brandAccent),
-                                ),
-                              ],
-                            ),
+                      if (display.secondaryLine != null) ...[
+                        const SizedBox(height: 3),
+                        Text(
+                          display.secondaryLine!,
+                          style: AppTypography.bodySecondary.copyWith(
+                            fontSize: 13,
+                            color: context.textSecondary,
                           ),
-
-                        if (item.linkedAssetTitle != null)
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                            decoration: BoxDecoration(
-                              color: context.surfaceContainerLow,
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(color: context.borderSubtle),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(Icons.link, size: 12, color: context.textSecondary),
-                                const SizedBox(width: 4),
-                                ConstrainedBox(
-                                  constraints: const BoxConstraints(maxWidth: 160),
-                                  child: Text(
-                                    item.linkedAssetTitle!,
-                                    style: AppTypography.badge.copyWith(color: context.textSecondary),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-
-                        if (task.dueDate != null)
-                          Text(
-                            _formatDueDate(task.dueDate!, isOverdue, isDueToday),
-                            style: AppTypography.caption.copyWith(
-                              fontWeight: FontWeight.w600,
-                              color: isCompleted
-                                  ? context.textTertiary
-                                  : isDueToday
-                                      ? AppColors.statusWarningText
-                                      : isOverdue
-                                          ? AppColors.statusDangerText
-                                          : context.textSecondary,
-                            ),
-                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ],
-                    ),
-                  ],
+                      if (display.tertiaryLine != null) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          display.tertiaryLine!,
+                          style: AppTypography.caption.copyWith(
+                            color: context.textTertiary,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
+              ),
+              const SizedBox(width: 12),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (dueLabel != null) ...[
+                    Padding(
+                      padding: const EdgeInsets.only(top: 3),
+                      child: Text(
+                        dueLabel,
+                        style: AppTypography.caption.copyWith(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: dueColor,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                  _buildPriorityPill(context, task.priority),
+                ],
               ),
             ],
           ),
         ),
-      ),
-    );
-  }
-
-  Widget _buildPriorityBadge(BuildContext context, String priority) {
-    Color bg;
-    Color fg;
-
-    switch (priority.toLowerCase()) {
-      case 'urgent':
-        bg = AppColors.statusDangerFill;
-        fg = AppColors.statusDangerText;
-        break;
-      case 'high':
-        bg = AppColors.statusWarningFill;
-        fg = AppColors.statusWarningText;
-        break;
-      case 'low':
-        bg = context.surfaceContainerLow;
-        fg = context.textSecondary;
-        break;
-      case 'medium':
-      default:
-        bg = context.isDarkMode
-            ? AppTheme.darkBrandSecondary.withValues(alpha: 0.15)
-            : AppColors.brandAccentSage;
-        fg = context.brandAccent;
-        break;
-    }
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Text(
-        priority.toUpperCase(),
-        style: AppTypography.badge.copyWith(color: fg),
-      ),
-    );
-  }
-
-  String _formatDueDate(DateTime dueDate, bool isOverdue, bool isDueToday) {
-    if (isDueToday) return 'Due Today';
-    final formatted = _formatShortDate(dueDate);
-    if (isOverdue) return 'Overdue: $formatted';
-    return 'Due: $formatted';
-  }
-}
-
-class _MindfulHomePaceBanner extends StatelessWidget {
-  const _MindfulHomePaceBanner();
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: context.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: context.borderSubtle),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: context.isDarkMode
-                  ? AppTheme.darkBrandSecondary.withValues(alpha: 0.2)
-                  : AppColors.brandAccentSage,
-              shape: BoxShape.circle,
-            ),
-            child: Icon(Icons.spa_outlined, size: 18, color: context.brandAccent),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Mindful Home Pace',
-                  style: AppTypography.cardTitle.copyWith(fontSize: 14, color: context.textPrimary),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  'Focus on today’s domestic rhythms. Recurring seasonal routines stay queued until their active cycle.',
-                  style: AppTypography.caption.copyWith(color: context.textTertiary),
-                ),
-              ],
-            ),
-          ),
-        ],
       ),
     );
   }
@@ -1293,6 +1160,63 @@ class TaskDetailSheet extends ConsumerWidget {
     final record = item.record;
     final task = item.task;
     final isCompleted = task.isCompleted;
+    final now = DateTime.now();
+
+    final activeAssets = ref.watch(activeAssetsStreamProvider).asData?.value;
+    int? assetTarget;
+    if (task.assetRecordId != null && activeAssets != null) {
+      for (final a in activeAssets) {
+        if (a.record.id == task.assetRecordId) {
+          assetTarget = a.asset?.nextPmsOdometerTarget;
+          break;
+        }
+      }
+    }
+
+    final display = _resolveTaskDisplay(
+      item,
+      assetNextPmsOdometerTarget: assetTarget,
+    );
+
+    final dueDateText =
+        task.dueDate != null ? _formatFullDate(task.dueDate!.toLocal()) : 'No due date';
+
+    String? relativeLabel;
+    Color relativeColor = context.textSecondary;
+    if (task.dueDate != null) {
+      final dueLocal = task.dueDate!.toLocal();
+      final dueDay = DateTime(dueLocal.year, dueLocal.month, dueLocal.day);
+      final todayDay = DateTime(now.year, now.month, now.day);
+      final diffDays = dueDay.difference(todayDay).inDays;
+
+      if (isCompleted) {
+        relativeLabel = task.completedAt != null
+            ? 'Completed ${_formatShortMonthDay(task.completedAt!.toLocal())}'
+            : 'Completed';
+        relativeColor = context.brandAccent;
+      } else if (diffDays < 0) {
+        final overdue = -diffDays;
+        relativeLabel = '$overdue ${overdue == 1 ? 'day' : 'days'} overdue';
+        relativeColor = _semanticDangerColor(context);
+      } else if (diffDays == 0) {
+        relativeLabel = 'Due today';
+        relativeColor = _semanticWarningColor(context);
+      } else if (diffDays == 1) {
+        relativeLabel = 'Tomorrow';
+        relativeColor = _semanticWarningColor(context);
+      } else {
+        relativeLabel = 'In $diffDays days';
+        relativeColor = diffDays <= 7
+            ? _semanticWarningColor(context)
+            : context.textSecondary;
+      }
+    } else if (isCompleted && task.completedAt != null) {
+      relativeLabel = 'Completed ${_formatShortMonthDay(task.completedAt!.toLocal())}';
+      relativeColor = context.brandAccent;
+    }
+
+    final hasNotes = record.description != null && record.description!.trim().isNotEmpty;
+    final colorScheme = Theme.of(context).colorScheme;
 
     return Container(
       decoration: BoxDecoration(
@@ -1308,129 +1232,249 @@ class TaskDetailSheet extends ConsumerWidget {
         padding: EdgeInsets.only(
           left: 20,
           right: 20,
-          top: 24,
+          top: 12,
           bottom: MediaQuery.of(context).viewInsets.bottom + 24,
         ),
         child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(
-                  child: Text(
-                    record.title,
-                    style: AppTypography.pageHeader.copyWith(fontSize: 22, color: context.textPrimary),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  margin: const EdgeInsets.only(bottom: 14),
+                  decoration: BoxDecoration(
+                    color: context.borderSubtle,
+                    borderRadius: BorderRadius.circular(999),
                   ),
                 ),
-                IconButton(
-                  icon: Icon(Icons.close, color: context.textPrimary),
-                  onPressed: () => Navigator.of(context).pop(),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            Card(
-              color: context.surfaceCard,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(AppTheme.cardRadius),
-                side: BorderSide(color: context.borderSubtle),
               ),
-              child: Padding(
-                padding: const EdgeInsets.all(16.0),
-                child: Column(
+
+              // Header
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          display.primaryTitle,
+                          style: AppTypography.pageHeader.copyWith(
+                            fontSize: 22,
+                            fontWeight: FontWeight.w700,
+                            color: context.textPrimary,
+                          ),
+                        ),
+                        if (display.detailSubtitle != null) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            display.detailSubtitle!,
+                            style: AppTypography.bodySecondary.copyWith(
+                              color: context.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    icon: Icon(Icons.close, color: context.textPrimary),
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 18),
+
+              // Due Date & Status Card
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: context.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: context.borderSubtle),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    _buildDetailRow(context, 'Status', task.status.toUpperCase()),
-                    Divider(color: context.borderSubtle),
-                    _buildDetailRow(context, 'Priority', task.priority.toUpperCase()),
-                    if (task.dueDate != null) ...[
-                      Divider(color: context.borderSubtle),
-                      _buildDetailRow(context, 'Due Date', _formatFullDate(task.dueDate!)),
-                    ],
-                    if (task.recurrenceRule != null && task.recurrenceRule != 'none') ...[
-                      Divider(color: context.borderSubtle),
-                      _buildDetailRow(context, 'Cadence', _formatRecurrenceLabel(task.recurrenceRule!)),
-                    ],
-                    if (task.completedAt != null) ...[
-                      Divider(color: context.borderSubtle),
-                      _buildDetailRow(context, 'Completed At', _formatFullDate(task.completedAt!)),
-                    ],
-                    if (item.linkedAssetTitle != null) ...[
-                      Divider(color: context.borderSubtle),
-                      _buildDetailRow(context, 'Linked Asset', item.linkedAssetTitle!),
-                    ],
-                    if (record.description != null && record.description!.isNotEmpty) ...[
-                      Divider(color: context.borderSubtle),
-                      _buildDetailRow(context, 'Notes', record.description!),
-                    ],
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Due date',
+                            style: AppTypography.caption.copyWith(
+                              color: context.textSecondary,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            dueDateText,
+                            style: AppTypography.cardTitle.copyWith(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                              color: context.textPrimary,
+                            ),
+                          ),
+                          if (relativeLabel != null) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              relativeLabel,
+                              style: AppTypography.caption.copyWith(
+                                fontWeight: FontWeight.w600,
+                                color: relativeColor,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: isCompleted
+                                ? (context.isDarkMode
+                                    ? AppTheme.darkBrandSecondary.withValues(alpha: 0.16)
+                                    : AppColors.brandAccentSage)
+                                : context.surfaceCard,
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: isCompleted
+                                  ? Colors.transparent
+                                  : context.borderSubtle,
+                            ),
+                          ),
+                          child: Text(
+                            isCompleted ? 'Completed' : 'Pending',
+                            style: AppTypography.badge.copyWith(
+                              color: isCompleted
+                                  ? context.brandAccent
+                                  : context.textSecondary,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        _buildPriorityPill(context, task.priority),
+                      ],
+                    ),
                   ],
                 ),
               ),
-            ),
-            const SizedBox(height: 20),
-            FilledButton.tonalIcon(
-              onPressed: () async {
-                final messenger = ScaffoldMessenger.of(context);
-                try {
-                  final changed = await completeTaskWithPmsGuard(
-                    context: context,
-                    ref: ref,
-                    item: item,
-                  );
-                  if (changed && context.mounted) Navigator.of(context).pop();
-                } catch (e) {
-                  messenger.showSnackBar(
-                    SnackBar(
-                      content: Text('Failed to update task: $e'),
-                      backgroundColor: AppColors.statusDangerStroke,
-                    ),
-                  );
-                }
-              },
-              icon: Icon(isCompleted ? Icons.undo : Icons.check_circle_outline),
-              label: Text(isCompleted ? 'Mark as Pending' : 'Mark as Completed'),
-            ),
-            const SizedBox(height: 12),
-            OutlinedButton.icon(
-              style: OutlinedButton.styleFrom(
-                foregroundColor: AppColors.statusDangerText,
-                side: const BorderSide(color: AppColors.statusDangerStroke),
-              ),
-              onPressed: () => _confirmDeleteTask(
-                context,
-                record.id,
-                record.title,
-                linkedAssetRecordId: task.assetRecordId,
-              ),
-              icon: const Icon(Icons.delete_outline),
-              label: const Text('Move to Trash'),
-            ),
-          ],
-        ),
-      ),
-      ),
-    );
-  }
 
-  Widget _buildDetailRow(BuildContext context, String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8.0),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(label, style: AppTypography.bodySecondary.copyWith(color: context.textSecondary)),
-          const SizedBox(width: 16),
-          Expanded(
-            child: Text(
-              value,
-              style: AppTypography.cardTitle.copyWith(color: context.textPrimary),
-              textAlign: TextAlign.end,
-              overflow: TextOverflow.ellipsis,
-            ),
+              // Notes Section
+              if (hasNotes) ...[
+                const SizedBox(height: 20),
+                Text(
+                  'Notes',
+                  style: AppTypography.caption.copyWith(
+                    color: context.textSecondary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  record.description!.trim(),
+                  style: AppTypography.bodyPrimary.copyWith(
+                    color: context.textPrimary,
+                  ),
+                ),
+              ],
+
+              const SizedBox(height: 24),
+
+              // Primary Action Button
+              SizedBox(
+                height: 50,
+                child: FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: colorScheme.primary,
+                    foregroundColor: colorScheme.onPrimary,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    textStyle: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  onPressed: () async {
+                    final changed = await _toggleTaskCompletion(
+                      context: context,
+                      ref: ref,
+                      item: item,
+                    );
+                    if (changed && context.mounted) {
+                      Navigator.of(context).pop();
+                    }
+                  },
+                  child: Text(isCompleted ? 'Mark as pending' : 'Mark as completed'),
+                ),
+              ),
+
+              // Subtle Snooze Action when pending with due date
+              if (!isCompleted && task.dueDate != null) ...[
+                const SizedBox(height: 10),
+                SizedBox(
+                  height: 44,
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: context.textSecondary,
+                      side: BorderSide(color: context.borderSubtle),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      textStyle: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    onPressed: () => _showSnoozeTaskModal(
+                      context: context,
+                      ref: ref,
+                      item: item,
+                      onSnoozed: () {
+                        if (context.mounted) Navigator.of(context).pop();
+                      },
+                    ),
+                    icon: const Icon(Icons.snooze_outlined, size: 18),
+                    label: const Text('Snooze'),
+                  ),
+                ),
+              ],
+
+              const SizedBox(height: 10),
+
+              // Centered Move to Trash danger text button
+              Center(
+                child: TextButton(
+                  style: TextButton.styleFrom(
+                    foregroundColor: _semanticDangerColor(context),
+                    textStyle: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  onPressed: () => _confirmDeleteTask(
+                    context,
+                    record.id,
+                    record.title,
+                    linkedAssetRecordId: task.assetRecordId,
+                  ),
+                  child: const Text('Move to Trash'),
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -1443,64 +1487,47 @@ class TaskDetailSheet extends ConsumerWidget {
   }) {
     showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: ctx.surfaceCard,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppTheme.sheetRadius),
-          side: BorderSide(color: ctx.borderSubtle),
-        ),
-        title: Text('Move to Trash?', style: AppTypography.cardTitle.copyWith(color: ctx.textPrimary)),
-        content: Text(
-          'Are you sure you want to move "$taskTitle" to trash?',
-          style: AppTypography.bodyPrimary.copyWith(color: ctx.textPrimary),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: Text('Cancel', style: TextStyle(color: ctx.textSecondary)),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.statusDangerText,
-              foregroundColor: AppColors.brandOnPrimary,
-            ),
-            onPressed: () async {
-              final container = ProviderScope.containerOf(context, listen: false);
-              final notifications = container.read(notificationServiceProvider);
-              final messenger = ScaffoldMessenger.of(context);
-              Navigator.of(ctx).pop(); // Close dialog
-              try {
-                await container.read(taskRepositoryProvider).softDeleteTask(recordId);
-                await cancelTaskDueReminders(
-                  notifications: notifications,
-                  taskRecordIds: [recordId],
-                );
-                container.invalidate(activeTasksStreamProvider);
-                container.invalidate(dashboardTasksStreamProvider);
-                container.invalidate(activeRecordsStreamProvider);
-                container.invalidate(dashboardRecordsStreamProvider);
-                container.invalidate(activeAssetsStreamProvider);
-                container.invalidate(activeExpensesStreamProvider);
-                container.invalidate(dashboardExpensesStreamProvider);
-                if (linkedAssetRecordId != null) {
-                  container.invalidate(assetExpensesStreamProvider(linkedAssetRecordId));
-                }
-                if (context.mounted) Navigator.of(context).pop(); // Close detail sheet
-                messenger.showSnackBar(
-                  SnackBar(content: Text('Moved "$taskTitle" to trash')),
-                );
-              } catch (e) {
-                messenger.showSnackBar(
-                  SnackBar(
-                    content: Text('Failed to delete task: $e'),
-                    backgroundColor: AppColors.statusDangerStroke,
-                  ),
-                );
-              }
-            },
-            child: const Text('Move to Trash'),
-          ),
-        ],
+      builder: (ctx) => SanctuaryConfirmDialog(
+        title: 'Move to Trash?',
+        highlightedSubject: taskTitle,
+        message: ' will be moved to Trash.',
+        cancelLabel: 'Cancel',
+        confirmLabel: 'Move to Trash',
+        onCancel: () => Navigator.of(ctx).pop(),
+        onConfirm: () async {
+          final container = ProviderScope.containerOf(context, listen: false);
+          final notifications = container.read(notificationServiceProvider);
+          final messenger = ScaffoldMessenger.of(context);
+          Navigator.of(ctx).pop(); // Close dialog
+          try {
+            await container.read(taskRepositoryProvider).softDeleteTask(recordId);
+            await cancelTaskDueReminders(
+              notifications: notifications,
+              taskRecordIds: [recordId],
+            );
+            container.invalidate(activeTasksStreamProvider);
+            container.invalidate(dashboardTasksStreamProvider);
+            container.invalidate(activeRecordsStreamProvider);
+            container.invalidate(dashboardRecordsStreamProvider);
+            container.invalidate(activeAssetsStreamProvider);
+            container.invalidate(activeExpensesStreamProvider);
+            container.invalidate(dashboardExpensesStreamProvider);
+            if (linkedAssetRecordId != null) {
+              container.invalidate(assetExpensesStreamProvider(linkedAssetRecordId));
+            }
+            if (context.mounted) Navigator.of(context).pop(); // Close detail sheet
+            messenger.showSnackBar(
+              SnackBar(content: Text('Moved "$taskTitle" to trash')),
+            );
+          } catch (e) {
+            messenger.showSnackBar(
+              SnackBar(
+                content: Text('Failed to delete task: $e'),
+                backgroundColor: AppColors.statusDangerStroke,
+              ),
+            );
+          }
+        },
       ),
     );
   }

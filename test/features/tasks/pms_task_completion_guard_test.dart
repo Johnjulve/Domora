@@ -187,7 +187,9 @@ void main() {
         await tester.pumpWidget(buildApp(const TasksScreen()));
         await tester.pumpAndSettle();
 
-        expect(find.text('Next PMS (1729 km) - Honda ADV 160'), findsOneWidget);
+        expect(find.text('Next PMS'), findsOneWidget);
+        expect(find.text('Honda ADV 160'), findsOneWidget);
+        expect(find.text('At 1,729 km'), findsOneWidget);
         await tester.tap(find.byIcon(Icons.radio_button_unchecked).first);
         await tester.pumpAndSettle();
 
@@ -228,24 +230,24 @@ void main() {
         await tester.pumpAndSettle();
 
         // AddExpenseSheet opens pre-linked with Notes expanded
-        expect(find.widgetWithText(TextFormField, 'Expense Title *'), findsOneWidget);
-        expect(find.widgetWithText(TextFormField, 'Amount (PHP) *'), findsOneWidget);
-        expect(find.widgetWithText(TextFormField, 'Odometer at Service (km)'), findsOneWidget);
+        expect(find.widgetWithText(TextFormField, 'What was done (required)'), findsOneWidget);
+        expect(find.widgetWithText(TextFormField, 'Cost in PHP (required)'), findsOneWidget);
+        expect(find.widgetWithText(TextFormField, 'Odometer in km'), findsOneWidget);
         expect(find.widgetWithText(TextFormField, 'Notes / Description (Optional)'), findsOneWidget);
 
         await tester.enterText(
-          find.widgetWithText(TextFormField, 'Expense Title *'),
+          find.widgetWithText(TextFormField, 'What was done (required)'),
           '2nd PMS Oil & CVT Service',
         );
         await tester.enterText(
-          find.widgetWithText(TextFormField, 'Amount (PHP) *'),
+          find.widgetWithText(TextFormField, 'Cost in PHP (required)'),
           '1200.00',
         );
         await tester.ensureVisible(
-          find.widgetWithText(TextFormField, 'Odometer at Service (km)'),
+          find.widgetWithText(TextFormField, 'Odometer in km'),
         );
         await tester.enterText(
-          find.widgetWithText(TextFormField, 'Odometer at Service (km)'),
+          find.widgetWithText(TextFormField, 'Odometer in km'),
           '1750',
         );
         await tester.ensureVisible(
@@ -256,8 +258,8 @@ void main() {
           'Replaced engine oil, gear oil, and cleaned CVT',
         );
 
-        await tester.ensureVisible(find.text('Save Expense'));
-        await tester.tap(find.text('Save Expense'));
+        await tester.ensureVisible(find.text('Save maintenance'));
+        await tester.tap(find.text('Save maintenance'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
 
@@ -327,11 +329,11 @@ void main() {
         await tester.pumpWidget(buildApp(const TasksScreen()));
         await tester.pumpAndSettle();
 
-        // Open Task Detail Sheet and tap Mark as Completed
-        await tester.tap(find.text('Next PMS (1729 km) - Honda ADV 160'));
+        // Open Task Detail Sheet and tap Mark as completed
+        await tester.tap(find.text('Next PMS'));
         await tester.pumpAndSettle();
 
-        await tester.tap(find.text('Mark as Completed'));
+        await tester.tap(find.text('Mark as completed'));
         await tester.pumpAndSettle();
 
         expect(find.text('Log Maintenance First?'), findsOneWidget);
@@ -452,8 +454,9 @@ void main() {
         await tester.pumpWidget(buildApp(const TasksScreen()));
         await tester.pumpAndSettle();
 
-        expect(find.text('Next PMS (1729 km) - Honda ADV 160'), findsOneWidget);
-        // Linked vehicle title badge is also hidden because the vehicle was soft-deleted
+        expect(find.text('Next PMS'), findsOneWidget);
+        expect(find.text('At 1,729 km'), findsOneWidget);
+        // Linked vehicle title is also hidden because the vehicle was soft-deleted
         expect(find.text('Honda ADV 160'), findsNothing);
 
         await tester.tap(find.byIcon(Icons.radio_button_unchecked).first);
