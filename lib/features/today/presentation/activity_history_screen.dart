@@ -277,7 +277,7 @@ class _ActivityHistoryScreenState extends ConsumerState<ActivityHistoryScreen> {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 10),
           child: _ActivitySearchField(
             controller: _searchController,
             hasQuery: _searchQuery.isNotEmpty,
@@ -290,17 +290,20 @@ class _ActivityHistoryScreenState extends ConsumerState<ActivityHistoryScreen> {
           counts: counts,
           onSelected: _selectFilter,
         ),
-        const SizedBox(height: 8),
-        _ActivityDateRangeChipBar(
-          selectedDateRange: _selectedDateRange,
-          referenceDate: effectiveNow,
-          onSelectPreset: (preset) {
-            if (preset == DateRangePreset.custom) {
-              _pickCustomDateRange(effectiveNow);
-            } else {
-              _selectDateRange(DateRangeFilter.preset(preset));
-            }
-          },
+        const SizedBox(height: 10),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: _ActivityDateRangeDropdown(
+            selectedDateRange: _selectedDateRange,
+            referenceDate: effectiveNow,
+            onSelectPreset: (preset) {
+              if (preset == DateRangePreset.custom) {
+                _pickCustomDateRange(effectiveNow);
+              } else {
+                _selectDateRange(DateRangeFilter.preset(preset));
+              }
+            },
+          ),
         ),
         const SizedBox(height: 8),
         Expanded(
@@ -358,17 +361,8 @@ class _ActivityHistoryScreenState extends ConsumerState<ActivityHistoryScreen> {
           const SizedBox(height: 16),
         ],
         for (var i = 0; i < sections.length; i++) ...[
-          if (i > 0) const SizedBox(height: 18),
-          _DateSectionHeader(
-            label: sections[i].label,
-            itemCount: sections[i].entries.length,
-            totalsByCurrency: sections[i].totalsByCurrency,
-          ),
-          const SizedBox(height: 8),
-          for (var j = 0; j < sections[i].entries.length; j++) ...[
-            if (j > 0) const SizedBox(height: 8),
-            _ActivityEntryCard(entry: sections[i].entries[j]),
-          ],
+          if (i > 0) const SizedBox(height: 14),
+          _DateSectionCard(section: sections[i]),
         ],
       ],
     );
@@ -413,53 +407,40 @@ class _ActivityHistoryScreenState extends ConsumerState<ActivityHistoryScreen> {
 
   _ActivityHistoryEntry _mapExpenseEntry(BuildContext context, RecordWithExpense item) {
     final expense = item.expense;
-    final String sourceBadge;
-    final IconData icon;
+    final String categoryLabel;
 
     if (expense.linkedBillRecordId != null) {
-      sourceBadge = 'Bill Payment';
-      icon = Icons.receipt_long;
+      categoryLabel = 'Bill Payment';
     } else if (expense.expenseCategory == ExpenseCategory.maintenance.value ||
         expense.linkedAssetRecordId != null) {
-      sourceBadge = 'Maintenance';
-      icon = Icons.build_outlined;
+      categoryLabel = 'Maintenance';
     } else {
-      sourceBadge = ExpenseCategory.fromString(expense.expenseCategory).label;
-      icon = Icons.payments_outlined;
+      categoryLabel = ExpenseCategory.fromString(expense.expenseCategory).label;
     }
 
-    final subtitleParts = <String>[
-      if (item.linkedBillTitle != null && item.linkedBillTitle!.trim().isNotEmpty)
-        item.linkedBillTitle!.trim(),
-      if (item.linkedAssetTitle != null && item.linkedAssetTitle!.trim().isNotEmpty)
-        item.linkedAssetTitle!.trim(),
-      if (expense.paymentMethod != null && expense.paymentMethod!.trim().isNotEmpty)
-        expense.paymentMethod!.trim(),
-      _formatShortDate(expense.transactionDate),
-    ];
-
     final formattedAmount = expense.formattedAmount;
+    final paymentLabel = _formatPaymentMethod(expense.paymentMethod);
 
     return _ActivityHistoryEntry(
       id: 'expense_${item.record.id}',
       category: ActivityHistoryFilter.transactions,
       title: item.record.title,
-      subtitle: subtitleParts.join(' • '),
-      sourceBadge: sourceBadge,
+      categoryLabel: categoryLabel,
+      trailingMeta: paymentLabel,
       amountText: formattedAmount,
       amountMinor: expense.amountMinor,
       currencyCode: expense.currencyCode,
       eventDate: expense.transactionDate,
-      icon: icon,
       searchableText: _buildSearchableText([
         item.record.title,
         item.record.description,
-        sourceBadge,
+        categoryLabel,
         ExpenseCategory.fromString(expense.expenseCategory).label,
         expense.expenseCategory,
         item.linkedBillTitle,
         item.linkedAssetTitle,
         expense.paymentMethod,
+        paymentLabel,
         formattedAmount,
       ]),
       onTap: () => _openDetailSheet(context, ExpenseDetailSheet(item: item)),
@@ -474,21 +455,19 @@ class _ActivityHistoryScreenState extends ConsumerState<ActivityHistoryScreen> {
     final bill = item.bill;
     final isPastDue = bill.isPastDueAt(effectiveNow);
     final statusLabel = isPastDue ? 'Overdue' : bill.paymentStatusEnum.label;
-    final subtitleParts = <String>[
-      statusLabel,
-      if (bill.dueDate != null) 'Due ${_formatShortDate(bill.dueDate!)}',
-    ];
+    final categoryLabel = bill.dueDate != null
+        ? 'Bill · Due ${_formatMonthDay(bill.dueDate!)}'
+        : bill.utilityTypeEnum.label;
     final formattedAmount = bill.formattedAmountDue;
 
     return _ActivityHistoryEntry(
       id: 'bill_${item.record.id}',
       category: ActivityHistoryFilter.bills,
       title: item.record.title,
-      subtitle: subtitleParts.join(' • '),
-      sourceBadge: 'Bill',
+      categoryLabel: categoryLabel,
+      trailingMeta: statusLabel,
       amountText: formattedAmount,
       eventDate: bill.paidAt ?? item.record.updatedAt,
-      icon: bill.utilityTypeEnum.icon,
       searchableText: _buildSearchableText([
         item.record.title,
         item.record.description,
@@ -506,21 +485,18 @@ class _ActivityHistoryScreenState extends ConsumerState<ActivityHistoryScreen> {
     final task = item.task;
     final statusLabel = _taskStatusLabel(TaskStatus.fromString(task.status));
     final priorityLabel = TaskPriority.fromString(task.priority).label;
-    final subtitleParts = <String>[
-      statusLabel,
-      '$priorityLabel priority',
-      if (item.linkedAssetTitle != null && item.linkedAssetTitle!.trim().isNotEmpty)
-        item.linkedAssetTitle!.trim(),
-    ];
+    final categoryLabel =
+        (item.linkedAssetTitle != null && item.linkedAssetTitle!.trim().isNotEmpty)
+            ? item.linkedAssetTitle!.trim()
+            : '$priorityLabel priority';
 
     return _ActivityHistoryEntry(
       id: 'task_${item.record.id}',
       category: ActivityHistoryFilter.tasks,
       title: item.record.title,
-      subtitle: subtitleParts.join(' • '),
-      sourceBadge: 'Task',
+      categoryLabel: categoryLabel,
+      trailingMeta: statusLabel,
       eventDate: task.completedAt ?? item.record.updatedAt,
-      icon: task.isCompleted ? Icons.check_circle_outline : Icons.checklist_outlined,
       searchableText: _buildSearchableText([
         item.record.title,
         item.record.description,
@@ -539,7 +515,7 @@ class _ActivityHistoryScreenState extends ConsumerState<ActivityHistoryScreen> {
       if (asset?.brand != null && asset!.brand!.trim().isNotEmpty) asset.brand!.trim(),
       if (asset?.model != null && asset!.model!.trim().isNotEmpty) asset.model!.trim(),
     ];
-    final subtitle = identityParts.isNotEmpty
+    final categoryLabel = identityParts.isNotEmpty
         ? identityParts.join(' ')
         : (asset?.locationDescription?.trim().isNotEmpty == true
             ? asset!.locationDescription!.trim()
@@ -549,10 +525,9 @@ class _ActivityHistoryScreenState extends ConsumerState<ActivityHistoryScreen> {
       id: 'asset_${item.record.id}',
       category: ActivityHistoryFilter.assets,
       title: item.record.title,
-      subtitle: subtitle,
-      sourceBadge: 'Asset',
+      categoryLabel: categoryLabel,
+      trailingMeta: 'Asset',
       eventDate: item.record.updatedAt,
-      icon: Icons.inventory_2_outlined,
       searchableText: _buildSearchableText([
         item.record.title,
         item.record.description,
@@ -569,19 +544,14 @@ class _ActivityHistoryScreenState extends ConsumerState<ActivityHistoryScreen> {
   _ActivityHistoryEntry _mapDocumentEntry(BuildContext context, RecordWithDocument item) {
     final doc = item.document;
     final typeLabel = DocumentType.fromString(doc.documentType).label;
-    final subtitleParts = <String>[
-      typeLabel,
-      if (doc.fileName.trim().isNotEmpty) doc.fileName.trim(),
-    ];
 
     return _ActivityHistoryEntry(
       id: 'document_${item.record.id}',
       category: ActivityHistoryFilter.documents,
       title: item.record.title,
-      subtitle: subtitleParts.join(' • '),
-      sourceBadge: 'Document',
+      categoryLabel: typeLabel,
+      trailingMeta: 'Document',
       eventDate: item.record.updatedAt,
-      icon: Icons.description_outlined,
       searchableText: _buildSearchableText([
         item.record.title,
         item.record.description,
@@ -621,33 +591,107 @@ class _ActivityHistoryScreenState extends ConsumerState<ActivityHistoryScreen> {
   ) {
     final sections = <_DateSection>[];
     for (final entry in sortedEntries) {
-      final label = _dateSectionLabel(entry.eventDate, referenceDate);
-      if (sections.isNotEmpty && sections.last.label == label) {
+      final resolved = _resolveDateSection(entry.eventDate, referenceDate);
+      if (sections.isNotEmpty && sections.last.label == resolved.label) {
         sections.last.entries.add(entry);
       } else {
-        sections.add(_DateSection(label: label, entries: [entry]));
+        sections.add(
+          _DateSection(
+            label: resolved.label,
+            kind: resolved.kind,
+            keySlug: resolved.keySlug,
+            entries: [entry],
+          ),
+        );
       }
     }
     return sections;
   }
 }
 
-String _dateSectionLabel(DateTime eventDate, DateTime referenceDate) {
+enum _DateSectionKind {
+  futureDated,
+  today,
+  yesterday,
+  thisWeek,
+  monthYear,
+}
+
+({String label, _DateSectionKind kind, String keySlug}) _resolveDateSection(
+  DateTime eventDate,
+  DateTime referenceDate,
+) {
   final refLocal = referenceDate.toLocal();
   final itemLocal = eventDate.toLocal();
   final refDay = DateTime.utc(refLocal.year, refLocal.month, refLocal.day);
   final itemDay = DateTime.utc(itemLocal.year, itemLocal.month, itemLocal.day);
   final daysAgo = refDay.difference(itemDay).inDays;
 
-  if (daysAgo == 0) return 'Today';
-  if (daysAgo == 1) return 'Yesterday';
-  if (daysAgo > 1 && daysAgo <= 7) return 'This Week';
-  return '${_monthsFull[itemLocal.month - 1]} ${itemLocal.year}';
+  if (daysAgo < 0) {
+    return (
+      label: 'Future dated',
+      kind: _DateSectionKind.futureDated,
+      keySlug: 'future_dated',
+    );
+  }
+  if (daysAgo == 0) {
+    return (
+      label: 'Today, ${_formatMonthDay(refLocal)}',
+      kind: _DateSectionKind.today,
+      keySlug: 'today',
+    );
+  }
+  if (daysAgo == 1) {
+    return (
+      label: 'Yesterday, ${_formatMonthDay(itemLocal)}',
+      kind: _DateSectionKind.yesterday,
+      keySlug: 'yesterday',
+    );
+  }
+  if (daysAgo > 1 && daysAgo <= 7) {
+    return (
+      label: 'This Week',
+      kind: _DateSectionKind.thisWeek,
+      keySlug: 'this_week',
+    );
+  }
+  final monthName = _monthsFull[itemLocal.month - 1];
+  return (
+    label: '$monthName ${itemLocal.year}',
+    kind: _DateSectionKind.monthYear,
+    keySlug: '${monthName.toLowerCase()}_${itemLocal.year}',
+  );
 }
 
-String _formatShortDate(DateTime date) {
+String _formatMonthDay(DateTime date) {
   final local = date.toLocal();
-  return '${_monthsShort[local.month - 1]} ${local.day}, ${local.year}';
+  return '${_monthsShort[local.month - 1]} ${local.day}';
+}
+
+String? _formatPaymentMethod(String? raw) {
+  final trimmed = raw?.trim();
+  if (trimmed == null || trimmed.isEmpty) return null;
+  final normalized = trimmed.replaceAll('_', ' ');
+  return normalized[0].toUpperCase() + normalized.substring(1);
+}
+
+String _dateRangePresetLabel(DateRangePreset preset) {
+  switch (preset) {
+    case DateRangePreset.allTime:
+      return 'All time';
+    case DateRangePreset.thisMonth:
+      return 'This month';
+    case DateRangePreset.lastMonth:
+      return 'Last month';
+    case DateRangePreset.last30Days:
+      return '30 days';
+    case DateRangePreset.last3Months:
+      return '3 months';
+    case DateRangePreset.thisYear:
+      return 'This year';
+    case DateRangePreset.custom:
+      return 'Custom range...';
+  }
 }
 
 String _taskStatusLabel(TaskStatus status) {
@@ -674,13 +718,12 @@ class _ActivityHistoryEntry {
   final String id;
   final ActivityHistoryFilter category;
   final String title;
-  final String subtitle;
-  final String sourceBadge;
+  final String categoryLabel;
+  final String? trailingMeta;
   final String? amountText;
   final int? amountMinor;
   final String? currencyCode;
   final DateTime eventDate;
-  final IconData icon;
   final String searchableText;
   final VoidCallback onTap;
 
@@ -688,13 +731,12 @@ class _ActivityHistoryEntry {
     required this.id,
     required this.category,
     required this.title,
-    required this.subtitle,
-    required this.sourceBadge,
+    required this.categoryLabel,
+    this.trailingMeta,
     this.amountText,
     this.amountMinor,
     this.currencyCode,
     required this.eventDate,
-    required this.icon,
     required this.searchableText,
     required this.onTap,
   });
@@ -702,12 +744,21 @@ class _ActivityHistoryEntry {
 
 class _DateSection {
   final String label;
+  final _DateSectionKind kind;
+  final String keySlug;
   final List<_ActivityHistoryEntry> entries;
 
   _DateSection({
     required this.label,
+    required this.kind,
+    required this.keySlug,
     required this.entries,
   });
+
+  bool get showDateInRowSubtitle =>
+      kind == _DateSectionKind.futureDated ||
+      kind == _DateSectionKind.thisWeek ||
+      kind == _DateSectionKind.monthYear;
 
   Map<String, int> get totalsByCurrency => _computeCurrencyTotals(entries);
 }
@@ -748,7 +799,7 @@ class _ActivitySearchField extends StatelessWidget {
       textInputAction: TextInputAction.search,
       style: AppTypography.bodyPrimary.copyWith(color: context.textPrimary),
       decoration: InputDecoration(
-        hintText: 'Search activity, amounts, categories...',
+        hintText: 'Search activity, amounts, categories',
         prefixIcon: Icon(Icons.search, color: context.textSecondary, size: 20),
         suffixIcon: hasQuery
             ? IconButton(
@@ -799,7 +850,7 @@ class _ActivityFilterChipBar extends StatelessWidget {
 
     return ChoiceChip(
       key: Key('activity_filter_${filter.name}'),
-      label: Text('${filter.label} ($count)'),
+      label: Text('${filter.label} $count'),
       selected: isSelected,
       showCheckmark: false,
       onSelected: (_) => onSelected(filter),
@@ -819,12 +870,12 @@ class _ActivityFilterChipBar extends StatelessWidget {
   }
 }
 
-class _ActivityDateRangeChipBar extends StatelessWidget {
+class _ActivityDateRangeDropdown extends StatelessWidget {
   final DateRangeFilter selectedDateRange;
   final DateTime referenceDate;
   final ValueChanged<DateRangePreset> onSelectPreset;
 
-  const _ActivityDateRangeChipBar({
+  const _ActivityDateRangeDropdown({
     required this.selectedDateRange,
     required this.referenceDate,
     required this.onSelectPreset,
@@ -840,49 +891,118 @@ class _ActivityDateRangeChipBar extends StatelessWidget {
     DateRangePreset.custom,
   ];
 
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      height: 36,
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 20),
-        child: Row(
-          children: [
-            for (var index = 0; index < _orderedPresets.length; index++) ...[
-              if (index > 0) const SizedBox(width: 6),
-              _buildChip(context, _orderedPresets[index]),
-            ],
-          ],
-        ),
+  String get _activeLabel {
+    if (selectedDateRange.preset == DateRangePreset.custom) {
+      return selectedDateRange.formatLabel(referenceDate);
+    }
+    return _dateRangePresetLabel(selectedDateRange.preset);
+  }
+
+  Future<void> _openDateRangeSheet(BuildContext context) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: context.surfaceCard,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
+      builder: (sheetContext) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(0, 12, 0, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: sheetContext.borderSubtle,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
+                  child: Text(
+                    'Date range',
+                    style: AppTypography.cardTitle.copyWith(
+                      color: sheetContext.textPrimary,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                for (final preset in _orderedPresets)
+                  ListTile(
+                    key: Key('activity_date_range_${preset.name}'),
+                    dense: true,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+                    title: Text(
+                      _dateRangePresetLabel(preset),
+                      style: AppTypography.bodyPrimary.copyWith(
+                        color: selectedDateRange.preset == preset
+                            ? sheetContext.brandAccent
+                            : sheetContext.textPrimary,
+                        fontWeight: selectedDateRange.preset == preset
+                            ? FontWeight.w600
+                            : FontWeight.w500,
+                      ),
+                    ),
+                    trailing: selectedDateRange.preset == preset
+                        ? Icon(Icons.check, color: sheetContext.brandAccent, size: 20)
+                        : null,
+                    onTap: () {
+                      Navigator.of(sheetContext).pop();
+                      onSelectPreset(preset);
+                    },
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
-  Widget _buildChip(BuildContext context, DateRangePreset preset) {
-    final isSelected = selectedDateRange.preset == preset;
-    final label = (preset == DateRangePreset.custom && isSelected)
-        ? selectedDateRange.formatLabel(referenceDate)
-        : preset.label;
-
-    return ChoiceChip(
-      key: Key('activity_date_range_${preset.name}'),
-      label: Text(label),
-      selected: isSelected,
-      showCheckmark: false,
-      visualDensity: VisualDensity.compact,
-      onSelected: (_) => onSelectPreset(preset),
-      backgroundColor: context.surfaceContainerLow,
-      selectedColor: context.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary,
-      side: BorderSide(
-        color: isSelected
-            ? (context.isDarkMode ? AppTheme.darkBrandPrimary : AppColors.brandPrimary)
-            : context.borderSubtle,
-      ),
-      shape: const StadiumBorder(),
-      labelStyle: AppTypography.caption.copyWith(
-        fontWeight: FontWeight.w600,
-        color: isSelected ? Colors.white : context.textSecondary,
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: context.surfaceCard,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        key: const Key('activity_date_range_dropdown'),
+        onTap: () => _openDateRangeSheet(context),
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: context.borderSubtle),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  _activeLabel,
+                  style: AppTypography.bodyPrimary.copyWith(
+                    color: context.textPrimary,
+                    fontWeight: FontWeight.w500,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Icon(
+                Icons.arrow_drop_down,
+                color: context.textSecondary,
+                size: 22,
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -900,93 +1020,74 @@ class _TransactionsSummaryCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final totalsByCurrency = _computeCurrencyTotals(transactions);
-
     final sortedCodes = totalsByCurrency.keys.toList()..sort();
     final countLabel =
         transactions.length == 1 ? '1 transaction' : '${transactions.length} transactions';
 
-    return Container(
+    return Padding(
       key: const Key('transactions_summary_card'),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: context.surfaceCard,
-        borderRadius: BorderRadius.circular(AppTheme.cardRadius),
-        border: Border.all(color: context.borderSubtle),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.baseline,
+        textBaseline: TextBaseline.alphabetic,
         children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: context.isDarkMode
-                      ? context.surfaceContainerLow
-                      : AppColors.brandAccentSage,
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(
-                  Icons.account_balance_wallet_outlined,
-                  color: context.brandAccent,
-                  size: 18,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Transaction Summary',
-                      style: AppTypography.cardTitle.copyWith(color: context.textPrimary),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    if (rangeLabel != null) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        rangeLabel!,
-                        key: const Key('transactions_summary_range_label'),
-                        style: AppTypography.caption.copyWith(color: context.textSecondary),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              Text(
-                countLabel,
-                style: AppTypography.caption.copyWith(color: context.textSecondary),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 12,
-            runSpacing: 8,
-            children: [
-              for (final code in sortedCodes)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: context.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: context.borderSubtle),
-                  ),
-                  child: Text(
-                    CurrencyFormatter.formatMinor(
-                      totalsByCurrency[code]!,
-                      currencyCode: code,
-                    ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (sortedCodes.length <= 1)
+                  Text(
+                    sortedCodes.isEmpty
+                        ? CurrencyFormatter.formatMinor(0)
+                        : CurrencyFormatter.formatMinor(
+                            totalsByCurrency[sortedCodes.first]!,
+                            currencyCode: sortedCodes.first,
+                          ),
                     style: AppTypography.cardTitle.copyWith(
-                      color: context.brandAccent,
+                      fontSize: 24,
                       fontWeight: FontWeight.w700,
+                      color: context.textPrimary,
                     ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  )
+                else
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 2,
+                    children: [
+                      for (final code in sortedCodes)
+                        Text(
+                          CurrencyFormatter.formatMinor(
+                            totalsByCurrency[code]!,
+                            currencyCode: code,
+                          ),
+                          style: AppTypography.cardTitle.copyWith(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w700,
+                            color: context.textPrimary,
+                          ),
+                        ),
+                    ],
                   ),
-                ),
-            ],
+                if (rangeLabel != null) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    rangeLabel!,
+                    key: const Key('transactions_summary_range_label'),
+                    style: AppTypography.caption.copyWith(color: context.textSecondary),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          Text(
+            countLabel,
+            style: AppTypography.caption.copyWith(color: context.textSecondary),
           ),
         ],
       ),
@@ -994,19 +1095,14 @@ class _TransactionsSummaryCard extends StatelessWidget {
   }
 }
 
-class _DateSectionHeader extends StatelessWidget {
-  final String label;
-  final int itemCount;
-  final Map<String, int> totalsByCurrency;
+class _DateSectionCard extends StatelessWidget {
+  final _DateSection section;
 
-  const _DateSectionHeader({
-    required this.label,
-    required this.itemCount,
-    this.totalsByCurrency = const {},
-  });
+  const _DateSectionCard({required this.section});
 
   @override
   Widget build(BuildContext context) {
+    final totalsByCurrency = section.totalsByCurrency;
     String? formattedTotals;
     if (totalsByCurrency.isNotEmpty) {
       final sortedCodes = totalsByCurrency.keys.toList()..sort();
@@ -1020,194 +1116,162 @@ class _DateSectionHeader extends StatelessWidget {
           .join(' · ');
     }
 
-    return Row(
-      key: Key('date_section_header_${label.toLowerCase().replaceAll(' ', '_')}'),
-      children: [
-        Flexible(
-          fit: FlexFit.tight,
-          child: Text(
-            label,
-            style: AppTypography.caption.copyWith(
-              color: context.textSecondary,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.4,
-            ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-        ),
-        const SizedBox(width: 12),
-        if (formattedTotals != null)
-          Flexible(
-            flex: 2,
+    final isFuture = section.kind == _DateSectionKind.futureDated;
+    final headerColor = isFuture
+        ? (context.isDarkMode ? AppColors.statusWarningStroke : AppColors.statusWarningText)
+        : context.textPrimary;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: context.surfaceCard,
+        borderRadius: BorderRadius.circular(AppTheme.cardRadius),
+        border: Border.all(color: context.borderSubtle),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
             child: Row(
-              mainAxisSize: MainAxisSize.min,
-              mainAxisAlignment: MainAxisAlignment.end,
+              key: Key('date_section_header_${section.keySlug}'),
               children: [
-                Flexible(
+                Expanded(
                   child: Text(
-                    formattedTotals,
-                    style: AppTypography.caption.copyWith(
-                      color: context.brandAccent,
+                    section.label,
+                    style: AppTypography.cardTitle.copyWith(
+                      fontSize: 14,
                       fontWeight: FontWeight.w700,
+                      color: headerColor,
                     ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.end,
                   ),
                 ),
-                Text(
-                  ' · $itemCount',
-                  style: AppTypography.caption.copyWith(
-                    color: context.textSecondary,
+                const SizedBox(width: 12),
+                Flexible(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerRight,
+                    child: Text(
+                      formattedTotals ?? '${section.entries.length}',
+                      style: AppTypography.caption.copyWith(
+                        color: formattedTotals != null
+                            ? context.textSecondary
+                            : context.textTertiary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      maxLines: 1,
+                    ),
                   ),
                 ),
               ],
             ),
-          )
-        else
-          Text(
-            '$itemCount',
-            style: AppTypography.caption.copyWith(color: context.textTertiary),
           ),
-      ],
+          Divider(height: 1, thickness: 1, color: context.borderSubtle),
+          for (var i = 0; i < section.entries.length; i++) ...[
+            if (i > 0)
+              Divider(
+                height: 1,
+                thickness: 1,
+                indent: 16,
+                endIndent: 16,
+                color: context.borderSubtle,
+              ),
+            _ActivityEntryRow(
+              entry: section.entries[i],
+              showDateInSubtitle: section.showDateInRowSubtitle,
+            ),
+          ],
+        ],
+      ),
     );
   }
 }
 
-class _ActivityEntryCard extends StatelessWidget {
+class _ActivityEntryRow extends StatelessWidget {
   final _ActivityHistoryEntry entry;
+  final bool showDateInSubtitle;
 
-  const _ActivityEntryCard({required this.entry});
+  const _ActivityEntryRow({
+    required this.entry,
+    required this.showDateInSubtitle,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final colors = _resolveCategoryColors(context, entry.category);
+    final subtitleText = showDateInSubtitle
+        ? '${entry.categoryLabel} · ${_formatMonthDay(entry.eventDate)}'
+        : entry.categoryLabel;
 
-    return Card(
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: entry.onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(9),
-                decoration: BoxDecoration(
-                  color: colors.badgeBg,
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(entry.icon, color: colors.iconColor, size: 20),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      entry.title,
-                      style: AppTypography.cardTitle.copyWith(
-                        fontSize: 15,
-                        color: context.textPrimary,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 4),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: context.surfaceContainerLow,
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: context.borderSubtle),
-                          ),
-                          child: Text(
-                            entry.sourceBadge,
-                            style: AppTypography.badge.copyWith(
-                              fontSize: 10,
-                              color: context.textSecondary,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        if (entry.subtitle.isNotEmpty)
-                          Text(
-                            entry.subtitle,
-                            style: AppTypography.caption.copyWith(
-                              color: context.textSecondary,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              if (entry.amountText != null) ...[
-                const SizedBox(width: 10),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 120),
+    return InkWell(
+      onTap: entry.onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
                   child: Text(
+                    entry.title,
+                    style: AppTypography.cardTitle.copyWith(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      color: context.textPrimary,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                if (entry.amountText != null) ...[
+                  const SizedBox(width: 12),
+                  Text(
                     entry.amountText!,
                     textAlign: TextAlign.end,
                     style: AppTypography.cardTitle.copyWith(
-                      fontSize: 14,
+                      fontSize: 15,
                       fontWeight: FontWeight.w700,
                       color: entry.category == ActivityHistoryFilter.transactions
                           ? context.brandAccent
                           : context.textPrimary,
                     ),
                     maxLines: 1,
+                  ),
+                ],
+              ],
+            ),
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    subtitleText,
+                    style: AppTypography.caption.copyWith(
+                      color: context.textSecondary,
+                    ),
+                    maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
+                if (entry.trailingMeta != null) ...[
+                  const SizedBox(width: 12),
+                  Text(
+                    entry.trailingMeta!,
+                    style: AppTypography.caption.copyWith(
+                      color: context.textSecondary,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
               ],
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
-  }
-
-  ({Color badgeBg, Color iconColor}) _resolveCategoryColors(
-    BuildContext context,
-    ActivityHistoryFilter category,
-  ) {
-    switch (category) {
-      case ActivityHistoryFilter.transactions:
-        return (
-          badgeBg: context.isDarkMode
-              ? context.surfaceContainerLow
-              : AppColors.statusWarningFill,
-          iconColor: context.isDarkMode
-              ? AppColors.statusWarningStroke
-              : AppColors.statusWarningText,
-        );
-      case ActivityHistoryFilter.bills:
-      case ActivityHistoryFilter.assets:
-        return (
-          badgeBg: context.isDarkMode
-              ? context.surfaceContainerLow
-              : AppColors.brandAccentSage,
-          iconColor: context.brandAccent,
-        );
-      case ActivityHistoryFilter.tasks:
-      case ActivityHistoryFilter.documents:
-      case ActivityHistoryFilter.all:
-        return (
-          badgeBg: context.surfaceContainerLow,
-          iconColor: context.textSecondary,
-        );
-    }
   }
 }
 
