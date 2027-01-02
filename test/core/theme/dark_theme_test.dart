@@ -954,21 +954,6 @@ void main() {
       final settingsIcon = tester.widget<Icon>(find.byIcon(Icons.settings_outlined));
       expect(settingsIcon.color, AppTheme.darkBrandSecondary);
 
-      // Sanctuary badge ('On-device')
-      final sanctuaryIcon = tester.widget<Icon>(find.byIcon(Icons.shield_outlined));
-      expect(sanctuaryIcon.color, AppTheme.darkBrandSecondary);
-
-      final sanctuaryText = tester.widget<Text>(find.text('On-device'));
-      expect(sanctuaryText.style?.color, AppTheme.darkBrandSecondary);
-
-      final sanctuaryContainer = tester.widget<Container>(find.ancestor(
-        of: find.text('On-device'),
-        matching: find.byType(Container),
-      ).first);
-      final sanctuaryDec = sanctuaryContainer.decoration as BoxDecoration;
-      expect(sanctuaryDec.color, AppTheme.darkSurfaceCard);
-      expect((sanctuaryDec.border as Border).top.color, AppTheme.darkBorderSubtle);
-
       // Hero reassurance card
       final allCaughtUpIcon = tester.widget<Icon>(find.byIcon(Icons.check_circle_outline));
       expect(allCaughtUpIcon.color, AppTheme.darkBrandSecondary);

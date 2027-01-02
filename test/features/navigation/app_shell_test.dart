@@ -20,6 +20,7 @@ import 'package:domora/features/vault/data/document_repository_impl.dart';
 import 'package:domora/features/expenses/data/expense_repository_impl.dart';
 import 'package:domora/features/bills/data/bill_repository_impl.dart';
 import 'package:domora/features/backup/data/backup_repository_impl.dart';
+import 'package:domora/features/backup/presentation/backup_sheet.dart';
 import 'package:domora/features/workspaces/data/workspace_repository_impl.dart';
 
 void main() {
@@ -66,7 +67,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Quick add'), findsOneWidget);
       expect(find.text('Next 30 days'), findsOneWidget);
-      expect(find.text('On-device'), findsOneWidget);
+      expect(find.byIcon(Icons.settings_outlined), findsOneWidget);
 
       // Tap Vault tab
       await tester.tap(find.text('Vault'));
@@ -727,17 +728,26 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     });
 
-    testWidgets('Tapping Sanctuary badge opens Sanctuary Archival sheet, offers encrypted export and rejects invalid legacy data', (WidgetTester tester) async {
-      await tester.pumpWidget(buildTestWidget());
-      await tester.pumpAndSettle();
-
-      // Navigate to Today screen
-      await tester.tap(find.text('Today'));
-      await tester.pumpAndSettle();
-
-      // Tap Sanctuary badge
-      expect(find.text('On-device'), findsOneWidget);
-      await tester.tap(find.text('On-device'));
+    testWidgets('Sanctuary Archival sheet offers encrypted export and rejects invalid legacy data', (WidgetTester tester) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(inMemoryDb),
+            workspaceRepositoryProvider.overrideWithValue(WorkspaceRepositoryImpl(inMemoryDb)),
+            categoryRepositoryProvider.overrideWithValue(CategoryRepositoryImpl(inMemoryDb)),
+            recordRepositoryProvider.overrideWithValue(RecordRepositoryImpl(inMemoryDb)),
+            taskRepositoryProvider.overrideWithValue(TaskRepositoryImpl(inMemoryDb)),
+            documentRepositoryProvider.overrideWithValue(DocumentRepositoryImpl(inMemoryDb)),
+            expenseRepositoryProvider.overrideWithValue(ExpenseRepositoryImpl(inMemoryDb)),
+            billRepositoryProvider.overrideWithValue(BillRepositoryImpl(inMemoryDb)),
+            backupRepositoryProvider.overrideWithValue(BackupRepositoryImpl(inMemoryDb)),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const Scaffold(body: BackupSheet()),
+          ),
+        ),
+      );
       await tester.pumpAndSettle();
 
       // Sanctuary Archival bottom sheet is displayed

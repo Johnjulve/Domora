@@ -7,7 +7,6 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/utils/currency_formatter.dart';
-import '../../backup/presentation/backup_sheet.dart';
 import '../../bills/domain/bill_item.dart';
 import '../../bills/presentation/add_bill_sheet.dart';
 import '../../bills/presentation/bill_detail_sheet.dart';
@@ -168,8 +167,6 @@ class _TodayTopHeader extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 8),
-        const _SanctuaryBadge(),
-        const SizedBox(width: 8),
         Container(
           width: 44,
           height: 44,
@@ -200,57 +197,6 @@ class _TodayTopHeader extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-}
-
-class _SanctuaryBadge extends StatelessWidget {
-  const _SanctuaryBadge();
-
-  @override
-  Widget build(BuildContext context) {
-    return Tooltip(
-      message: 'Sanctuary Archival & Backup',
-      child: Container(
-        height: 32,
-        decoration: BoxDecoration(
-          color: context.surfaceCard,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: context.borderSubtle),
-        ),
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(999),
-            onTap: () {
-              showModalBottomSheet<void>(
-                context: context,
-                isScrollControlled: true,
-                backgroundColor: Colors.transparent,
-                builder: (_) => const BackupSheet(),
-              );
-            },
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.shield_outlined, size: 14, color: context.brandAccent),
-                  const SizedBox(width: 6),
-                  Text(
-                    'On-device',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: context.brandAccent,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
     );
   }
 }
@@ -612,28 +558,15 @@ class _SummaryCardsSection extends ConsumerWidget {
                         ),
                       ),
                     ),
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Flexible(
-                          child: Text(
-                            'Total spent',
-                            style: TextStyle(
-                              fontSize: 13,
-                              height: 18 / 13,
-                              color: context.textSecondary,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        Icon(
-                          Icons.bar_chart_rounded,
-                          size: 15,
-                          color: context.textSecondary,
-                        ),
-                      ],
+                    Text(
+                      'Total spent',
+                      style: TextStyle(
+                        fontSize: 13,
+                        height: 18 / 13,
+                        color: context.textSecondary,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ],
                 ),

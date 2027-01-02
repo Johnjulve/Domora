@@ -35,7 +35,7 @@ void main() {
   }
 
   testWidgets(
-    'TodayScreen displays unified Next 30 days card, maintenance caption, Recent records card, and analytics cue',
+    'TodayScreen displays clean header, clean Total spent KPI card, unified Next 30 days card, maintenance caption, and Recent records card',
     (tester) async {
       tester.view.physicalSize = const Size(540, 1400);
       tester.view.devicePixelRatio = 1.0;
@@ -183,14 +183,16 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // 1. Top Total spent KPI card has analytics cue icon
+      // 1. Clean top header (no On-device pill, single Settings button) and clean Total spent KPI card
+      expect(find.text('On-device'), findsNothing);
+      expect(find.byIcon(Icons.settings_outlined), findsOneWidget);
       expect(find.text('Total spent'), findsOneWidget);
       expect(
         find.descendant(
           of: find.byKey(const Key('today_spent_summary_card')),
           matching: find.byIcon(Icons.bar_chart_rounded),
         ),
-        findsOneWidget,
+        findsNothing,
       );
 
       // 2. Unified Next 30 days card with summary header, clean due lines, and Pay buttons
