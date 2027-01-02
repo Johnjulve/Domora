@@ -7,6 +7,7 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/theme/app_typography.dart';
 import '../../../../core/utils/currency_formatter.dart';
+import '../../../../core/widgets/sanctuary_confirm_dialog.dart';
 import '../../../bills/domain/bill_item.dart';
 import '../../../expenses/presentation/add_expense_sheet.dart';
 import '../../../expenses/presentation/expense_detail_sheet.dart';
@@ -27,11 +28,32 @@ String _formatWholeNumber(int value) {
   return s.replaceAll(_wholeThousandsPattern, ',');
 }
 
+const _assetMonthAbbr = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
 String _formatDate(DateTime d) {
   final monthStr = d.month.toString().padLeft(2, '0');
   final dayStr = d.day.toString().padLeft(2, '0');
   return '${d.year}-$monthStr-$dayStr';
 }
+
+String _formatReadableDate(DateTime d) =>
+    '${_assetMonthAbbr[d.month - 1]} ${d.day}, ${d.year}';
+
+String _formatShortMonthDay(DateTime d) =>
+    '${_assetMonthAbbr[d.month - 1]} ${d.day}';
 
 class AssetDetailSheet extends ConsumerStatefulWidget {
   final RecordWithAsset item;
@@ -131,6 +153,27 @@ class _AssetDetailSheetState extends ConsumerState<AssetDetailSheet> {
     final customFieldsAsync = ref.watch(recordCustomFieldsProvider(record.id));
     final customFields = customFieldsAsync.value ?? currentItem.customFields;
 
+    final hasPmsConfig = asset?.nextPmsOdometerTarget != null ||
+        asset?.nextPmsDueDate != null ||
+        asset?.pmsDistanceIntervalKm != null ||
+        asset?.pmsTimeIntervalMonths != null;
+
+    final subtitleParts = <String>[
+      if (asset?.brand != null && asset!.brand!.trim().isNotEmpty)
+        if (asset.model != null && asset.model!.trim().isNotEmpty)
+          '${asset.brand!.trim()} ${asset.model!.trim()}'
+        else
+          asset.brand!.trim()
+      else if (asset?.model != null && asset!.model!.trim().isNotEmpty)
+        asset.model!.trim(),
+      if (categoryName != null && categoryName.trim().isNotEmpty) categoryName.trim(),
+      if (asset?.condition != null && asset!.condition!.trim().isNotEmpty)
+        asset.condition!.toLowerCase().contains('condition')
+            ? asset.condition!.trim()
+            : '${asset.condition!.trim()} condition',
+    ];
+    final subtitleText = subtitleParts.join(' · ');
+
     return Container(
       decoration: BoxDecoration(
         color: sheetBg,
@@ -149,19 +192,39 @@ class _AssetDetailSheetState extends ConsumerState<AssetDetailSheet> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Expanded(
-                    child: Text(
-                      record.title,
-                      style: AppTypography.pageHeader.copyWith(fontSize: 22),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          record.title,
+                          style: AppTypography.pageHeader.copyWith(
+                            fontSize: 22,
+                            fontWeight: FontWeight.w700,
+                            color: context.textPrimary,
+                          ),
+                        ),
+                        if (subtitleText.isNotEmpty) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            subtitleText,
+                            style: AppTypography.bodySecondary.copyWith(
+                              color: context.textSecondary,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                      ],
                     ),
                   ),
                   if (record.recordType == 'asset')
                     IconButton(
                       key: const Key('edit_asset_button'),
                       tooltip: 'Edit Record',
-                      icon: const Icon(Icons.edit_outlined),
+                      icon: Icon(Icons.edit_outlined, color: context.textSecondary),
                       onPressed: !customFieldsAsync.hasValue
                           ? null
                           : () => _openEditSheet(
@@ -172,11 +235,26 @@ class _AssetDetailSheetState extends ConsumerState<AssetDetailSheet> {
                               ),
                     ),
                   IconButton(
-                    icon: const Icon(Icons.close),
+                    icon: Icon(Icons.close, color: context.textSecondary),
                     onPressed: () => Navigator.of(context).pop(),
                   ),
                 ],
               ),
+              if (hasPmsConfig && asset != null) ...[
+                const SizedBox(height: 16),
+                _buildNextPmsHeroCard(context, asset),
+              ],
+              if (asset?.odometerReading != null ||
+                  asset?.pmsDistanceIntervalKm != null ||
+                  hasMaintenanceCosts ||
+                  hasLinkedExpenses) ...[
+                const SizedBox(height: 16),
+                _AssetServiceHistorySection(
+                  assetRecordId: record.id,
+                  currency: currency,
+                  maintenanceTotalsByCurrency: maintenanceTotalsByCurrency,
+                ),
+              ],
               const SizedBox(height: 16),
               Card(
                 child: Padding(
@@ -208,14 +286,16 @@ class _AssetDetailSheetState extends ConsumerState<AssetDetailSheet> {
                         const Divider(),
                         _buildDetailRow('Location', asset!.locationDescription!),
                       ],
-                      if (asset?.odometerReading != null) ...[
+                      if (!hasPmsConfig && asset?.odometerReading != null) ...[
                         const Divider(),
                         _buildDetailRow(
                           'Latest Odometer',
                           '${_formatWholeNumber(asset!.odometerReading!)} km',
                         ),
                       ],
-                      if (asset?.pmsDistanceIntervalKm != null || asset?.pmsTimeIntervalMonths != null) ...[
+                      if (!hasPmsConfig &&
+                          (asset?.pmsDistanceIntervalKm != null ||
+                              asset?.pmsTimeIntervalMonths != null)) ...[
                         const Divider(),
                         _buildDetailRow(
                           'PMS Interval Limits',
@@ -225,7 +305,9 @@ class _AssetDetailSheetState extends ConsumerState<AssetDetailSheet> {
                           ),
                         ),
                       ],
-                      if (asset?.nextPmsOdometerTarget != null || asset?.nextPmsDueDate != null) ...[
+                      if (!hasPmsConfig &&
+                          (asset?.nextPmsOdometerTarget != null ||
+                              asset?.nextPmsDueDate != null)) ...[
                         const Divider(),
                         _buildDetailRow(
                           'Next Target PMS',
@@ -299,65 +381,256 @@ class _AssetDetailSheetState extends ConsumerState<AssetDetailSheet> {
                   ),
                 ),
               ),
-              if (asset?.odometerReading != null ||
-                  asset?.pmsDistanceIntervalKm != null ||
-                  hasMaintenanceCosts ||
-                  hasLinkedExpenses) ...[
-                const SizedBox(height: 16),
-                _AssetServiceHistorySection(assetRecordId: record.id, currency: currency),
-              ],
               const SizedBox(height: 16),
               _AssetLinkedDocumentsSection(currentItem: currentItem),
               const SizedBox(height: 16),
-              Row(
-                children: [
-                  Expanded(
-                    child: FilledButton.tonalIcon(
-                      onPressed: () {
-                        showModalBottomSheet<void>(
-                          context: context,
-                          isScrollControlled: true,
-                          isDismissible: false,
-                          enableDrag: false,
-                          builder: (_) => AddExpenseSheet(
-                            initialAssetRecordId: record.id,
-                            prioritizeAssetLink: true,
-                          ),
-                        );
-                      },
-                      icon: const Icon(Icons.receipt_long_outlined, size: 18),
-                      label: const Text('Log Maintenance / Expense'),
+              SizedBox(
+                height: 50,
+                child: FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: Theme.of(context).colorScheme.primary,
+                    foregroundColor: Theme.of(context).colorScheme.onPrimary,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  ),
+                  onPressed: () {
+                    showModalBottomSheet<void>(
+                      context: context,
+                      isScrollControlled: true,
+                      isDismissible: false,
+                      enableDrag: false,
+                      builder: (_) => AddExpenseSheet(
+                        initialAssetRecordId: record.id,
+                        prioritizeAssetLink: true,
+                      ),
+                    );
+                  },
+                  child: const Text(
+                    'Log maintenance or expense',
+                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                height: 48,
+                child: FilledButton.tonal(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: context.surfaceContainerLow,
+                    foregroundColor: context.textPrimary,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      side: BorderSide(color: context.borderSubtle),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  IconButton.filledTonal(
-                    tooltip: 'Attach Vault Document',
-                    onPressed: () {
-                      showModalBottomSheet<void>(
-                        context: context,
-                        isScrollControlled: true,
-                        isDismissible: false,
-                        enableDrag: false,
-                        builder: (_) => AddDocumentSheet(initialAssetRecordId: record.id),
-                      );
-                    },
-                    icon: const Icon(Icons.note_add_outlined, size: 20),
+                  onPressed: () {
+                    showModalBottomSheet<void>(
+                      context: context,
+                      isScrollControlled: true,
+                      isDismissible: false,
+                      enableDrag: false,
+                      builder: (_) => AddDocumentSheet(initialAssetRecordId: record.id),
+                    );
+                  },
+                  child: const Text(
+                    'Add document',
+                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
                   ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: AppColors.statusDangerText,
-                  side: const BorderSide(color: AppColors.statusDangerStroke),
                 ),
-                onPressed: _isPreparingDelete ? null : () => _confirmSoftDelete(record),
-                icon: const Icon(Icons.delete_outline),
-                label: const Text('Move to Trash'),
+              ),
+              const SizedBox(height: 8),
+              Center(
+                child: TextButton(
+                  style: TextButton.styleFrom(
+                    foregroundColor: context.isDarkMode
+                        ? AppColors.statusDangerStroke
+                        : AppColors.statusDangerText,
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                  ),
+                  onPressed: _isPreparingDelete ? null : () => _confirmSoftDelete(record),
+                  child: const Text(
+                    'Move to Trash',
+                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                  ),
+                ),
               ),
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildNextPmsHeroCard(BuildContext context, Asset asset) {
+    final odo = asset.odometerReading;
+    final targetOdo = asset.nextPmsOdometerTarget;
+    final intervalKm = asset.pmsDistanceIntervalKm;
+    final dueDate = asset.nextPmsDueDate;
+
+    int? remainingKm;
+    if (targetOdo != null && odo != null) {
+      remainingKm = targetOdo - odo;
+    }
+
+    double? progress;
+    if (targetOdo != null && odo != null && intervalKm != null && intervalKm > 0) {
+      final lastServiceOdo = targetOdo - intervalKm;
+      progress = ((odo - lastServiceOdo) / intervalKm).clamp(0.0, 1.0);
+    }
+
+    String headlineText;
+    bool isOverdueKm = false;
+    if (remainingKm != null) {
+      if (remainingKm < 0) {
+        isOverdueKm = true;
+        headlineText = 'Overdue by ${_formatWholeNumber(-remainingKm)} km';
+      } else if (remainingKm == 0) {
+        headlineText = 'Due now';
+      } else {
+        headlineText = '${_formatWholeNumber(remainingKm)} km left';
+      }
+    } else if (targetOdo != null) {
+      headlineText = 'Target ${_formatWholeNumber(targetOdo)} km';
+    } else if (dueDate != null) {
+      headlineText = _formatReadableDate(dueDate);
+    } else {
+      headlineText = _formatPmsInterval(intervalKm, asset.pmsTimeIntervalMonths);
+    }
+
+    String? relativeDateLabel;
+    bool isOverdueDate = false;
+    if (dueDate != null) {
+      final now = DateTime.now();
+      final todayUtc = DateTime.utc(now.year, now.month, now.day);
+      final dueUtc = DateTime.utc(dueDate.year, dueDate.month, dueDate.day);
+      final delta = dueUtc.difference(todayUtc).inDays;
+      if (delta < 0) {
+        isOverdueDate = true;
+        relativeDateLabel = 'Overdue by ${-delta} ${-delta == 1 ? 'day' : 'days'}';
+      } else if (delta == 0) {
+        relativeDateLabel = 'Due today';
+      } else {
+        relativeDateLabel = 'In $delta ${delta == 1 ? 'day' : 'days'}';
+      }
+    }
+
+    final dangerColor =
+        context.isDarkMode ? AppColors.statusDangerStroke : AppColors.statusDangerText;
+    final warningColor =
+        context.isDarkMode ? AppColors.statusWarningStroke : AppColors.statusWarningText;
+    final intervalSummary = _formatPmsInterval(intervalKm, asset.pmsTimeIntervalMonths);
+
+    return Container(
+      key: const Key('asset_next_pms_hero_card'),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: context.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: context.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Next PMS',
+                      style: AppTypography.caption.copyWith(color: context.textSecondary),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      headlineText,
+                      style: AppTypography.pageHeader.copyWith(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w700,
+                        color: isOverdueKm ? dangerColor : context.textPrimary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (dueDate != null) ...[
+                const SizedBox(width: 12),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(
+                      _formatShortMonthDay(dueDate),
+                      style: AppTypography.cardTitle.copyWith(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        color: context.textPrimary,
+                      ),
+                    ),
+                    if (relativeDateLabel != null) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        relativeDateLabel,
+                        style: AppTypography.caption.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: isOverdueDate ? dangerColor : warningColor,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+            ],
+          ),
+          if (progress != null) ...[
+            const SizedBox(height: 12),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                value: progress,
+                minHeight: 6,
+                backgroundColor: context.borderSubtle,
+                valueColor: AlwaysStoppedAnimation<Color>(
+                  isOverdueKm ? dangerColor : context.brandAccent,
+                ),
+              ),
+            ),
+          ],
+          if (odo != null || targetOdo != null) ...[
+            const SizedBox(height: 8),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                if (odo != null)
+                  Flexible(
+                    child: Text(
+                      'Odometer ${_formatWholeNumber(odo)} km',
+                      style: AppTypography.caption.copyWith(color: context.textSecondary),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                if (odo != null && targetOdo != null) const SizedBox(width: 8),
+                if (targetOdo != null)
+                  Flexible(
+                    child: Text(
+                      'Target ${_formatWholeNumber(targetOdo)} km',
+                      style: AppTypography.caption.copyWith(color: context.textSecondary),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.end,
+                    ),
+                  ),
+              ],
+            ),
+          ],
+          if (intervalSummary.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Every $intervalSummary',
+              style: AppTypography.caption.copyWith(color: context.textTertiary),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -477,20 +750,75 @@ class _AssetDetailSheetState extends ConsumerState<AssetDetailSheet> {
       await showDialog<void>(
         context: context,
         builder: (ctx) => StatefulBuilder(
-          builder: (ctx, setDialogState) => AlertDialog(
-            backgroundColor: Theme.of(ctx).dialogTheme.backgroundColor ?? Theme.of(ctx).cardColor,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(AppTheme.sheetRadius),
-              side: BorderSide(color: Theme.of(ctx).colorScheme.outline),
-            ),
-            title: const Text('Move to Trash?', style: AppTypography.cardTitle),
+          builder: (ctx, setDialogState) => SanctuaryConfirmDialog(
+            title: 'Move to Trash?',
+            cancelLabel: 'Cancel',
+            confirmLabel: 'Move to Trash',
+            onCancel: isConfirming ? null : () => Navigator.of(ctx).pop(),
+            onConfirm: isConfirming
+                ? null
+                : () async {
+                    if (isConfirming) return;
+                    setDialogState(() => isConfirming = true);
+                    Navigator.of(ctx).pop(); // Close dialog
+                    if (mounted && Navigator.of(context).canPop()) {
+                      Navigator.of(context).pop(); // Close detail sheet
+                    }
+
+                    try {
+                      final shouldCancelTasks =
+                          cancelTasks && linkedPendingTasks.isNotEmpty;
+                      await recordRepo.softDeleteRecord(
+                        record.id,
+                        cancelLinkedPendingTasks: shouldCancelTasks,
+                        pauseLinkedAutoLogBills: pauseBills && linkedAutoLogBills.isNotEmpty,
+                      );
+                      if (record.recordType == 'task') {
+                        await cancelTaskDueReminders(
+                          notifications: notifications,
+                          taskRecordIds: [record.id],
+                        );
+                      }
+                      if (shouldCancelTasks) {
+                        await cancelTaskDueReminders(
+                          notifications: notifications,
+                          taskRecordIds: linkedPendingTasks.map((t) => t.record.id),
+                        );
+                      }
+
+                      container.invalidate(activeRecordsStreamProvider);
+                      container.invalidate(dashboardRecordsStreamProvider);
+                      container.invalidate(activeAssetsStreamProvider);
+                      container.invalidate(activeTasksStreamProvider);
+                      container.invalidate(dashboardTasksStreamProvider);
+                      container.invalidate(activeBillsStreamProvider);
+                      container.invalidate(dashboardBillsStreamProvider);
+                      container.invalidate(upcomingBillsStreamProvider);
+                      container.invalidate(workspaceTotalUnpaidBillsProvider);
+                      container.invalidate(workspaceTotalUnpaidBillsByCurrencyProvider);
+
+                      messenger?.showSnackBar(
+                        SnackBar(
+                          content: Text('Moved "${record.title}" to trash'),
+                          backgroundColor: AppColors.brandPrimary,
+                        ),
+                      );
+                    } catch (e) {
+                      messenger?.showSnackBar(
+                        SnackBar(
+                          content: Text('Failed to delete record: $e'),
+                          backgroundColor: AppColors.statusDangerStroke,
+                        ),
+                      );
+                    }
+                  },
             content: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
                   'Are you sure you want to move "${record.title}" to Trash? You can restore or permanently delete it later in Settings → Recently Deleted.',
-                  style: AppTypography.bodyPrimary,
+                  style: AppTypography.bodyPrimary.copyWith(color: ctx.textSecondary),
                 ),
                 if (linkedPendingTasks.isNotEmpty || linkedAutoLogBills.isNotEmpty) ...[
                   const SizedBox(height: 12),
@@ -529,76 +857,6 @@ class _AssetDetailSheetState extends ConsumerState<AssetDetailSheet> {
                 ],
               ],
             ),
-            actions: [
-              TextButton(
-                onPressed: isConfirming ? null : () => Navigator.of(ctx).pop(),
-                child: const Text('Cancel'),
-              ),
-              ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.statusDangerStroke,
-                  minimumSize: const Size(120, 44),
-                ),
-                onPressed: isConfirming
-                    ? null
-                    : () async {
-                        if (isConfirming) return;
-                        setDialogState(() => isConfirming = true);
-                        Navigator.of(ctx).pop(); // Close dialog
-                        if (mounted && Navigator.of(context).canPop()) {
-                          Navigator.of(context).pop(); // Close detail sheet
-                        }
-
-                        try {
-                          final shouldCancelTasks =
-                              cancelTasks && linkedPendingTasks.isNotEmpty;
-                          await recordRepo.softDeleteRecord(
-                            record.id,
-                            cancelLinkedPendingTasks: shouldCancelTasks,
-                            pauseLinkedAutoLogBills: pauseBills && linkedAutoLogBills.isNotEmpty,
-                          );
-                          if (record.recordType == 'task') {
-                            await cancelTaskDueReminders(
-                              notifications: notifications,
-                              taskRecordIds: [record.id],
-                            );
-                          }
-                          if (shouldCancelTasks) {
-                            await cancelTaskDueReminders(
-                              notifications: notifications,
-                              taskRecordIds: linkedPendingTasks.map((t) => t.record.id),
-                            );
-                          }
-
-                          container.invalidate(activeRecordsStreamProvider);
-                          container.invalidate(dashboardRecordsStreamProvider);
-                          container.invalidate(activeAssetsStreamProvider);
-                          container.invalidate(activeTasksStreamProvider);
-                          container.invalidate(dashboardTasksStreamProvider);
-                          container.invalidate(activeBillsStreamProvider);
-                          container.invalidate(dashboardBillsStreamProvider);
-                          container.invalidate(upcomingBillsStreamProvider);
-                          container.invalidate(workspaceTotalUnpaidBillsProvider);
-                          container.invalidate(workspaceTotalUnpaidBillsByCurrencyProvider);
-
-                          messenger?.showSnackBar(
-                            SnackBar(
-                              content: Text('Moved "${record.title}" to trash'),
-                              backgroundColor: AppColors.brandPrimary,
-                            ),
-                          );
-                        } catch (e) {
-                          messenger?.showSnackBar(
-                            SnackBar(
-                              content: Text('Failed to delete record: $e'),
-                              backgroundColor: AppColors.statusDangerStroke,
-                            ),
-                          );
-                        }
-                      },
-                child: const Text('Move to Trash'),
-              ),
-            ],
           ),
         ),
       );
@@ -613,15 +871,24 @@ class _AssetDetailSheetState extends ConsumerState<AssetDetailSheet> {
 class _AssetServiceHistorySection extends ConsumerWidget {
   final String assetRecordId;
   final String currency;
+  final Map<String, int> maintenanceTotalsByCurrency;
 
   const _AssetServiceHistorySection({
     required this.assetRecordId,
     required this.currency,
+    required this.maintenanceTotalsByCurrency,
   });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final expensesAsync = ref.watch(assetExpensesStreamProvider(assetRecordId));
+    final hasTotals = maintenanceTotalsByCurrency.values.any((v) => v != 0);
+    final formattedTotal = hasTotals
+        ? CurrencyFormatter.formatTotalsByCurrency(
+            maintenanceTotalsByCurrency,
+            fallbackCurrency: currency,
+          )
+        : null;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -629,38 +896,28 @@ class _AssetServiceHistorySection extends ConsumerWidget {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Expanded(
-              child: Row(
-                children: [
-                  Icon(Icons.history_toggle_off_outlined, size: 18, color: context.brandAccent),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      'Service & Maintenance History',
-                      style: AppTypography.cardTitle.copyWith(fontSize: 16),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ],
+            Text(
+              'Service history',
+              style: AppTypography.cardTitle.copyWith(
+                fontSize: 15,
+                color: context.textPrimary,
               ),
             ),
-            const SizedBox(width: 8),
-            expensesAsync.when(
-              data: (list) => Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                decoration: BoxDecoration(
-                  color: context.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: context.borderSubtle),
-                ),
+            if (formattedTotal != null) ...[
+              const SizedBox(width: 12),
+              Flexible(
                 child: Text(
-                  '${list.length}',
-                  style: AppTypography.caption.copyWith(fontWeight: FontWeight.w600),
+                  'Total $formattedTotal',
+                  style: AppTypography.caption.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: context.textSecondary,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.end,
                 ),
               ),
-              loading: () => const SizedBox.shrink(),
-              error: (_, _) => const SizedBox.shrink(),
-            ),
+            ],
           ],
         ),
         const SizedBox(height: 8),
@@ -681,7 +938,7 @@ class _AssetServiceHistorySection extends ConsumerWidget {
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
                   color: context.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(14),
                   border: Border.all(color: context.borderSubtle),
                 ),
                 child: Column(
@@ -703,116 +960,89 @@ class _AssetServiceHistorySection extends ConsumerWidget {
               );
             }
 
-            return ListView.separated(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              itemCount: expenses.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 8),
-              itemBuilder: (context, index) {
-                final item = expenses[index];
-                final expense = item.expense;
-                final dateStr = _formatDate(expense.transactionDate);
-
-                int? deltaKm;
-                if (expense.odometerReading != null && index + 1 < expenses.length) {
-                  final prevOdo = expenses[index + 1].expense.odometerReading;
-                  if (prevOdo != null) {
-                    final diff = expense.odometerReading! - prevOdo;
-                    if (diff > 0) deltaKm = diff;
-                  }
-                }
-
-                return Card(
-                  margin: EdgeInsets.zero,
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(16),
-                    onTap: () {
-                      showModalBottomSheet<void>(
-                        context: context,
-                        isScrollControlled: true,
-                        isDismissible: false,
-                        enableDrag: false,
-                        builder: (_) => ExpenseDetailSheet(item: item),
-                      );
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.all(8),
-                            decoration: BoxDecoration(
-                              color: adaptiveSageFill(context),
-                              borderRadius: BorderRadius.circular(10),
+            return Container(
+              decoration: BoxDecoration(
+                color: context.surfaceCard,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: context.borderSubtle),
+              ),
+              child: Column(
+                children: [
+                  for (var i = 0; i < expenses.length; i++) ...[
+                    if (i > 0) Divider(height: 1, color: context.borderSubtle),
+                    InkWell(
+                      borderRadius: BorderRadius.vertical(
+                        top: i == 0 ? const Radius.circular(14) : Radius.zero,
+                        bottom: i == expenses.length - 1 ? const Radius.circular(14) : Radius.zero,
+                      ),
+                      onTap: () {
+                        showModalBottomSheet<void>(
+                          context: context,
+                          isScrollControlled: true,
+                          isDismissible: false,
+                          enableDrag: false,
+                          builder: (_) => ExpenseDetailSheet(item: expenses[i]),
+                        );
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    expenses[i].record.title,
+                                    style: AppTypography.bodyPrimary.copyWith(
+                                      fontWeight: FontWeight.w600,
+                                      color: context.textPrimary,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    _formatReadableDate(expenses[i].expense.transactionDate),
+                                    style: AppTypography.caption.copyWith(
+                                      color: context.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
-                            child: Icon(Icons.build_outlined, size: 18, color: context.brandAccent),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                            const SizedBox(width: 12),
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.end,
                               children: [
-                                Row(
-                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        item.record.title,
-                                        style: AppTypography.cardTitle.copyWith(fontSize: 14),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                    Text(
-                                      'Cost: ${CurrencyFormatter.formatMinor(expense.amountMinor, currencyCode: expense.currencyCode)}',
-                                      style: AppTypography.cardTitle.copyWith(
-                                        fontSize: 14,
-                                        color: context.brandAccent,
-                                      ),
-                                    ),
-                                  ],
+                                Text(
+                                  CurrencyFormatter.formatMinor(
+                                    expenses[i].expense.amountMinor,
+                                    currencyCode: expenses[i].expense.currencyCode,
+                                  ),
+                                  style: AppTypography.cardTitle.copyWith(
+                                    fontSize: 14,
+                                    color: context.brandAccent,
+                                  ),
                                 ),
-                                const SizedBox(height: 4),
-                                Row(
-                                  children: [
-                                    Text(dateStr, style: AppTypography.caption.copyWith(color: context.textTertiary)),
-                                    if (expense.odometerReading != null) ...[
-                                      const SizedBox(width: 8),
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                                        decoration: BoxDecoration(
-                                          color: context.surfaceContainerLow,
-                                          borderRadius: BorderRadius.circular(6),
-                                          border: Border.all(color: context.borderSubtle),
-                                        ),
-                                        child: Text(
-                                          '${_formatWholeNumber(expense.odometerReading!)} km',
-                                          style: AppTypography.caption.copyWith(fontWeight: FontWeight.w600),
-                                        ),
-                                      ),
-                                    ],
-                                    if (deltaKm != null) ...[
-                                      const SizedBox(width: 6),
-                                      Text(
-                                        '+${_formatWholeNumber(deltaKm)} km delta',
-                                        style: AppTypography.caption.copyWith(
-                                          color: context.brandAccent,
-                                          fontSize: 10,
-                                        ),
-                                      ),
-                                    ],
-                                  ],
-                                ),
+                                if (expenses[i].expense.odometerReading != null) ...[
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    '${_formatWholeNumber(expenses[i].expense.odometerReading!)} km',
+                                    style: AppTypography.caption.copyWith(
+                                      color: context.textSecondary,
+                                    ),
+                                  ),
+                                ],
                               ],
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-                );
-              },
+                  ],
+                ],
+              ),
             );
           },
         ),

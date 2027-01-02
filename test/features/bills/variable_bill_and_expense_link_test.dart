@@ -159,7 +159,7 @@ void main() {
         await tester.tap(find.text('Open Bill'));
         await tester.pumpAndSettle();
 
-        expect(find.text('Amount Due'), findsOneWidget);
+        expect(find.text('Due date'), findsOneWidget);
         expect(find.byKey(const Key('bill_new_cycle_button')), findsNothing);
 
         // Tap Mark as Paid and override the payment amount in Confirm Payment dialog
@@ -190,8 +190,14 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Paid one-time bill shows Amount Paid and Add New Cycle button
-        expect(find.text('Amount Paid'), findsOneWidget);
+        // Paid one-time bill shows Paid pill and Add new cycle button
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('bill_detail_status_pill')),
+            matching: find.text('Paid'),
+          ),
+          findsOneWidget,
+        );
         expect(find.text('PHP 2,850.75'), findsAtLeastNWidgets(2));
         expect(find.byKey(const Key('bill_new_cycle_button')), findsOneWidget);
 
@@ -234,15 +240,14 @@ void main() {
         await tester.tap(find.byKey(const Key('new_cycle_confirm_button')));
         await tester.pumpAndSettle();
 
-        // Sheet stays open, flips back to UNPAID with new amount, and preserves Payment History
+        // Sheet stays open, flips back to Unpaid with new amount, and preserves Payment History
         expect(
           find.descendant(
             of: find.byKey(const Key('bill_detail_status_pill')),
-            matching: find.text('UNPAID'),
+            matching: find.text('Unpaid'),
           ),
           findsOneWidget,
         );
-        expect(find.text('Amount Due'), findsOneWidget);
         expect(find.text('PHP 3,120.50'), findsOneWidget);
         expect(
           find.descendant(
@@ -288,22 +293,22 @@ void main() {
         await tester.tap(find.byKey(const Key('bill_detail_edit_button')));
         await tester.pumpAndSettle();
 
-        expect(find.text('Edit Bill / Subscription'), findsOneWidget);
-        expect(find.text('Save Changes'), findsOneWidget);
+        expect(find.text('Edit bill'), findsOneWidget);
+        expect(find.text('Save changes'), findsOneWidget);
         // Optional details drawer auto-expanded because provider/account/notes are present
         expect(find.widgetWithText(TextFormField, 'Provider / Issuer'), findsOneWidget);
         expect(find.text('KRW'), findsOneWidget);
 
         await tester.enterText(
-          find.widgetWithText(TextFormField, 'Bill Title *'),
+          find.widgetWithText(TextFormField, 'Title (required)'),
           'Surneco Main House',
         );
         await tester.enterText(
           find.byKey(const Key('bill_amount_due_field')),
           '2150.00',
         );
-        await tester.ensureVisible(find.text('Save Changes'));
-        await tester.tap(find.text('Save Changes'));
+        await tester.ensureVisible(find.text('Save changes'));
+        await tester.tap(find.text('Save changes'));
         await tester.pumpAndSettle();
 
         // BillDetailSheet updates reactively while preserving paid state & linked expense
@@ -372,14 +377,19 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Bill'), findsNothing);
 
-        // Select Utility & Energy -> bill link dropdown + helper appear
+        // Select Utility & Energy -> expand Payment method and notes drawer -> bill link dropdown + helper appear
         await tester.tap(find.text('Utility & Energy').last);
+        await tester.pumpAndSettle();
+
+        await tester.ensureVisible(find.byKey(const Key('expense_more_details_toggle')));
+        await tester.tap(find.byKey(const Key('expense_more_details_toggle')));
         await tester.pumpAndSettle();
 
         expect(find.byKey(const Key('expense_link_bill_dropdown')), findsOneWidget);
         expect(find.byKey(const Key('expense_switch_to_bill_button')), findsOneWidget);
 
         // Open bill link dropdown -> active unpaid & paid bills listed, paused/cancelled excluded
+        await tester.ensureVisible(find.byKey(const Key('expense_link_bill_dropdown')));
         await tester.tap(find.byKey(const Key('expense_link_bill_dropdown')));
         await tester.pumpAndSettle();
         expect(find.text('None (Standalone Expense)'), findsWidgets);
@@ -393,13 +403,13 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byKey(const Key('expense_switch_to_bill_button')), findsNothing);
-        expect(find.text('Amount (USD) *'), findsOneWidget);
+        expect(find.text('Amount in USD (required)'), findsOneWidget);
         expect(find.text('Paid: Cloud Storage USD'), findsOneWidget);
         expect(find.text('9.99'), findsOneWidget);
 
         // Submit -> logs payment via billRepo.markBillAsPaid
-        await tester.ensureVisible(find.text('Save Expense'));
-        await tester.tap(find.text('Save Expense'));
+        await tester.ensureVisible(find.text('Save expense'));
+        await tester.tap(find.text('Save expense'));
         await tester.pumpAndSettle();
 
         final rows = await (db.select(db.records).join([
@@ -453,7 +463,7 @@ void main() {
 
         // Enter title and amount, switch to Subscription & Dues
         await tester.enterText(
-          find.widgetWithText(TextFormField, 'Expense Title *'),
+          find.widgetWithText(TextFormField, 'Title (required)'),
           'Spotify Duo',
         );
         await tester.tap(find.byKey(const Key('expense_category_dropdown')));
@@ -462,9 +472,14 @@ void main() {
         await tester.pumpAndSettle();
 
         await tester.enterText(
-          find.widgetWithText(TextFormField, 'Amount (PHP) *'),
+          find.widgetWithText(TextFormField, 'Amount in PHP (required)'),
           '219.00',
         );
+        await tester.pumpAndSettle();
+
+        // Expand Payment method and notes drawer to reveal Add as Bill
+        await tester.ensureVisible(find.byKey(const Key('expense_more_details_toggle')));
+        await tester.tap(find.byKey(const Key('expense_more_details_toggle')));
         await tester.pumpAndSettle();
 
         // Tap Add as Bill
@@ -518,35 +533,44 @@ void main() {
         await tester.tap(find.text('Subscription & Dues').last);
         await tester.pumpAndSettle();
 
+        // Expand Payment method and notes drawer
+        await tester.ensureVisible(find.byKey(const Key('expense_more_details_toggle')));
+        await tester.tap(find.byKey(const Key('expense_more_details_toggle')));
+        await tester.pumpAndSettle();
+
         // Verify overdue bill shows OVERDUE label in dropdown and normalized USD currency
+        await tester.ensureVisible(find.byKey(const Key('expense_link_bill_dropdown')));
         await tester.tap(find.byKey(const Key('expense_link_bill_dropdown')));
         await tester.pumpAndSettle();
         expect(find.text('Domain Renewal (OVERDUE)'), findsWidgets);
         await tester.tap(find.text('Domain Renewal (OVERDUE)').last);
         await tester.pumpAndSettle();
-        expect(find.text('Amount (USD) *'), findsOneWidget);
+        expect(find.text('Amount in USD (required)'), findsOneWidget);
 
         // Switching to a non-bill category clears bill link and restores default PHP label
+        await tester.ensureVisible(find.byKey(const Key('expense_category_dropdown')));
         await tester.tap(find.byKey(const Key('expense_category_dropdown')));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Maintenance & Repairs').last);
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('expense_link_bill_dropdown')), findsNothing);
-        expect(find.text('Amount (PHP) *'), findsOneWidget);
+        expect(find.text('Amount in PHP (required)'), findsOneWidget);
 
         // Switch back to Subscription & Dues, link the USD bill, and submit
+        await tester.ensureVisible(find.byKey(const Key('expense_category_dropdown')));
         await tester.tap(find.byKey(const Key('expense_category_dropdown')));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Subscription & Dues').last);
         await tester.pumpAndSettle();
+        await tester.ensureVisible(find.byKey(const Key('expense_link_bill_dropdown')));
         await tester.tap(find.byKey(const Key('expense_link_bill_dropdown')));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Domain Renewal (OVERDUE)').last);
         await tester.pumpAndSettle();
 
         final nowLocal = DateTime.now();
-        await tester.ensureVisible(find.text('Save Expense'));
-        await tester.tap(find.text('Save Expense'));
+        await tester.ensureVisible(find.text('Save expense'));
+        await tester.tap(find.text('Save expense'));
         await tester.pumpAndSettle();
 
         final rows = await (db.select(db.records).join([
@@ -614,21 +638,26 @@ void main() {
         await tester.tap(find.text('Utility & Energy').last);
         await tester.pumpAndSettle();
 
+        await tester.ensureVisible(find.byKey(const Key('expense_more_details_toggle')));
+        await tester.tap(find.byKey(const Key('expense_more_details_toggle')));
+        await tester.pumpAndSettle();
+
+        await tester.ensureVisible(find.byKey(const Key('expense_link_bill_dropdown')));
         await tester.tap(find.byKey(const Key('expense_link_bill_dropdown')));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Water Co (PAID)').last);
         await tester.pumpAndSettle();
 
         await tester.enterText(
-          find.widgetWithText(TextFormField, 'Expense Title *'),
+          find.widgetWithText(TextFormField, 'Title (required)'),
           'Water Reconnection Fee',
         );
         await tester.enterText(
-          find.widgetWithText(TextFormField, 'Amount (PHP) *'),
+          find.widgetWithText(TextFormField, 'Amount in PHP (required)'),
           '150.00',
         );
-        await tester.ensureVisible(find.text('Save Expense'));
-        await tester.tap(find.text('Save Expense'));
+        await tester.ensureVisible(find.text('Save expense'));
+        await tester.tap(find.text('Save expense'));
         await tester.pumpAndSettle();
 
         final rows = await (db.select(db.records).join([
@@ -718,8 +747,8 @@ void main() {
         await tester.tap(find.text('Monthly').last);
         await tester.pumpAndSettle();
 
-        await tester.ensureVisible(find.text('Save Changes'));
-        await tester.tap(find.text('Save Changes'));
+        await tester.ensureVisible(find.text('Save changes'));
+        await tester.tap(find.text('Save changes'));
         await tester.pumpAndSettle();
 
         final afterRec = (await billRepo.getBillById('bill-edit-paid-to-rec'))!;
@@ -766,8 +795,8 @@ void main() {
         await tester.tap(find.text('One-time').last);
         await tester.pumpAndSettle();
 
-        await tester.ensureVisible(find.text('Save Changes'));
-        await tester.tap(find.text('Save Changes'));
+        await tester.ensureVisible(find.text('Save changes'));
+        await tester.tap(find.text('Save changes'));
         await tester.pumpAndSettle();
 
         final afterOneTime = (await billRepo.getBillById('bill-edit-paused-to-onetime'))!;

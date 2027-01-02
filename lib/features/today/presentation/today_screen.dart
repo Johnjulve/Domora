@@ -7,13 +7,12 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/utils/currency_formatter.dart';
-import '../../backup/presentation/backup_sheet.dart';
 import '../../bills/domain/bill_item.dart';
 import '../../bills/presentation/add_bill_sheet.dart';
 import '../../bills/presentation/bill_detail_sheet.dart';
 import '../../expenses/presentation/add_expense_sheet.dart';
 import '../../expenses/presentation/expense_detail_sheet.dart';
-import '../../expenses/presentation/spending_breakdown_sheet.dart';
+import '../../expenses/presentation/financial_analytics_screen.dart';
 import '../../navigation/app_shell.dart';
 import '../../records/presentation/records_screen.dart';
 import '../../settings/presentation/settings_profile_screen.dart';
@@ -31,6 +30,15 @@ const List<String> _monthsFull = [
   'January', 'February', 'March', 'April', 'May', 'June',
   'July', 'August', 'September', 'October', 'November', 'December',
 ];
+
+const List<String> _monthsShort = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+];
+
+String _formatShortMonthDay(DateTime date) {
+  return '${_monthsShort[date.month - 1]} ${date.day}';
+}
 
 String _formatTodayHeader(DateTime now) {
   final dayName = _daysOfWeek[now.weekday - 1];
@@ -159,8 +167,6 @@ class _TodayTopHeader extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 8),
-        const _SanctuaryBadge(),
-        const SizedBox(width: 8),
         Container(
           width: 44,
           height: 44,
@@ -191,57 +197,6 @@ class _TodayTopHeader extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-}
-
-class _SanctuaryBadge extends StatelessWidget {
-  const _SanctuaryBadge();
-
-  @override
-  Widget build(BuildContext context) {
-    return Tooltip(
-      message: 'Sanctuary Archival & Backup',
-      child: Container(
-        height: 32,
-        decoration: BoxDecoration(
-          color: context.surfaceCard,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: context.borderSubtle),
-        ),
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(999),
-            onTap: () {
-              showModalBottomSheet<void>(
-                context: context,
-                isScrollControlled: true,
-                backgroundColor: Colors.transparent,
-                builder: (_) => const BackupSheet(),
-              );
-            },
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.shield_outlined, size: 14, color: context.brandAccent),
-                  const SizedBox(width: 6),
-                  Text(
-                    'On-device',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: context.brandAccent,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
     );
   }
 }
@@ -610,6 +565,8 @@ class _SummaryCardsSection extends ConsumerWidget {
                         height: 18 / 13,
                         color: context.textSecondary,
                       ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ],
                 ),
@@ -622,11 +579,10 @@ class _SummaryCardsSection extends ConsumerWidget {
   }
 
   void _openSpendingBreakdown(BuildContext context) {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (_) => const SpendingBreakdownSheet(),
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => const FinancialAnalyticsScreen(),
+      ),
     );
   }
 }
@@ -806,15 +762,20 @@ class _SanctuarySetupCard extends ConsumerWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                'Set up your sanctuary',
-                style: TextStyle(
-                  fontSize: 17,
-                  height: 24 / 17,
-                  fontWeight: FontWeight.w700,
-                  color: context.textPrimary,
+              Expanded(
+                child: Text(
+                  'Set up your sanctuary',
+                  style: TextStyle(
+                    fontSize: 17,
+                    height: 24 / 17,
+                    fontWeight: FontWeight.w700,
+                    color: context.textPrimary,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
+              const SizedBox(width: 8),
               Text(
                 '$completedCount of 3',
                 style: TextStyle(
@@ -1110,8 +1071,31 @@ class _Next30DaysSection extends ConsumerWidget {
       return 0;
     });
 
-    final bool billsClear = bills.isEmpty;
-    final bool tasksClear = focusTasks.isEmpty;
+    final pmsTasks = tasks
+        .where((t) => t.task.isPmsTask && t.task.isPending)
+        .toList();
+
+    final String maintenanceCaption;
+    if (pmsTasks.isEmpty) {
+      maintenanceCaption = 'Maintenance: nothing scheduled';
+    } else if (pmsTasks.length == 1) {
+      maintenanceCaption = 'Maintenance: ${pmsTasks.first.record.title}';
+    } else {
+      maintenanceCaption = 'Maintenance: ${pmsTasks.length} scheduled';
+    }
+
+    final billTotalsByCurrency = CurrencyFormatter.sumByCurrency(
+      bills.map(
+        (b) => (
+          currencyCode: b.bill.currencyCode,
+          amountMinor: b.bill.amountDueMinor,
+        ),
+      ),
+    );
+    final formattedBillsTotal =
+        CurrencyFormatter.formatTotalsByCurrency(billTotalsByCurrency);
+    final billsCountLabel =
+        '${bills.length} ${bills.length == 1 ? 'bill and renewal' : 'bills and renewals'}';
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1119,29 +1103,37 @@ class _Next30DaysSection extends ConsumerWidget {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(
-              'Next 30 days',
-              style: TextStyle(
-                fontSize: 16,
-                height: 22 / 16,
-                fontWeight: FontWeight.w700,
-                color: context.textPrimary,
+            Expanded(
+              child: Text(
+                'Next 30 days',
+                style: AppTypography.sectionTitle.copyWith(
+                  color: context.textPrimary,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
             ),
             TextButton(
+              key: const Key('next_30_days_see_all_button'),
               style: TextButton.styleFrom(
-                minimumSize: const Size(0, 44),
-                padding: const EdgeInsets.only(left: 16),
+                foregroundColor: context.brandAccent,
+                minimumSize: const Size(44, 44),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
               ),
               onPressed: () {
-                ref.read(selectedTabIndexProvider.notifier).setIndex(3);
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const ActivityHistoryScreen(
+                      initialFilter: ActivityHistoryFilter.bills,
+                    ),
+                  ),
+                );
               },
-              child: Text(
+              child: const Text(
                 'See all',
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
-                  color: context.brandAccent,
                 ),
               ),
             ),
@@ -1149,168 +1141,75 @@ class _Next30DaysSection extends ConsumerWidget {
         ),
         const SizedBox(height: 8),
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          clipBehavior: Clip.antiAlias,
           decoration: BoxDecoration(
             color: context.surfaceCard,
-            borderRadius: BorderRadius.circular(20),
+            borderRadius: BorderRadius.circular(AppTheme.cardRadius),
             border: Border.all(color: context.borderSubtle),
           ),
           child: Column(
             children: [
               Padding(
-                padding: const EdgeInsets.symmetric(vertical: 14),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
                 child: Row(
                   children: [
-                    Container(
-                      width: 36,
-                      height: 36,
-                      decoration: BoxDecoration(
-                        color: context.surfaceContainerLow,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Icon(
-                        Icons.bolt_outlined,
-                        size: 18,
-                        color: context.brandAccent,
+                    Expanded(
+                      child: Text(
+                        billsCountLabel,
+                        style: AppTypography.bodySecondary.copyWith(
+                          color: context.textSecondary,
+                          fontWeight: FontWeight.w500,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
                     ),
                     const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Bills & renewals',
-                            style: TextStyle(
-                              fontSize: 14,
-                              height: 20 / 14,
-                              fontWeight: FontWeight.w600,
-                              color: context.textPrimary,
-                            ),
-                          ),
-                          Text(
-                            billsClear ? 'All up to date' : '${bills.length} upcoming',
-                            style: TextStyle(
-                              fontSize: 13,
-                              height: 18 / 13,
-                              color: context.textSecondary,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Container(
-                      height: 24,
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      decoration: BoxDecoration(
-                        color: billsClear
-                            ? context.brandAccent.withValues(alpha: 0.12)
-                            : AppColors.statusWarningFill,
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(
-                          color: billsClear
-                              ? context.brandAccent.withValues(alpha: 0.25)
-                              : AppColors.statusWarningStroke,
-                        ),
-                      ),
-                      child: Center(
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerRight,
                         child: Text(
-                          billsClear ? 'Clear' : '${bills.length} due',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: billsClear ? context.brandAccent : AppColors.statusWarningText,
-                          ),
+                          bills.isEmpty ? 'All up to date' : formattedBillsTotal,
+                          style: bills.isEmpty
+                              ? AppTypography.caption.copyWith(
+                                  color: context.brandAccent,
+                                  fontWeight: FontWeight.w600,
+                                )
+                              : AppTypography.bodySecondary.copyWith(
+                                  color: context.textPrimary,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                          maxLines: 1,
                         ),
                       ),
                     ),
                   ],
                 ),
               ),
-              Divider(height: 1, color: context.borderSubtle),
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 36,
-                      height: 36,
-                      decoration: BoxDecoration(
-                        color: context.surfaceContainerLow,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Icon(
-                        Icons.notifications_none_outlined,
-                        size: 18,
-                        color: context.brandAccent,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Maintenance',
-                            style: TextStyle(
-                              fontSize: 14,
-                              height: 20 / 14,
-                              fontWeight: FontWeight.w600,
-                              color: context.textPrimary,
-                            ),
-                          ),
-                          Text(
-                            tasksClear ? 'Nothing scheduled' : '${focusTasks.length} scheduled',
-                            style: TextStyle(
-                              fontSize: 13,
-                              height: 18 / 13,
-                              color: context.textSecondary,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Container(
-                      height: 24,
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      decoration: BoxDecoration(
-                        color: tasksClear
-                            ? context.brandAccent.withValues(alpha: 0.12)
-                            : (focusTasks.any((t) => t.task.isOverdue(now))
-                                ? AppColors.statusDangerFill
-                                : AppColors.statusWarningFill),
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(
-                          color: tasksClear
-                              ? context.brandAccent.withValues(alpha: 0.25)
-                              : (focusTasks.any((t) => t.task.isOverdue(now))
-                                  ? AppColors.statusDangerStroke
-                                  : AppColors.statusWarningStroke),
-                        ),
-                      ),
-                      child: Center(
-                        child: Text(
-                          tasksClear ? 'Clear' : '${focusTasks.length} due',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: tasksClear
-                                ? context.brandAccent
-                                : (focusTasks.any((t) => t.task.isOverdue(now))
-                                    ? AppColors.statusDangerText
-                                    : AppColors.statusWarningText),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+              if (bills.isNotEmpty) ...[
+                Divider(height: 1, color: context.borderSubtle),
+                for (int i = 0; i < bills.length; i++) ...[
+                  if (i > 0) Divider(height: 1, color: context.borderSubtle),
+                  _Next30DaysBillRow(item: bills[i], now: now),
+                ],
+              ],
             ],
           ),
         ),
+        Padding(
+          padding: const EdgeInsets.only(top: 10, left: 2),
+          child: Text(
+            maintenanceCaption,
+            style: AppTypography.caption.copyWith(
+              color: context.textSecondary,
+            ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
         if (focusTasks.isNotEmpty) ...[
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
           ListView.separated(
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
@@ -1318,18 +1217,6 @@ class _Next30DaysSection extends ConsumerWidget {
             separatorBuilder: (_, _) => const SizedBox(height: 8),
             itemBuilder: (ctx, index) {
               return _FocusTaskTile(item: focusTasks[index], now: now);
-            },
-          ),
-        ],
-        if (bills.isNotEmpty) ...[
-          const SizedBox(height: 16),
-          ListView.separated(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            itemCount: bills.length,
-            separatorBuilder: (_, _) => const SizedBox(height: 10),
-            itemBuilder: (ctx, index) {
-              return _BillFocusTile(item: bills[index], now: now);
             },
           ),
         ],
@@ -1460,132 +1347,144 @@ class _FocusTaskTile extends ConsumerWidget {
   }
 }
 
-class _BillFocusTile extends ConsumerWidget {
+class _Next30DaysBillRow extends StatelessWidget {
   final RecordWithBill item;
   final DateTime now;
 
-  const _BillFocusTile({
+  const _Next30DaysBillRow({
     required this.item,
     required this.now,
   });
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final bill = item.bill;
-    final isOverdue = bill.isPastDue;
+    final daysUntilDue = bill.daysUntilDue(now);
+    final isOverdue =
+        bill.isPastDueAt(now) || (daysUntilDue != null && daysUntilDue < 0);
+    final isNearTerm = !isOverdue && daysUntilDue != null && daysUntilDue <= 14;
+    final isUrgentOrNearTerm = isOverdue || isNearTerm;
 
-    return Card(
+    final String dueLineText;
+    if (bill.dueDate != null) {
+      final dateStr = _formatShortMonthDay(bill.dueDate!);
+      final String relativeLabel;
+      if (isOverdue && daysUntilDue != null) {
+        final overdueDays = daysUntilDue.abs();
+        relativeLabel = overdueDays == 1
+            ? '1 day overdue'
+            : '$overdueDays days overdue';
+      } else if (daysUntilDue == 0) {
+        relativeLabel = 'today';
+      } else if (daysUntilDue == 1) {
+        relativeLabel = 'in 1 day';
+      } else if (daysUntilDue != null) {
+        relativeLabel = 'in $daysUntilDue days';
+      } else {
+        relativeLabel = 'upcoming';
+      }
+      dueLineText = 'Due $dateStr · $relativeLabel';
+    } else {
+      dueLineText = 'Upcoming';
+    }
+
+    final Color dueColor;
+    if (isOverdue) {
+      dueColor = context.isDarkMode
+          ? AppColors.statusDangerStroke
+          : AppColors.statusDangerText;
+    } else if (isNearTerm) {
+      dueColor = context.isDarkMode
+          ? AppColors.statusWarningStroke
+          : AppColors.statusWarningText;
+    } else {
+      dueColor = context.textSecondary;
+    }
+
+    final Color payBg = isUrgentOrNearTerm
+        ? context.brandAccent
+        : context.surfaceContainerLow;
+    final Color payFg = isUrgentOrNearTerm
+        ? (context.isDarkMode
+            ? const Color(0xFF0F1A14)
+            : AppColors.brandOnPrimary)
+        : context.textSecondary;
+
+    return Material(
+      color: Colors.transparent,
       child: InkWell(
-        borderRadius: BorderRadius.circular(18),
-        onTap: () {
-          showModalBottomSheet<void>(
-            context: context,
-            isScrollControlled: true,
-            backgroundColor: Colors.transparent,
-            builder: (_) => BillDetailSheet(item: item),
-          );
-        },
+        onTap: () => _openBillDetail(context),
         child: Padding(
-          padding: const EdgeInsets.all(14.0),
-          child: Row(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: isOverdue
-                      ? AppColors.statusDangerFill
-                      : (context.isDarkMode ? context.surfaceContainerLow : AppColors.brandAccentSage),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: isOverdue
-                        ? AppColors.statusDangerStroke
-                        : (context.isDarkMode ? context.borderSubtle : AppColors.brandAccentBorder),
-                  ),
-                ),
-                child: Icon(
-                  bill.utilityTypeEnum.icon,
-                  color: isOverdue ? AppColors.statusDangerText : context.brandAccent,
-                  size: 22,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: Text(
                       item.record.title,
-                      style: AppTypography.cardTitle,
+                      style: AppTypography.cardTitle.copyWith(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        color: context.textPrimary,
+                      ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
-                    const SizedBox(height: 4),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 2,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: isOverdue
-                                ? AppColors.statusDangerFill
-                                : AppColors.statusWarningFill,
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: Text(
-                            isOverdue ? 'OVERDUE' : 'DUE SOON',
-                            style: AppTypography.badge.copyWith(
-                              color: isOverdue
-                                  ? AppColors.statusDangerText
-                                  : AppColors.statusWarningText,
-                            ),
-                          ),
-                        ),
-                        if (bill.dueDate != null)
-                          Text(
-                            'Due: ${bill.dueDate!.month}/${bill.dueDate!.day}',
-                            style: AppTypography.caption,
-                          ),
-                        if (bill.providerName != null)
-                          Text(
-                            '• ${bill.providerName}',
-                            style: AppTypography.caption,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
+                  ),
+                  const SizedBox(width: 12),
                   Text(
                     bill.formattedAmountDue,
-                    style: TextStyle(
-                      fontSize: 14,
+                    style: AppTypography.bodyPrimary.copyWith(
                       fontWeight: FontWeight.w700,
                       color: context.brandAccent,
                     ),
                   ),
-                  const SizedBox(height: 4),
-                  FilledButton.tonal(
-                    style: FilledButton.styleFrom(
-                      minimumSize: Size.zero,
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: Text(
+                      dueLineText,
+                      style: AppTypography.bodySecondary.copyWith(
+                        color: dueColor,
+                        fontWeight: isUrgentOrNearTerm
+                            ? FontWeight.w500
+                            : FontWeight.w400,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    onPressed: () {
-                      showModalBottomSheet<void>(
-                        context: context,
-                        isScrollControlled: true,
-                        backgroundColor: Colors.transparent,
-                        builder: (_) => BillDetailSheet(item: item),
-                      );
-                    },
-                    child: const Text('Pay', style: TextStyle(fontSize: 12)),
+                  ),
+                  const SizedBox(width: 12),
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: payBg,
+                      foregroundColor: payFg,
+                      elevation: 0,
+                      minimumSize: const Size(68, 34),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 6,
+                      ),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    onPressed: () => _openBillDetail(context),
+                    child: const Text(
+                      'Pay',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                   ),
                 ],
               ),
@@ -1593,6 +1492,15 @@ class _BillFocusTile extends ConsumerWidget {
           ),
         ),
       ),
+    );
+  }
+
+  void _openBillDetail(BuildContext context) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => BillDetailSheet(item: item),
     );
   }
 }
@@ -1651,7 +1559,7 @@ class _RecentActivitySection extends ConsumerWidget {
         allItems.add(
           _RecentActivityItem(
             title: r.record.title,
-            type: 'ASSET',
+            typeLabel: 'Asset',
             updatedAt: r.record.updatedAt,
             onTap: () {
               showModalBottomSheet<void>(
@@ -1670,7 +1578,7 @@ class _RecentActivitySection extends ConsumerWidget {
       allItems.add(
         _RecentActivityItem(
           title: t.record.title,
-          type: 'TASK',
+          typeLabel: 'Task',
           updatedAt: t.record.updatedAt,
           onTap: () {
             showModalBottomSheet<void>(
@@ -1688,7 +1596,7 @@ class _RecentActivitySection extends ConsumerWidget {
       allItems.add(
         _RecentActivityItem(
           title: e.record.title,
-          type: 'EXPENSE',
+          typeLabel: 'Expense',
           updatedAt: e.record.updatedAt,
           onTap: () {
             showModalBottomSheet<void>(
@@ -1706,7 +1614,7 @@ class _RecentActivitySection extends ConsumerWidget {
       allItems.add(
         _RecentActivityItem(
           title: b.record.title,
-          type: 'BILL',
+          typeLabel: 'Bill',
           updatedAt: b.record.updatedAt,
           onTap: () {
             showModalBottomSheet<void>(
@@ -1730,11 +1638,8 @@ class _RecentActivitySection extends ConsumerWidget {
           children: [
             Expanded(
               child: Text(
-                'Recent Records Activity',
-                style: TextStyle(
-                  fontSize: 16,
-                  height: 22 / 16,
-                  fontWeight: FontWeight.w700,
+                'Recent records',
+                style: AppTypography.sectionTitle.copyWith(
                   color: context.textPrimary,
                 ),
               ),
@@ -1775,75 +1680,55 @@ class _RecentActivitySection extends ConsumerWidget {
             ),
           )
         else
-          ListView.separated(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            itemCount: recentDisplay.length,
-            separatorBuilder: (_, _) => const SizedBox(height: 8),
-            itemBuilder: (ctx, index) {
-              final item = recentDisplay[index];
-              final isAsset = item.type == 'ASSET';
-              final isExpense = item.type == 'EXPENSE';
-              final isBill = item.type == 'BILL';
-
-              final Color badgeBg;
-              final Color iconColor;
-              final IconData iconData;
-
-              if (isBill) {
-                badgeBg = ctx.isDarkMode ? ctx.surfaceContainerLow : AppColors.brandAccentSage;
-                iconColor = ctx.brandAccent;
-                iconData = Icons.receipt_long;
-              } else if (isAsset) {
-                badgeBg = ctx.isDarkMode ? ctx.surfaceContainerLow : AppColors.brandAccentSage;
-                iconColor = ctx.brandAccent;
-                iconData = Icons.inventory_2_outlined;
-              } else if (isExpense) {
-                badgeBg = AppColors.statusWarningFill;
-                iconColor = AppColors.statusWarningText;
-                iconData = Icons.receipt_long_outlined;
-              } else {
-                badgeBg = ctx.surfaceContainerLow;
-                iconColor = ctx.textSecondary;
-                iconData = Icons.checklist_outlined;
-              }
-
-              return Card(
-                child: ListTile(
-                  onTap: item.onTap,
-                  leading: Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: badgeBg,
-                      shape: BoxShape.circle,
-                    ),
-                    child: Icon(
-                      iconData,
-                      color: iconColor,
-                      size: 20,
+          Container(
+            clipBehavior: Clip.antiAlias,
+            decoration: BoxDecoration(
+              color: context.surfaceCard,
+              borderRadius: BorderRadius.circular(AppTheme.cardRadius),
+              border: Border.all(color: context.borderSubtle),
+            ),
+            child: Column(
+              children: [
+                for (int i = 0; i < recentDisplay.length; i++) ...[
+                  if (i > 0) Divider(height: 1, color: context.borderSubtle),
+                  Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      onTap: recentDisplay[i].onTap,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 14,
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                recentDisplay[i].title,
+                                style: AppTypography.bodyPrimary.copyWith(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w500,
+                                  color: context.textPrimary,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Text(
+                              recentDisplay[i].typeLabel,
+                              style: AppTypography.caption.copyWith(
+                                color: context.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
-                  title: Text(
-                    item.title,
-                    style: AppTypography.cardTitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  trailing: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: ctx.surfaceContainerLow,
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: ctx.borderSubtle),
-                    ),
-                    child: Text(
-                      item.type,
-                      style: AppTypography.badge.copyWith(color: ctx.textSecondary),
-                    ),
-                  ),
-                ),
-              );
-            },
+                ],
+              ],
+            ),
           ),
       ],
     );
@@ -1852,13 +1737,13 @@ class _RecentActivitySection extends ConsumerWidget {
 
 class _RecentActivityItem {
   final String title;
-  final String type;
+  final String typeLabel;
   final DateTime updatedAt;
   final VoidCallback onTap;
 
   const _RecentActivityItem({
     required this.title,
-    required this.type,
+    required this.typeLabel,
     required this.updatedAt,
     required this.onTap,
   });

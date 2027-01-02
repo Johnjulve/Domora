@@ -434,6 +434,9 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('Flush Water Heater'), findsOneWidget);
+        await tester.tap(find.text('Flush Water Heater'));
+        await tester.pumpAndSettle();
+
         await tester.tap(find.text('Snooze'));
         await tester.pumpAndSettle();
 

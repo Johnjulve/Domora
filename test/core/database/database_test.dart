@@ -631,7 +631,7 @@ void main() {
       expect(byId['task-pms-unlinked']!.taskKind, isNull);
 
       final versionRow = await migratedDb.customSelect('PRAGMA user_version').getSingle();
-      expect(versionRow.read<int>('user_version'), 11);
+      expect(versionRow.read<int>('user_version'), 12);
     });
   });
 }

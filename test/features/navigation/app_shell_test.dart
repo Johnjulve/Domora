@@ -12,6 +12,7 @@ import 'package:domora/features/categories/data/category_repository_impl.dart';
 import 'package:domora/features/navigation/app_shell.dart';
 import 'package:domora/features/records/data/record_repository_impl.dart';
 import 'package:domora/features/records/domain/record.dart';
+import 'package:domora/features/records/presentation/records_screen.dart';
 import 'package:domora/features/tasks/data/task_repository_impl.dart';
 import 'package:domora/features/tasks/domain/task_item.dart';
 import 'package:domora/features/today/presentation/today_screen.dart';
@@ -19,6 +20,7 @@ import 'package:domora/features/vault/data/document_repository_impl.dart';
 import 'package:domora/features/expenses/data/expense_repository_impl.dart';
 import 'package:domora/features/bills/data/bill_repository_impl.dart';
 import 'package:domora/features/backup/data/backup_repository_impl.dart';
+import 'package:domora/features/backup/presentation/backup_sheet.dart';
 import 'package:domora/features/workspaces/data/workspace_repository_impl.dart';
 
 void main() {
@@ -65,7 +67,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Quick add'), findsOneWidget);
       expect(find.text('Next 30 days'), findsOneWidget);
-      expect(find.text('On-device'), findsOneWidget);
+      expect(find.byIcon(Icons.settings_outlined), findsOneWidget);
 
       // Tap Vault tab
       await tester.tap(find.text('Vault'));
@@ -211,7 +213,7 @@ void main() {
       // Modal closes and live record item is rendered
       expect(find.text('New Asset Record'), findsNothing);
       expect(find.text('Sony OLED TV'), findsOneWidget);
-      expect(find.text('Value: PHP 65,000.00'), findsOneWidget);
+      expect(find.text('PHP 65,000.00'), findsOneWidget);
 
       // Verify directly in Drift SQLite database
       final recordsInDb = await inMemoryDb.select(inMemoryDb.records).get();
@@ -381,7 +383,7 @@ void main() {
       // Modal closes, task card is displayed in Pending list
       expect(find.text('New Task / Responsibility'), findsNothing);
       expect(find.text('Clean AC Air Filter'), findsOneWidget);
-      expect(find.text('MEDIUM'), findsOneWidget);
+      expect(find.text('Medium'), findsOneWidget);
 
       // Toggle task completion via radio button
       await tester.tap(find.byIcon(Icons.radio_button_unchecked));
@@ -467,9 +469,9 @@ void main() {
       await tester.pumpAndSettle();
 
       // Recent updates list displays the newly saved asset on TodayScreen
-      expect(find.text('Recent Records Activity'), findsOneWidget);
+      expect(find.text('Recent records'), findsOneWidget);
       expect(find.descendant(of: find.byType(TodayScreen), matching: find.text('MacBook Pro M3')), findsOneWidget);
-      expect(find.descendant(of: find.byType(TodayScreen), matching: find.text('ASSET')), findsOneWidget);
+      expect(find.descendant(of: find.byType(TodayScreen), matching: find.text('Asset')), findsWidgets);
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 100));
@@ -569,23 +571,22 @@ void main() {
       await tester.tap(find.text('Add First Document'));
       await tester.pumpAndSettle();
 
-      // New Vault Document modal
-      expect(find.text('New Vault Document'), findsOneWidget);
+      // New document modal
+      expect(find.text('New document'), findsOneWidget);
 
       // Fill fields
-      await tester.enterText(find.widgetWithText(TextFormField, 'Document Title *'), 'Samsung Refrigerator Warranty');
-      await tester.enterText(find.widgetWithText(TextFormField, 'File Name *'), 'warranty.pdf');
-      await tester.enterText(find.widgetWithText(TextFormField, 'File Size (KB)'), '1024');
+      await tester.enterText(find.widgetWithText(TextFormField, 'Title'), 'Samsung Refrigerator Warranty');
+      await tester.enterText(find.widgetWithText(TextFormField, 'File name'), 'warranty.pdf');
+      await tester.enterText(find.widgetWithText(TextFormField, 'Size (KB)'), '1024');
 
       // Save document
-      await tester.tap(find.text('Save Document'));
+      await tester.tap(find.text('Save document'));
       await tester.pumpAndSettle();
 
       // Modal closes, document card rendered
-      expect(find.text('New Vault Document'), findsNothing);
+      expect(find.text('New document'), findsNothing);
       expect(find.text('Samsung Refrigerator Warranty'), findsOneWidget);
-      expect(find.text('WARRANTY'), findsOneWidget);
-      expect(find.text('warranty.pdf • 1.0 MB'), findsOneWidget);
+      expect(find.text('PDF document, 1.0 MB'), findsOneWidget);
 
       // Switch to Warranty filter chip -> still visible
       await tester.tap(find.text('Warranty'));
@@ -608,8 +609,8 @@ void main() {
       await tester.pumpAndSettle();
 
       // Verify detail sheet attributes
-      expect(find.descendant(of: find.byType(BottomSheet), matching: find.text('warranty.pdf')), findsOneWidget);
-      expect(find.descendant(of: find.byType(BottomSheet), matching: find.text('WARRANTY')), findsOneWidget);
+      expect(find.descendant(of: find.byType(BottomSheet), matching: find.text('warranty.pdf')), findsAtLeastNWidgets(1));
+      expect(find.descendant(of: find.byType(BottomSheet), matching: find.text('Added to Warranty')), findsOneWidget);
 
       // Tap Move to Trash button
       await tester.tap(find.text('Move to Trash'));
@@ -672,22 +673,28 @@ void main() {
       await tester.pumpAndSettle();
 
       // Verify Estimated Value is displayed
-      expect(find.text('PHP 25,000.00'), findsOneWidget);
-      expect(find.text('Log Maintenance / Expense'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(AssetDetailSheet),
+          matching: find.text('PHP 25,000.00'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Log maintenance or expense'), findsOneWidget);
 
-      // Tap Log Maintenance / Expense
-      await tester.tap(find.text('Log Maintenance / Expense'));
+      // Tap Log maintenance or expense
+      await tester.tap(find.text('Log maintenance or expense'));
       await tester.pumpAndSettle();
 
       // AddExpenseSheet opens with linked asset prioritized
-      expect(find.text('Log Maintenance'), findsOneWidget);
+      expect(find.text('Log maintenance'), findsOneWidget);
 
-      // Fill in expense details: Title, Amount, Category
-      await tester.enterText(find.widgetWithText(TextFormField, 'Expense Title *'), 'Synthetic Oil & Spark Plug');
-      await tester.enterText(find.widgetWithText(TextFormField, 'Amount (PHP) *'), '1250.00');
+      // Fill in expense details: Title, Amount
+      await tester.enterText(find.widgetWithText(TextFormField, 'What was done (required)'), 'Synthetic Oil & Spark Plug');
+      await tester.enterText(find.widgetWithText(TextFormField, 'Cost in PHP (required)'), '1250.00');
 
       // Submit the form
-      await tester.tap(find.text('Save Expense'));
+      await tester.tap(find.text('Save maintenance'));
       await tester.pumpAndSettle();
 
       // SnackBar feedback appears
@@ -695,7 +702,7 @@ void main() {
 
       // AssetDetailSheet beneath is revealed and reactively updated with Maintenance Costs and Total Ownership Cost (25,000 + 1,250 = 26,250)
       expect(find.text('Maintenance Costs'), findsOneWidget);
-      expect(find.text('PHP 1,250.00'), findsOneWidget);
+      expect(find.text('PHP 1,250.00'), findsAtLeastNWidgets(1));
       expect(find.text('Total Ownership Cost'), findsOneWidget);
       expect(find.text('PHP 26,250.00'), findsOneWidget);
 
@@ -709,27 +716,38 @@ void main() {
 
       // Verify dashboard metrics reflect the recorded expense
       expect(find.text('Total spent'), findsOneWidget);
-      expect(find.text('PHP 1,250.00'), findsOneWidget);
+      expect(find.text('PHP 1,250.00'), findsWidgets);
 
-      // Verify Recent Records Activity shows the expense
+      // Verify Recent records shows the expense with its trailing type label
+      expect(find.text('Recent records'), findsOneWidget);
       expect(find.text('Synthetic Oil & Spark Plug'), findsOneWidget);
-      expect(find.text('EXPENSE'), findsOneWidget);
+      expect(find.text('Expense'), findsWidgets);
+      expect(find.text('EXPENSE'), findsNothing);
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 100));
     });
 
-    testWidgets('Tapping Sanctuary badge opens Sanctuary Archival sheet, offers encrypted export and rejects invalid legacy data', (WidgetTester tester) async {
-      await tester.pumpWidget(buildTestWidget());
-      await tester.pumpAndSettle();
-
-      // Navigate to Today screen
-      await tester.tap(find.text('Today'));
-      await tester.pumpAndSettle();
-
-      // Tap Sanctuary badge
-      expect(find.text('On-device'), findsOneWidget);
-      await tester.tap(find.text('On-device'));
+    testWidgets('Sanctuary Archival sheet offers encrypted export and rejects invalid legacy data', (WidgetTester tester) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(inMemoryDb),
+            workspaceRepositoryProvider.overrideWithValue(WorkspaceRepositoryImpl(inMemoryDb)),
+            categoryRepositoryProvider.overrideWithValue(CategoryRepositoryImpl(inMemoryDb)),
+            recordRepositoryProvider.overrideWithValue(RecordRepositoryImpl(inMemoryDb)),
+            taskRepositoryProvider.overrideWithValue(TaskRepositoryImpl(inMemoryDb)),
+            documentRepositoryProvider.overrideWithValue(DocumentRepositoryImpl(inMemoryDb)),
+            expenseRepositoryProvider.overrideWithValue(ExpenseRepositoryImpl(inMemoryDb)),
+            billRepositoryProvider.overrideWithValue(BillRepositoryImpl(inMemoryDb)),
+            backupRepositoryProvider.overrideWithValue(BackupRepositoryImpl(inMemoryDb)),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const Scaffold(body: BackupSheet()),
+          ),
+        ),
+      );
       await tester.pumpAndSettle();
 
       // Sanctuary Archival bottom sheet is displayed
@@ -782,35 +800,36 @@ void main() {
       await tester.tap(find.byKey(const Key('quick_add_bill')));
       await tester.pumpAndSettle();
 
-      // Add Utility Bill bottom sheet opens
-      expect(find.text('Add Utility Bill'), findsOneWidget);
+      // Add bill or subscription bottom sheet opens
+      expect(find.text('Add bill or subscription'), findsOneWidget);
 
       // Fill in primary details
-      await tester.enterText(find.widgetWithText(TextFormField, 'Bill Title *'), 'Meralco Electric Bill');
-      await tester.enterText(find.widgetWithText(TextFormField, 'Amount Due *'), '3450.50');
+      await tester.enterText(find.widgetWithText(TextFormField, 'Title (required)'), 'Meralco Electric Bill');
+      await tester.enterText(find.byKey(const Key('bill_amount_due_field')), '3450.50');
 
-      // Expand optional Billing Details & Notes drawer for Provider and Account
+      // Expand optional Billing details and notes drawer for Provider and Account
       await tester.tap(find.byKey(const Key('bill_more_details_toggle')));
       await tester.pumpAndSettle();
       await tester.enterText(find.widgetWithText(TextFormField, 'Provider / Issuer'), 'Meralco Power');
       await tester.enterText(find.widgetWithText(TextFormField, 'Account / Ref No.'), 'ACC-987654');
 
       // Scroll to Save button and tap
-      await tester.ensureVisible(find.text('Save Bill'));
+      await tester.ensureVisible(find.text('Save bill'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Save Bill'));
+      await tester.tap(find.text('Save bill'));
       await tester.pumpAndSettle();
 
       // Navigate to Today screen
       await tester.tap(find.text('Today'));
       await tester.pumpAndSettle();
 
-      // Verify Upcoming & Overdue Bills section displays the bill
+      // Verify Next 30 days unified card displays the bill
       expect(find.text('Next 30 days'), findsOneWidget);
-      expect(find.text('Bills & renewals'), findsOneWidget);
+      expect(find.text('1 bill and renewal'), findsOneWidget);
       expect(find.text('Meralco Electric Bill'), findsWidgets);
       expect(find.text('PHP 3,450.50'), findsWidgets);
-      expect(find.text('DUE SOON'), findsWidgets);
+      expect(find.textContaining('· in 7 days'), findsOneWidget);
+      expect(find.text('Maintenance: nothing scheduled'), findsOneWidget);
 
       // Tap on the bill tile to open BillDetailSheet
       final billTile = find.text('Meralco Electric Bill').first;
@@ -822,13 +841,13 @@ void main() {
       // BillDetailSheet is displayed
       expect(find.text('ACC-987654'), findsOneWidget);
       expect(find.text('Meralco Power'), findsOneWidget);
-      expect(find.text('Mark as Paid'), findsOneWidget);
-      expect(find.text('UNPAID'), findsOneWidget);
+      expect(find.text('Log payment'), findsOneWidget);
+      expect(find.text('Unpaid'), findsOneWidget);
 
-      // Scroll to 'Mark as Paid' and tap
-      await tester.ensureVisible(find.text('Mark as Paid'));
+      // Scroll to 'Log payment' and tap
+      await tester.ensureVisible(find.text('Log payment'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Mark as Paid'));
+      await tester.tap(find.text('Log payment'));
       await tester.pumpAndSettle();
 
       // Confirmation dialog appears; confirm payment & expense bridge

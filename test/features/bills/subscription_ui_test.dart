@@ -80,6 +80,24 @@ void main() {
   String isoDate(DateTime dt) =>
       '${dt.year.toString().padLeft(4, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
 
+  String readableDate(DateTime dt) {
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    return '${months[dt.month - 1]} ${dt.day}, ${dt.year}';
+  }
+
   Future<RecordWithBill> seedBill({
     required String id,
     required String title,
@@ -187,8 +205,8 @@ void main() {
         );
 
         // Pick a past Due Date via date picker input mode
-        await tester.ensureVisible(find.textContaining('Due Date:'));
-        await tester.tap(find.textContaining('Due Date:'));
+        await tester.ensureVisible(find.text('Due date'));
+        await tester.tap(find.text('Due date'));
         await tester.pumpAndSettle();
 
         await tester.tap(find.byIcon(Icons.edit_outlined));
@@ -203,7 +221,7 @@ void main() {
 
         // Fill title & amount and save
         await tester.enterText(
-          find.widgetWithText(TextFormField, 'Bill Title *'),
+          find.widgetWithText(TextFormField, 'Title (required)'),
           'iCloud+ 2TB Annual',
         );
         await tester.enterText(
@@ -211,8 +229,9 @@ void main() {
           '5990.00',
         );
 
-        await tester.ensureVisible(find.text('Save Bill'));
-        await tester.tap(find.text('Save Bill'));
+        await tester.ensureVisible(find.text('Save bill'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Save bill'));
         await tester.pumpAndSettle();
 
         // Verify persisted row in Drift
@@ -262,9 +281,9 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('Monthly'), findsOneWidget);
-        expect(find.text('Manual'), findsOneWidget);
-        expect(find.text('No payments logged yet.'), findsOneWidget);
-        expect(find.text('Log Payment & Advance Cycle'), findsOneWidget);
+        expect(find.text('Off'), findsAtLeastNWidgets(1));
+        expect(find.byKey(const Key('bill_payment_history_section')), findsNothing);
+        expect(find.text('Log payment & advance cycle'), findsOneWidget);
 
         // Open confirm payment dialog
         await tester.ensureVisible(find.byKey(const Key('bill_log_payment_button')));
@@ -284,16 +303,14 @@ void main() {
         await tester.pumpAndSettle();
 
         // Reactive UI update: sheet stays open, due date advances, history shows Manual + Paid late
-        // and exact today's calendar date (no UTC+8 off-by-one shift) in Last Paid On + Payment History
-        final todayIso = isoDate(DateTime.now());
+        // and exact today's calendar date (no UTC+8 off-by-one shift) in Payment History
+        final todayReadable = readableDate(DateTime.now());
         expect(find.byKey(const Key('bill_payment_history_section')), findsOneWidget);
-        expect(find.textContaining(isoDate(expectedNextDue)), findsOneWidget);
-        expect(find.text('Last Paid On'), findsOneWidget);
-        expect(find.text(todayIso), findsAtLeastNWidgets(2));
+        expect(find.textContaining(readableDate(expectedNextDue)), findsOneWidget);
         expect(
           find.descendant(
             of: find.byKey(const Key('bill_payment_history_section')),
-            matching: find.text(todayIso),
+            matching: find.text(todayReadable),
           ),
           findsOneWidget,
         );
@@ -341,7 +358,7 @@ void main() {
         expect(find.text('Other Utility'), findsNothing);
 
         final darkScheme = AppTheme.darkTheme.colorScheme;
-        final logBtn = tester.widget<ElevatedButton>(
+        final logBtn = tester.widget<FilledButton>(
           find.byKey(const Key('bill_log_payment_button')),
         );
         expect(logBtn.style?.backgroundColor?.resolve({}), equals(darkScheme.primary));
@@ -373,7 +390,6 @@ void main() {
         final historicalDate = DateTime(nextDue.year, nextDue.month - 2, 10);
         final historicalUsDate =
             '${historicalDate.month.toString().padLeft(2, '0')}/${historicalDate.day.toString().padLeft(2, '0')}/${historicalDate.year}';
-        final historicalIso = isoDate(historicalDate);
         final nextDueIso = isoDate(nextDue);
 
         final seeded = await seedBill(
@@ -447,7 +463,7 @@ void main() {
         expect(
           find.descendant(
             of: find.byKey(const Key('bill_payment_history_section')),
-            matching: find.text(historicalIso),
+            matching: find.text(readableDate(historicalDate)),
           ),
           findsOneWidget,
         );
@@ -491,12 +507,14 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.textContaining(isoDate(expectedAdvancedDue)), findsOneWidget);
-        expect(find.text('Last Paid On'), findsOneWidget);
+        expect(find.textContaining(readableDate(expectedAdvancedDue)), findsOneWidget);
+        final menuBtnKey = Key('payment_log_menu_${paid.bill.linkedExpenseRecordId}');
         final deleteBtnKey = Key('delete_payment_log_${paid.bill.linkedExpenseRecordId}');
-        expect(find.byKey(deleteBtnKey), findsOneWidget);
+        expect(find.byKey(menuBtnKey), findsOneWidget);
 
-        await tester.ensureVisible(find.byKey(deleteBtnKey));
+        await tester.ensureVisible(find.byKey(menuBtnKey));
+        await tester.tap(find.byKey(menuBtnKey));
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(deleteBtnKey));
         await tester.pumpAndSettle();
 
@@ -504,9 +522,9 @@ void main() {
         await tester.tap(find.widgetWithText(ElevatedButton, 'Delete'));
         await tester.pumpAndSettle();
 
-        expect(find.text('No payments logged yet.'), findsOneWidget);
-        expect(find.text('Last Paid On'), findsNothing);
-        expect(find.text('${isoDate(dueDate)} (Due today)'), findsOneWidget);
+        expect(find.byKey(const Key('bill_payment_history_section')), findsNothing);
+        expect(find.text(readableDate(dueDate)), findsOneWidget);
+        expect(find.text('Due today'), findsOneWidget);
 
         final refreshed = await billRepo.getBillById('bill-del-history-ui');
         expect(refreshed!.bill.dueDate, equals(dueDate));
@@ -599,8 +617,8 @@ void main() {
         final usDate =
             '${pastDate.month.toString().padLeft(2, '0')}/${pastDate.day.toString().padLeft(2, '0')}/${pastDate.year}';
 
-        await tester.ensureVisible(find.textContaining('Due Date:'));
-        await tester.tap(find.textContaining('Due Date:'));
+        await tester.ensureVisible(find.text('Due date'));
+        await tester.tap(find.text('Due date'));
         await tester.pumpAndSettle();
         await tester.tap(find.byIcon(Icons.edit_outlined));
         await tester.pumpAndSettle();
@@ -609,15 +627,16 @@ void main() {
         await tester.pumpAndSettle();
 
         await tester.enterText(
-          find.widgetWithText(TextFormField, 'Bill Title *'),
+          find.widgetWithText(TextFormField, 'Title (required)'),
           'YouTube Premium',
         );
         await tester.enterText(
           find.byKey(const Key('bill_amount_due_field')),
           '189.00',
         );
-        await tester.ensureVisible(find.text('Save Bill'));
-        await tester.tap(find.text('Save Bill'));
+        await tester.ensureVisible(find.text('Save bill'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Save bill'));
         await tester.pumpAndSettle();
 
         final bills = await db.select(db.bills).get();
@@ -669,7 +688,7 @@ void main() {
         expect(
           find.descendant(
             of: find.byKey(const Key('bill_detail_status_pill')),
-            matching: find.text('UNPAID'),
+            matching: find.text('Unpaid'),
           ),
           findsOneWidget,
         );
@@ -687,7 +706,7 @@ void main() {
         expect(
           find.descendant(
             of: find.byKey(const Key('bill_detail_status_pill')),
-            matching: find.text('PAUSED'),
+            matching: find.text('Paused'),
           ),
           findsOneWidget,
         );
@@ -706,7 +725,7 @@ void main() {
         expect(
           find.descendant(
             of: find.byKey(const Key('bill_detail_status_pill')),
-            matching: find.text('UNPAID'),
+            matching: find.text('Unpaid'),
           ),
           findsOneWidget,
         );
@@ -723,7 +742,7 @@ void main() {
         expect(
           find.descendant(
             of: find.byKey(const Key('bill_detail_status_pill')),
-            matching: find.text('CANCELLED'),
+            matching: find.text('Cancelled'),
           ),
           findsOneWidget,
         );

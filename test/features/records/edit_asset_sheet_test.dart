@@ -274,7 +274,7 @@ void main() {
         await tester.pumpAndSettle();
 
         // Initial formatted PMS interval uses comma & full word 'months'
-        expect(find.text('1,000 km or 6 months'), findsOneWidget);
+        expect(find.textContaining('1,000 km or 6 months'), findsOneWidget);
         expect(find.byKey(const Key('edit_asset_button')), findsOneWidget);
 
         // Open EditAssetSheet
@@ -350,8 +350,8 @@ void main() {
         expect(find.byKey(const Key('edit_asset_sheet')), findsNothing);
         expect(find.text('Needs Repair'), findsOneWidget);
         expect(find.text('Covered Slot B2'), findsOneWidget);
-        expect(find.text('1,200 km'), findsOneWidget);
-        expect(find.text('1,500 km or 3 months'), findsOneWidget);
+        expect(find.textContaining('1,200 km'), findsOneWidget);
+        expect(find.textContaining('1,500 km or 3 months'), findsOneWidget);
         expect(find.textContaining('2,700 km'), findsOneWidget);
         expect(find.text('PHP 15,500.00'), findsOneWidget);
         expect(find.text('NEW-456'), findsOneWidget);

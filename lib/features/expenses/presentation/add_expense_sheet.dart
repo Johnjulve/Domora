@@ -34,6 +34,7 @@ class AddExpenseSheet extends ConsumerStatefulWidget {
   final String? initialTaskRecordId;
   final String? initialExpenseCategory;
   final bool prioritizeAssetLink;
+  final bool isMaintenanceMode;
   final bool expandNotesByDefault;
   final RecordWithExpense? existingItem;
 
@@ -43,6 +44,7 @@ class AddExpenseSheet extends ConsumerStatefulWidget {
     this.initialTaskRecordId,
     this.initialExpenseCategory,
     this.prioritizeAssetLink = false,
+    this.isMaintenanceMode = false,
     this.expandNotesByDefault = false,
     this.existingItem,
   });
@@ -75,7 +77,196 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
   bool _isMoreDetailsExpanded = false;
   bool _isSubmitting = false;
 
+  static const List<String> _monthNames = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+
   bool get _isEditMode => widget.existingItem != null;
+
+  bool get _isMaintenanceMode =>
+      widget.isMaintenanceMode ||
+      widget.prioritizeAssetLink ||
+      (widget.existingItem == null &&
+          widget.initialExpenseCategory == ExpenseCategory.maintenance.value);
+
+  String _formatDate(DateTime dt) =>
+      '${_monthNames[dt.month - 1]} ${dt.day}, ${dt.year}';
+
+  String _formatIntWithCommas(int value) {
+    final s = value.toString();
+    final buf = StringBuffer();
+    for (var i = 0; i < s.length; i++) {
+      if (i > 0 && (s.length - i) % 3 == 0) buf.write(',');
+      buf.write(s[i]);
+    }
+    return buf.toString();
+  }
+
+  String _descriptionForCategory(String value, String label) {
+    final lowerVal = value.trim().toLowerCase();
+    final lowerLabel = label.trim().toLowerCase();
+    if (lowerVal == ExpenseCategory.maintenance.value) {
+      return 'Fixing or servicing something you own';
+    }
+    if (lowerVal == ExpenseCategory.purchase.value) {
+      return 'Buying goods, food or a new item';
+    }
+    if (lowerVal == ExpenseCategory.utility.value) {
+      return 'Power, water, gas or internet';
+    }
+    if (lowerVal == ExpenseCategory.service.value) {
+      return 'Paying for expertise, like legal or medical';
+    }
+    if (lowerVal == ExpenseCategory.subscription.value) {
+      return 'Recurring plans and membership fees';
+    }
+    if (lowerVal == ExpenseCategory.other.value) {
+      return 'Anything that fits no other category';
+    }
+    if (lowerLabel.contains('withdraw') || lowerLabel.contains('deposit')) {
+      return 'Moving your money, not spending it';
+    }
+    return 'Custom expense category';
+  }
+
+  Future<void> _showCategoryPickerSheet(
+    BuildContext context,
+    List<_ExpenseCategoryOption> categoryOptions,
+  ) async {
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) {
+        final maxHeight = MediaQuery.of(sheetCtx).size.height * 0.78;
+        return Container(
+          constraints: BoxConstraints(maxHeight: maxHeight),
+          decoration: BoxDecoration(
+            color: Theme.of(sheetCtx).bottomSheetTheme.backgroundColor ??
+                sheetCtx.surfaceCard,
+            borderRadius: const BorderRadius.vertical(
+              top: Radius.circular(AppTheme.sheetRadius),
+            ),
+            border: Border(
+              top: BorderSide(color: sheetCtx.borderSubtle),
+              left: BorderSide(color: sheetCtx.borderSubtle),
+              right: BorderSide(color: sheetCtx.borderSubtle),
+            ),
+          ),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 20, 12, 8),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Choose category',
+                        style: AppTypography.sectionTitle.copyWith(
+                          color: sheetCtx.textPrimary,
+                        ),
+                      ),
+                      IconButton(
+                        icon: Icon(Icons.close, color: sheetCtx.textPrimary),
+                        onPressed: () => Navigator.of(sheetCtx).pop(),
+                      ),
+                    ],
+                  ),
+                ),
+                Flexible(
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                    itemCount: categoryOptions.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 8),
+                    itemBuilder: (_, index) {
+                      final option = categoryOptions[index];
+                      final isSelected = option.value == _expenseCategory;
+                      final description = _descriptionForCategory(
+                        option.value,
+                        option.label,
+                      );
+                      return InkWell(
+                        key: Key('expense_category_option_${option.value}'),
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () => Navigator.of(sheetCtx).pop(option.value),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 12,
+                          ),
+                          decoration: BoxDecoration(
+                            color: isSelected
+                                ? sheetCtx.brandAccent.withValues(alpha: 0.08)
+                                : sheetCtx.surfaceContainerLow,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: isSelected
+                                  ? sheetCtx.brandAccent
+                                  : sheetCtx.borderSubtle,
+                              width: isSelected ? 1.5 : 1,
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      option.label,
+                                      style: AppTypography.cardTitle.copyWith(
+                                        fontSize: 14,
+                                        color: sheetCtx.textPrimary,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      description,
+                                      style: AppTypography.caption.copyWith(
+                                        color: sheetCtx.textSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              if (isSelected) ...[
+                                const SizedBox(width: 10),
+                                Icon(
+                                  Icons.check_circle_rounded,
+                                  size: 20,
+                                  color: sheetCtx.brandAccent,
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+
+    if (picked != null && mounted) {
+      setState(() {
+        _expenseCategory = picked;
+        if (picked != ExpenseCategory.utility.value &&
+            picked != ExpenseCategory.subscription.value) {
+          _selectedBillRecordId = null;
+        }
+      });
+    }
+  }
 
   @override
   void initState() {
@@ -109,9 +300,12 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
       _isMoreDetailsExpanded = widget.expandNotesByDefault ||
           _notesController.text.trim().isNotEmpty ||
           hasNonDefaultPayment ||
-          hasNonProminentAsset;
+          hasNonProminentAsset ||
+          _selectedBillRecordId != null;
     } else {
-      _expenseCategory = widget.initialExpenseCategory ?? ExpenseCategory.maintenance.value;
+      _expenseCategory = _isMaintenanceMode
+          ? ExpenseCategory.maintenance.value
+          : (widget.initialExpenseCategory ?? ExpenseCategory.other.value);
       _transactionDate = DateTime.now();
       _selectedAssetRecordId = widget.initialAssetRecordId;
       _isMoreDetailsExpanded = widget.expandNotesByDefault;
@@ -656,13 +850,25 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
         : activeAssets.where((a) => a.record.id == _selectedAssetRecordId).firstOrNull;
     final showOdometer =
         _expenseCategory == ExpenseCategory.maintenance.value && _isVehicleAsset(selectedAsset);
-    final isMaintenanceTitle = _isEditMode
-        ? (_expenseCategory == ExpenseCategory.maintenance.value &&
-            (widget.prioritizeAssetLink || _selectedAssetRecordId != null))
-        : widget.prioritizeAssetLink;
+    final isMaintenance = _isMaintenanceMode ||
+        (_isEditMode &&
+            _expenseCategory == ExpenseCategory.maintenance.value &&
+            (widget.prioritizeAssetLink || _selectedAssetRecordId != null));
     final headerTitle = _isEditMode
-        ? (isMaintenanceTitle ? 'Edit Maintenance' : 'Edit Expense')
-        : (isMaintenanceTitle ? 'Log Maintenance' : 'Log Expense');
+        ? (isMaintenance ? 'Edit maintenance' : 'Edit expense')
+        : (isMaintenance ? 'Log maintenance' : 'Log expense');
+    final primaryButtonLabel = _isEditMode
+        ? 'Save changes'
+        : (isMaintenance ? 'Save maintenance' : 'Save expense');
+    final selectedCategoryOption = categoryOptions
+        .where((o) => o.value == _expenseCategory)
+        .firstOrNull;
+    final selectedCategoryLabel =
+        selectedCategoryOption?.label ?? _expenseCategory;
+    final selectedCategoryDescription = _descriptionForCategory(
+      _expenseCategory,
+      selectedCategoryLabel,
+    );
 
     return Container(
       decoration: BoxDecoration(
@@ -704,14 +910,47 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
                   ],
                 ),
                 const SizedBox(height: 16),
+                if (isMaintenance) ...[
+                  DropdownButtonFormField<String?>(
+                    key: const Key('maintenance_asset_dropdown'),
+                    isExpanded: true,
+                    dropdownColor: context.surfaceCard,
+                    initialValue: selectedAsset?.record.id,
+                    decoration: InputDecoration(
+                      labelText: 'Asset (required)',
+                      filled: true,
+                      fillColor: context.surfaceContainerLow,
+                    ),
+                    items: activeAssets.map((a) {
+                      return DropdownMenuItem<String?>(
+                        value: a.record.id,
+                        child: Text(
+                          a.record.title,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: context.textPrimary),
+                        ),
+                      );
+                    }).toList(),
+                    onChanged: (val) => setState(() => _selectedAssetRecordId = val),
+                    validator: (val) {
+                      if (activeAssets.isNotEmpty && val == null) {
+                        return 'Asset is required';
+                      }
+                      return null;
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 TextFormField(
                   controller: _titleController,
                   style: TextStyle(color: context.textPrimary),
                   decoration: InputDecoration(
-                    labelText: 'Expense Title *',
-                    hintText: widget.prioritizeAssetLink
-                        ? 'e.g. Engine Oil & Filter Change'
-                        : 'e.g. Groceries, Fuel, Deposit',
+                    labelText: isMaintenance
+                        ? 'What was done (required)'
+                        : 'Title (required)',
+                    hintText: isMaintenance
+                        ? 'e.g. Engine oil'
+                        : 'e.g. Beefsilog',
                     filled: true,
                     fillColor: context.surfaceContainerLow,
                   ),
@@ -724,153 +963,6 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
                   },
                 ),
                 const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  key: const Key('expense_category_dropdown'),
-                  isExpanded: true,
-                  dropdownColor: context.surfaceCard,
-                  initialValue: _expenseCategory,
-                  decoration: InputDecoration(
-                    labelText: 'Category',
-                    filled: true,
-                    fillColor: context.surfaceContainerLow,
-                  ),
-                  items: categoryOptions.map((cat) {
-                    return DropdownMenuItem(
-                      value: cat.value,
-                      child: Text(
-                        cat.label,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: context.textPrimary),
-                      ),
-                    );
-                  }).toList(),
-                  onChanged: (val) {
-                    if (val == null) return;
-                    setState(() {
-                      _expenseCategory = val;
-                      if (val != ExpenseCategory.utility.value &&
-                          val != ExpenseCategory.subscription.value) {
-                        _selectedBillRecordId = null;
-                      }
-                    });
-                  },
-                ),
-                if (subCategoriesAsync.hasError) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    'Custom categories unavailable: ${subCategoriesAsync.error}',
-                    style: AppTypography.caption.copyWith(color: AppColors.statusDangerStroke),
-                  ),
-                ],
-                if (_isBillRelatedCategory || _selectedBillRecordId != null) ...[
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<String?>(
-                    key: const Key('expense_link_bill_dropdown'),
-                    isExpanded: true,
-                    dropdownColor: context.surfaceCard,
-                    initialValue: selectedBill?.record.id,
-                    decoration: InputDecoration(
-                      labelText: 'Link to Bill / Subscription (Optional)',
-                      filled: true,
-                      fillColor: context.surfaceContainerLow,
-                    ),
-                    items: [
-                      DropdownMenuItem<String?>(
-                        value: null,
-                        child: Text(
-                          'None (Standalone Expense)',
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(color: context.textPrimary),
-                        ),
-                      ),
-                      for (final b in eligibleBills)
-                        DropdownMenuItem<String?>(
-                          value: b.record.id,
-                          child: Text(
-                            '${b.record.title} (${(b.bill.isPastDue && b.bill.paymentStatus != BillPaymentStatus.paid.value && !b.bill.isPaused && !b.bill.isCancelled) ? 'OVERDUE' : b.bill.paymentStatus.toUpperCase()})',
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(color: context.textPrimary),
-                          ),
-                        ),
-                    ],
-                    onChanged: (val) {
-                      setState(() {
-                        _selectedBillRecordId = val;
-                        if (val != null) {
-                          final picked =
-                              eligibleBills.where((b) => b.record.id == val).firstOrNull;
-                          if (picked != null) {
-                            if (_titleController.text.trim().isEmpty) {
-                              _titleController.text = 'Paid: ${picked.record.title}';
-                            }
-                            if (_amountController.text.trim().isEmpty &&
-                                picked.bill.amountDueMinor > 0) {
-                              _amountController.text = CurrencyFormatter.formatMinorNumber(
-                                picked.bill.amountDueMinor,
-                              );
-                            }
-                          }
-                        }
-                      });
-                    },
-                  ),
-                  if (!_isEditMode && selectedBill == null) ...[
-                    const SizedBox(height: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: context.surfaceContainerLow,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: context.borderSubtle),
-                      ),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              'Need a due date or recurring tracking?',
-                              style: AppTypography.caption.copyWith(color: context.textSecondary),
-                            ),
-                          ),
-                          TextButton(
-                            key: const Key('expense_switch_to_bill_button'),
-                            style: TextButton.styleFrom(
-                              foregroundColor: context.brandAccent,
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                              minimumSize: Size.zero,
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            ),
-                            onPressed: () {
-                              final navigator = Navigator.of(context);
-                              final parentContext = navigator.context;
-                              final initialUtilityType =
-                                  _expenseCategory == ExpenseCategory.subscription.value
-                                      ? UtilityType.subscription.value
-                                      : UtilityType.electricity.value;
-                              final trimmedTitle = _titleController.text.trim();
-                              final trimmedAmount = _amountController.text.trim();
-                              final assetId = _selectedAssetRecordId;
-                              navigator.pop();
-                              showModalBottomSheet<bool>(
-                                context: parentContext,
-                                isScrollControlled: true,
-                                backgroundColor: Colors.transparent,
-                                builder: (_) => AddBillSheet(
-                                  initialUtilityType: initialUtilityType,
-                                  initialTitle: trimmedTitle.isEmpty ? null : trimmedTitle,
-                                  initialAmountText:
-                                      trimmedAmount.isEmpty ? null : trimmedAmount,
-                                  initialAssetRecordId: assetId,
-                                ),
-                              );
-                            },
-                            child: const Text('Add as Bill'),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ],
-                const SizedBox(height: 12),
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -882,8 +974,10 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
                         inputFormatters: const [ThousandsSeparatorInputFormatter()],
                         decoration: InputDecoration(
-                          labelText: 'Amount ($effectiveCurrency) *',
-                          hintText: 'e.g. 1,250.00',
+                          labelText: isMaintenance
+                              ? 'Cost in $effectiveCurrency (required)'
+                              : 'Amount in $effectiveCurrency (required)',
+                          hintText: '0.00',
                           filled: true,
                           fillColor: context.surfaceContainerLow,
                         ),
@@ -912,7 +1006,7 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
                             fillColor: context.surfaceContainerLow,
                           ),
                           child: Text(
-                            '${_transactionDate.year}-${_transactionDate.month.toString().padLeft(2, '0')}-${_transactionDate.day.toString().padLeft(2, '0')}',
+                            _formatDate(_transactionDate),
                             style: AppTypography.bodyPrimary.copyWith(color: context.textPrimary),
                             overflow: TextOverflow.ellipsis,
                           ),
@@ -921,65 +1015,102 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 12),
-                if (_shouldShowAssetProminently)
-                  AssetPickerTile(
-                    selectedAssetRecordId: _selectedAssetRecordId,
-                    noneLabel: 'None (General Expense)',
-                    onAssetChanged: (id) => setState(() => _selectedAssetRecordId = id),
-                  ),
-                if (showOdometer) ...[
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 12.0),
-                    child: TextFormField(
-                      controller: _odometerController,
-                      style: TextStyle(color: context.textPrimary),
-                      keyboardType: TextInputType.number,
-                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                if (!isMaintenance) ...[
+                  const SizedBox(height: 12),
+                  InkWell(
+                    key: const Key('expense_category_dropdown'),
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () => _showCategoryPickerSheet(context, categoryOptions),
+                    child: InputDecorator(
                       decoration: InputDecoration(
-                        labelText: 'Odometer at Service (km)',
-                        hintText: selectedAsset?.asset?.odometerReading != null
-                            ? 'Last recorded: ${selectedAsset!.asset!.odometerReading} km'
-                            : 'e.g. 15200',
-                        prefixIcon: Icon(Icons.speed, size: 20, color: context.brandAccent),
+                        labelText: 'Category',
                         filled: true,
                         fillColor: context.surfaceContainerLow,
+                        suffixIcon: Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          color: context.textSecondary,
+                        ),
                       ),
-                      validator: (val) {
-                        final trimmed = val?.trim() ?? '';
-                        if (trimmed.isEmpty) return null;
-                        final parsed = int.tryParse(trimmed);
-                        if (parsed == null || parsed < 0) {
-                          return 'Enter a valid whole number';
-                        }
-                        return null;
-                      },
+                      child: Text(
+                        selectedCategoryLabel,
+                        style: AppTypography.bodyPrimary.copyWith(color: context.textPrimary),
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ),
-                ],
-                _buildMoreDetailsDrawer(context),
-                const SizedBox(height: 20),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Theme.of(context).colorScheme.primary,
-                    foregroundColor: Theme.of(context).colorScheme.onPrimary,
+                  const SizedBox(height: 4),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: Text(
+                      selectedCategoryDescription,
+                      style: AppTypography.caption.copyWith(color: context.textSecondary),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
-                  onPressed: _isSubmitting
-                      ? null
-                      : () => _submit(
-                            activeAssets,
-                            categoryOptions,
-                            eligibleBills,
-                            hasLoadedAssets: assetsAsync.hasValue,
-                            hasLoadedBills: billsAsync.hasValue,
-                          ),
-                  child: _isSubmitting
-                      ? const SizedBox(
-                          height: 20,
-                          width: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                        )
-                      : Text(_isEditMode ? 'Save Changes' : 'Save Expense'),
+                  if (subCategoriesAsync.hasError) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      'Custom categories unavailable: ${subCategoriesAsync.error}',
+                      style: AppTypography.caption.copyWith(color: AppColors.statusDangerStroke),
+                    ),
+                  ],
+                ],
+                if (showOdometer) ...[
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _odometerController,
+                    style: TextStyle(color: context.textPrimary),
+                    keyboardType: TextInputType.number,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    decoration: InputDecoration(
+                      labelText: 'Odometer in km',
+                      hintText: selectedAsset?.asset?.odometerReading != null
+                          ? 'Last reading: ${_formatIntWithCommas(selectedAsset!.asset!.odometerReading!)}'
+                          : 'e.g. 15200',
+                      helperText: 'Used to schedule the next PMS',
+                      filled: true,
+                      fillColor: context.surfaceContainerLow,
+                    ),
+                    validator: (val) {
+                      final trimmed = val?.trim() ?? '';
+                      if (trimmed.isEmpty) return null;
+                      final parsed = int.tryParse(trimmed);
+                      if (parsed == null || parsed < 0) {
+                        return 'Enter a valid whole number';
+                      }
+                      return null;
+                    },
+                  ),
+                ],
+                const SizedBox(height: 12),
+                _buildMoreDetailsDrawer(
+                  context,
+                  isMaintenance: isMaintenance,
+                  eligibleBills: eligibleBills,
+                  selectedBill: selectedBill,
+                ),
+                const SizedBox(height: 20),
+                SizedBox(
+                  height: 50,
+                  child: FilledButton(
+                    onPressed: _isSubmitting
+                        ? null
+                        : () => _submit(
+                              activeAssets,
+                              categoryOptions,
+                              eligibleBills,
+                              hasLoadedAssets: assetsAsync.hasValue,
+                              hasLoadedBills: billsAsync.hasValue,
+                            ),
+                    child: _isSubmitting
+                        ? const SizedBox(
+                            height: 20,
+                            width: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          )
+                        : Text(primaryButtonLabel),
+                  ),
                 ),
               ],
             ),
@@ -989,10 +1120,16 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
     );
   }
 
-  Widget _buildMoreDetailsDrawer(BuildContext context) {
+  Widget _buildMoreDetailsDrawer(
+    BuildContext context, {
+    required bool isMaintenance,
+    required List<RecordWithBill> eligibleBills,
+    required RecordWithBill? selectedBill,
+  }) {
     final hasExtraData = _notesController.text.trim().isNotEmpty ||
         (_paymentMethod != null && _paymentMethod != 'card') ||
-        (!_shouldShowAssetProminently && _selectedAssetRecordId != null);
+        (!isMaintenance && _selectedAssetRecordId != null) ||
+        _selectedBillRecordId != null;
     final paymentMethodItems = <DropdownMenuItem<String>>[
       for (final method in _standardPaymentMethods)
         DropdownMenuItem(
@@ -1030,7 +1167,7 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'Payment Method & Notes',
+                        'Payment method and notes',
                         style: AppTypography.cardTitle.copyWith(
                           fontSize: 13,
                           color: context.textPrimary,
@@ -1080,13 +1217,124 @@ class _AddExpenseSheetState extends ConsumerState<AddExpenseSheet> {
                     items: paymentMethodItems,
                     onChanged: (val) => setState(() => _paymentMethod = val),
                   ),
-                  const SizedBox(height: 10),
-                  if (!_shouldShowAssetProminently)
+                  if (!isMaintenance) ...[
+                    const SizedBox(height: 10),
                     AssetPickerTile(
                       selectedAssetRecordId: _selectedAssetRecordId,
                       noneLabel: 'None (General Expense)',
                       onAssetChanged: (id) => setState(() => _selectedAssetRecordId = id),
                     ),
+                  ],
+                  if (!isMaintenance &&
+                      (_isBillRelatedCategory || _selectedBillRecordId != null)) ...[
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<String?>(
+                      key: const Key('expense_link_bill_dropdown'),
+                      isExpanded: true,
+                      dropdownColor: context.surfaceCard,
+                      initialValue: selectedBill?.record.id,
+                      decoration: InputDecoration(
+                        labelText: 'Link to Bill / Subscription (Optional)',
+                        filled: true,
+                        fillColor: context.surfaceCard,
+                      ),
+                      items: [
+                        DropdownMenuItem<String?>(
+                          value: null,
+                          child: Text(
+                            'None (Standalone Expense)',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: context.textPrimary),
+                          ),
+                        ),
+                        for (final b in eligibleBills)
+                          DropdownMenuItem<String?>(
+                            value: b.record.id,
+                            child: Text(
+                              '${b.record.title} (${(b.bill.isPastDue && b.bill.paymentStatus != BillPaymentStatus.paid.value && !b.bill.isPaused && !b.bill.isCancelled) ? 'OVERDUE' : b.bill.paymentStatus.toUpperCase()})',
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(color: context.textPrimary),
+                            ),
+                          ),
+                      ],
+                      onChanged: (val) {
+                        setState(() {
+                          _selectedBillRecordId = val;
+                          if (val != null) {
+                            final picked =
+                                eligibleBills.where((b) => b.record.id == val).firstOrNull;
+                            if (picked != null) {
+                              if (_titleController.text.trim().isEmpty) {
+                                _titleController.text = 'Paid: ${picked.record.title}';
+                              }
+                              if (_amountController.text.trim().isEmpty &&
+                                  picked.bill.amountDueMinor > 0) {
+                                _amountController.text = CurrencyFormatter.formatMinorNumber(
+                                  picked.bill.amountDueMinor,
+                                );
+                              }
+                            }
+                          }
+                        });
+                      },
+                    ),
+                    if (!_isEditMode && selectedBill == null) ...[
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: context.surfaceCard,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: context.borderSubtle),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                'Need a due date or recurring tracking?',
+                                style: AppTypography.caption.copyWith(color: context.textSecondary),
+                              ),
+                            ),
+                            TextButton(
+                              key: const Key('expense_switch_to_bill_button'),
+                              style: TextButton.styleFrom(
+                                foregroundColor: context.brandAccent,
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              onPressed: () {
+                                final navigator = Navigator.of(context);
+                                final parentContext = navigator.context;
+                                final initialUtilityType =
+                                    _expenseCategory == ExpenseCategory.subscription.value
+                                        ? UtilityType.subscription.value
+                                        : UtilityType.electricity.value;
+                                final trimmedTitle = _titleController.text.trim();
+                                final trimmedAmount = _amountController.text.trim();
+                                final assetId = _selectedAssetRecordId;
+                                navigator.pop();
+                                showModalBottomSheet<bool>(
+                                  context: parentContext,
+                                  isScrollControlled: true,
+                                  backgroundColor: Colors.transparent,
+                                  builder: (_) => AddBillSheet(
+                                    initialUtilityType: initialUtilityType,
+                                    initialTitle: trimmedTitle.isEmpty ? null : trimmedTitle,
+                                    initialAmountText:
+                                        trimmedAmount.isEmpty ? null : trimmedAmount,
+                                    initialAssetRecordId: assetId,
+                                  ),
+                                );
+                              },
+                              child: const Text('Add as Bill'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                  const SizedBox(height: 10),
                   TextFormField(
                     controller: _notesController,
                     style: TextStyle(color: context.textPrimary),

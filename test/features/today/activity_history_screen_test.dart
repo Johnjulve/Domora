@@ -5,6 +5,7 @@ import 'package:domora/core/providers/database_providers.dart';
 import 'package:domora/core/theme/app_theme.dart';
 import 'package:domora/features/bills/domain/bill_item.dart';
 import 'package:domora/features/bills/presentation/bill_detail_sheet.dart';
+import 'package:domora/features/expenses/domain/date_range_filter.dart';
 import 'package:domora/features/expenses/domain/expense_item.dart';
 import 'package:domora/features/expenses/presentation/expense_detail_sheet.dart';
 import 'package:domora/features/records/domain/record.dart';
@@ -180,6 +181,7 @@ void main() {
 
   Widget buildSubject({
     ActivityHistoryFilter initialFilter = ActivityHistoryFilter.all,
+    DateRangeFilter? initialDateRange,
     ThemeMode themeMode = ThemeMode.light,
     List<RecordWithExpense>? expenses,
     List<RecordWithBill>? bills,
@@ -214,6 +216,7 @@ void main() {
         themeMode: themeMode,
         home: ActivityHistoryScreen(
           initialFilter: initialFilter,
+          initialDateRange: initialDateRange,
           referenceDate: referenceDate,
         ),
       ),
@@ -234,16 +237,20 @@ void main() {
         expect(find.text('Activity & Transactions'), findsOneWidget);
 
         // All 7 unique items (3 expenses + 1 bill + 1 task + 1 asset + 1 document)
-        expect(find.text('All (7)'), findsOneWidget);
-        expect(find.text('Transactions (3)'), findsOneWidget);
-        expect(find.text('Bills (1)'), findsOneWidget);
-        expect(find.text('Tasks (1)'), findsOneWidget);
-        expect(find.text('Assets (1)'), findsOneWidget);
-        expect(find.text('Documents (1)'), findsOneWidget);
+        expect(find.text('All 7'), findsOneWidget);
+        expect(find.text('Transactions 3'), findsOneWidget);
+        expect(find.text('Bills 1'), findsOneWidget);
+        expect(find.text('Tasks 1'), findsOneWidget);
+        expect(find.text('Assets 1'), findsOneWidget);
+        expect(find.text('Documents 1'), findsOneWidget);
+
+        // Compact date-range dropdown defaults to All time
+        expect(find.byKey(const Key('activity_date_range_dropdown')), findsOneWidget);
+        expect(find.text('All time'), findsOneWidget);
 
         // Date section headers
-        expect(find.text('Today'), findsOneWidget);
-        expect(find.text('Yesterday'), findsOneWidget);
+        expect(find.text('Today, Dec 12'), findsOneWidget);
+        expect(find.text('Yesterday, Dec 11'), findsOneWidget);
         expect(find.text('This Week'), findsOneWidget);
         expect(find.text('November 2026'), findsOneWidget);
         expect(find.text('October 2026'), findsOneWidget);
@@ -299,13 +306,14 @@ void main() {
         expect(find.text('PHP 10,750.00'), findsOneWidget);
         expect(find.text('USD 99.00'), findsAtLeastNWidgets(1));
 
-        // All 3 expense items and their source badges are visible
+        // All 3 expense items and their category subtitles are visible
         expect(find.text('Meralco Dec Payment'), findsOneWidget);
         expect(find.text('Bill Payment'), findsOneWidget);
+        expect(find.text('Bank Transfer'), findsOneWidget);
         expect(find.text('Civic 20k PMS Oil Change'), findsOneWidget);
         expect(find.text('Maintenance'), findsOneWidget);
         expect(find.text('Cloud Storage Annual'), findsOneWidget);
-        expect(find.text('Subscription & Dues'), findsOneWidget);
+        expect(find.text('Subscription & Dues · Nov 15'), findsOneWidget);
 
         // Non-expense items are hidden
         expect(find.text('Meralco Electricity'), findsNothing);
@@ -369,7 +377,7 @@ void main() {
     testWidgets(
       '4. Search bar filters items by title and amount and recovers from empty search with Clear filters',
       (tester) async {
-        tester.view.physicalSize = const Size(420, 900);
+        tester.view.physicalSize = const Size(420, 1200);
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.reset);
 
@@ -579,8 +587,251 @@ void main() {
 
         expect(find.byType(ActivityHistoryScreen), findsOneWidget);
         expect(find.text('Activity & Transactions'), findsOneWidget);
-        expect(find.text('All (7)'), findsOneWidget);
+        expect(find.text('All 7'), findsOneWidget);
         expect(find.byKey(const Key('transactions_summary_card')), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '9. Date-range chip filtering, initialDateRange, summary range label, and Clear filters work together',
+      (tester) async {
+        tester.view.physicalSize = const Size(420, 1000);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          buildSubject(
+            initialFilter: ActivityHistoryFilter.transactions,
+            initialDateRange: const DateRangeFilter.preset(DateRangePreset.thisMonth),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Only Dec 2026 expenses visible (PHP 4,250 + 6,500 = 10,750); Nov USD expense hidden
+        expect(find.byKey(const Key('activity_date_range_dropdown')), findsOneWidget);
+        expect(find.text('This month'), findsOneWidget);
+        expect(find.byKey(const Key('transactions_summary_range_label')), findsOneWidget);
+        expect(find.text('December 2026'), findsOneWidget);
+        expect(find.text('2 transactions'), findsOneWidget);
+        expect(find.text('PHP 10,750.00'), findsOneWidget);
+        expect(find.text('Cloud Storage Annual'), findsNothing);
+
+        // Open date-range dropdown and select Last month -> only Nov USD expense visible
+        await tester.tap(find.byKey(const Key('activity_date_range_dropdown')));
+        await tester.pumpAndSettle();
+        final lastMonthOption = find.byKey(const Key('activity_date_range_lastMonth'));
+        expect(lastMonthOption, findsOneWidget);
+        await tester.tap(lastMonthOption);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Last month'), findsOneWidget);
+        expect(find.text('November 2026'), findsWidgets);
+        expect(find.text('1 transaction'), findsOneWidget);
+        expect(find.text('Cloud Storage Annual'), findsOneWidget);
+        expect(find.text('Meralco Dec Payment'), findsNothing);
+
+        // Search something non-matching and tap Clear filters -> resets date range to All time
+        await tester.enterText(
+          find.byKey(const Key('activity_history_search_field')),
+          'does-not-exist',
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Clear filters'), findsOneWidget);
+
+        await tester.tap(find.text('Clear filters'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('All 7'), findsOneWidget);
+        expect(find.text('All time'), findsOneWidget);
+        expect(find.text('Meralco Dec Payment'), findsOneWidget);
+        expect(find.text('Cloud Storage Annual'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      '10. Date section headers display per-currency transaction totals alongside count and omit totals for non-transaction sections',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 1200);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final todayCoffee = RecordWithExpense(
+          record: makeRecord(
+            id: 'exp-today-1',
+            type: 'expense',
+            title: 'Morning Coffee',
+            updatedAt: todayLate,
+          ),
+          expense: ExpenseItem(
+            recordId: 'exp-today-1',
+            amountMinor: 10000, // PHP 100.00
+            currencyCode: 'php',
+            transactionDate: todayLate,
+            expenseCategory: 'household',
+          ),
+        );
+
+        final todayLunch = RecordWithExpense(
+          record: makeRecord(
+            id: 'exp-today-2',
+            type: 'expense',
+            title: 'Lunch',
+            updatedAt: todayEarly,
+          ),
+          expense: ExpenseItem(
+            recordId: 'exp-today-2',
+            amountMinor: 8000, // PHP 80.00
+            currencyCode: 'PHP',
+            transactionDate: todayEarly,
+            expenseCategory: 'household',
+          ),
+        );
+
+        final yesterdayPhp = RecordWithExpense(
+          record: makeRecord(
+            id: 'exp-yest-php',
+            type: 'expense',
+            title: 'Groceries',
+            updatedAt: yesterday,
+          ),
+          expense: ExpenseItem(
+            recordId: 'exp-yest-php',
+            amountMinor: 18000, // PHP 180.00
+            currencyCode: 'PHP',
+            transactionDate: yesterday,
+            expenseCategory: 'household',
+          ),
+        );
+
+        final yesterdayUsd = RecordWithExpense(
+          record: makeRecord(
+            id: 'exp-yest-usd',
+            type: 'expense',
+            title: 'App Store Purchase',
+            updatedAt: yesterday.subtract(const Duration(hours: 1)),
+          ),
+          expense: ExpenseItem(
+            recordId: 'exp-yest-usd',
+            amountMinor: 500, // USD 5.00
+            currencyCode: 'usd',
+            transactionDate: yesterday.subtract(const Duration(hours: 1)),
+            expenseCategory: 'subscription',
+          ),
+        );
+
+        await tester.pumpWidget(
+          buildSubject(
+            expenses: [todayCoffee, todayLunch, yesterdayPhp, yesterdayUsd],
+            bills: const [],
+            tasks: [taskItem], // in "This Week"
+            records: const [],
+            documents: const [],
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Today: single currency summed (PHP 100.00 + PHP 80.00 = PHP 180.00)
+        final todayHeader = find.byKey(const Key('date_section_header_today'));
+        expect(todayHeader, findsOneWidget);
+        expect(
+          find.descendant(of: todayHeader, matching: find.text('Today, Dec 12')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: todayHeader, matching: find.text('PHP 180.00')),
+          findsOneWidget,
+        );
+
+        // Yesterday: mixed currencies kept separate and sorted alphabetically
+        final yesterdayHeader = find.byKey(const Key('date_section_header_yesterday'));
+        expect(yesterdayHeader, findsOneWidget);
+        expect(
+          find.descendant(of: yesterdayHeader, matching: find.text('Yesterday, Dec 11')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: yesterdayHeader,
+            matching: find.text('PHP 180.00 · USD 5.00'),
+          ),
+          findsOneWidget,
+        );
+
+        // This Week: task-only section shows only the count without any currency total
+        final thisWeekHeader = find.byKey(const Key('date_section_header_this_week'));
+        expect(thisWeekHeader, findsOneWidget);
+        expect(
+          find.descendant(of: thisWeekHeader, matching: find.text('1')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: thisWeekHeader, matching: find.textContaining('PHP')),
+          findsNothing,
+        );
+        expect(
+          find.descendant(of: thisWeekHeader, matching: find.textContaining('USD')),
+          findsNothing,
+        );
+
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '11. Future-dated entries group under Future dated header at the top with date in row subtitle',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final futureDate = DateTime(2026, 12, 29, 9, 0);
+        final futureExpense = RecordWithExpense(
+          record: makeRecord(
+            id: 'exp-future',
+            type: 'expense',
+            title: 'Scheduled Renewal',
+            updatedAt: futureDate,
+          ),
+          expense: ExpenseItem(
+            recordId: 'exp-future',
+            amountMinor: 150000, // PHP 1,500.00
+            currencyCode: 'PHP',
+            transactionDate: futureDate,
+            expenseCategory: 'subscription',
+            paymentMethod: 'cash',
+          ),
+        );
+
+        await tester.pumpWidget(
+          buildSubject(
+            initialFilter: ActivityHistoryFilter.transactions,
+            expenses: [futureExpense, billPaymentExpense],
+            bills: const [],
+            tasks: const [],
+            records: const [],
+            documents: const [],
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final futureHeader = find.byKey(const Key('date_section_header_future_dated'));
+        expect(futureHeader, findsOneWidget);
+        expect(
+          find.descendant(of: futureHeader, matching: find.text('Future dated')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: futureHeader, matching: find.text('PHP 1,500.00')),
+          findsOneWidget,
+        );
+        expect(find.text('Subscription & Dues · Dec 29'), findsOneWidget);
+        expect(find.text('Cash'), findsOneWidget);
+
+        // Future dated appears above Today
+        final futureY = tester.getTopLeft(futureHeader).dy;
+        final todayY = tester.getTopLeft(find.byKey(const Key('date_section_header_today'))).dy;
+        expect(futureY, lessThan(todayY));
         expect(tester.takeException(), isNull);
       },
     );

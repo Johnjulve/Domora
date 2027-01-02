@@ -186,23 +186,23 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.enterText(
-      find.widgetWithText(TextFormField, 'Expense Title *'),
+      find.widgetWithText(TextFormField, 'What was done (required)'),
       '1k Engine Oil Change',
     );
     await tester.enterText(
-      find.widgetWithText(TextFormField, 'Amount (PHP) *'),
+      find.widgetWithText(TextFormField, 'Cost in PHP (required)'),
       '850.00',
     );
     await tester.ensureVisible(
-      find.widgetWithText(TextFormField, 'Odometer at Service (km)'),
+      find.widgetWithText(TextFormField, 'Odometer in km'),
     );
     await tester.enterText(
-      find.widgetWithText(TextFormField, 'Odometer at Service (km)'),
+      find.widgetWithText(TextFormField, 'Odometer in km'),
       '$odometer',
     );
 
-    await tester.ensureVisible(find.text('Save Expense'));
-    await tester.tap(find.text('Save Expense'));
+    await tester.ensureVisible(find.text('Save maintenance'));
+    await tester.tap(find.text('Save maintenance'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
   }

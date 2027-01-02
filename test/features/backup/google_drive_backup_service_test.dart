@@ -1205,7 +1205,12 @@ void main() {
       await tester.pumpAndSettle();
       await tester.enterText(find.byKey(const Key('restore_recovery_key_field')), passphrase);
       await tester.pumpAndSettle();
-      await tap(tester, 'Decrypt & Validate Archive');
+      expect(find.text('Decrypt & Validate Archive'), findsOneWidget);
+      // Settle the scroll after editing before hit-testing the whole button.
+      await tester.ensureVisible(validateBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(validateBtn.hitTestable());
+      await tester.pumpAndSettle();
       expect(find.text('Archive Integrity Verified'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());

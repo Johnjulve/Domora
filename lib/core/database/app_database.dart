@@ -97,6 +97,15 @@ class AppDatabase extends _$AppDatabase {
             );
           }
         }
+        if (from < 12) {
+          if (from >= 6) {
+            await m.addColumn(bills, bills.taskReminderEnabled);
+            await m.addColumn(bills, bills.taskReminderDaysBefore);
+          }
+          if (from >= 3) {
+            await m.addColumn(tasks, tasks.linkedBillRecordId);
+          }
+        }
       },
       beforeOpen: (details) async {
         // Enforce SQLite Foreign Key constraints and enable WAL mode for concurrent reliability

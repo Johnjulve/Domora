@@ -284,16 +284,27 @@ void main() {
       await tester.tap(find.byKey(const Key('quick_add_expense')));
       await tester.pumpAndSettle();
 
-      expect(find.text('Log Expense'), findsOneWidget);
+      expect(find.text('Log expense'), findsOneWidget);
       // Payment Method & Notes collapsed by default
       expect(find.text('Payment Method'), findsNothing);
       expect(find.widgetWithText(TextFormField, 'Notes / Description (Optional)'), findsNothing);
 
-      // Custom sub-category appears in Category dropdown
+      // Custom sub-category appears in Choose category sheet
       await tester.tap(find.byKey(const Key('expense_category_dropdown')));
       await tester.pumpAndSettle();
-      expect(find.text('Condo Dues'), findsWidgets);
+      final categorySheetScrollable = find.byType(Scrollable).last;
+      await tester.scrollUntilVisible(
+        find.text('Withdraw / Deposit'),
+        120,
+        scrollable: categorySheetScrollable,
+      );
       expect(find.text('Withdraw / Deposit'), findsWidgets);
+      await tester.scrollUntilVisible(
+        find.text('Condo Dues'),
+        -120,
+        scrollable: categorySheetScrollable,
+      );
+      expect(find.text('Condo Dues'), findsWidgets);
       await tester.tap(find.text('Condo Dues').last);
       await tester.pumpAndSettle();
 
@@ -367,15 +378,15 @@ void main() {
       await tester.tap(find.byKey(const Key('quick_add_bill')));
       await tester.pumpAndSettle();
 
-      await tester.enterText(find.widgetWithText(TextFormField, 'Bill Title *'), 'Health Plan');
+      await tester.enterText(find.widgetWithText(TextFormField, 'Title (required)'), 'Health Plan');
       await tester.tap(find.byKey(const Key('bill_type_dropdown')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Insurance').last);
       await tester.pumpAndSettle();
-      await tester.enterText(find.widgetWithText(TextFormField, 'Amount Due *'), '1500');
-      await tester.ensureVisible(find.text('Save Bill'));
+      await tester.enterText(find.byKey(const Key('bill_amount_due_field')), '1500');
+      await tester.ensureVisible(find.text('Save bill'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Save Bill'));
+      await tester.tap(find.text('Save bill'));
       await tester.pumpAndSettle();
 
       final billRecords = await (db.select(db.records)..where((r) => r.recordType.equals('bill'))).get();
@@ -388,11 +399,11 @@ void main() {
       await tester.tap(find.byKey(const Key('quick_add_maintenance')));
       await tester.pumpAndSettle();
 
-      await tester.enterText(find.widgetWithText(TextFormField, 'Expense Title *'), 'Brake Pad Service');
-      await tester.enterText(find.widgetWithText(TextFormField, 'Amount (PHP) *'), '950');
-      await tester.ensureVisible(find.text('Save Expense'));
+      await tester.enterText(find.widgetWithText(TextFormField, 'What was done (required)'), 'Brake Pad Service');
+      await tester.enterText(find.widgetWithText(TextFormField, 'Cost in PHP (required)'), '950');
+      await tester.ensureVisible(find.text('Save maintenance'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Save Expense'));
+      await tester.tap(find.text('Save maintenance'));
       await tester.pumpAndSettle();
 
       final expenses = await expenseRepo.getExpensesByWorkspace(AppConstants.defaultWorkspaceId);

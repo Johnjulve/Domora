@@ -343,18 +343,28 @@ void main() {
       expect(find.text('Next PMS'), findsNothing);
       expect(find.text('Motorcycle OR/CR'), findsNothing);
 
-      // Parent Motorcycle card renders with summary metadata pills
-      expect(find.byKey(const Key('record_item_asset-moto-1')), findsOneWidget);
-      expect(find.text('Yamaha NMAX Motorcycle'), findsOneWidget);
-      expect(find.text('1 log'), findsOneWidget);
-      expect(find.text('Next PMS: 20000 km'), findsOneWidget);
-      expect(find.text('1 paper'), findsOneWidget);
+      // Parent Motorcycle card renders with compact 2-row layout and inline count pills
+      final motoTile = find.byKey(const Key('record_item_asset-moto-1'));
+      expect(motoTile, findsOneWidget);
+      expect(find.descendant(of: motoTile, matching: find.text('Yamaha NMAX Motorcycle')), findsOneWidget);
+      final expenseCountPill = find.byKey(const Key('asset_expense_count_asset-moto-1'));
+      expect(expenseCountPill, findsOneWidget);
+      expect(find.descendant(of: expenseCountPill, matching: find.byIcon(Icons.build_outlined)), findsOneWidget);
+      expect(find.descendant(of: expenseCountPill, matching: find.text('1')), findsOneWidget);
+      final docCountPill = find.byKey(const Key('asset_doc_count_asset-moto-1'));
+      expect(docCountPill, findsOneWidget);
+      expect(find.descendant(of: docCountPill, matching: find.byIcon(Icons.description_outlined)), findsOneWidget);
+      expect(find.descendant(of: docCountPill, matching: find.text('1')), findsOneWidget);
+      expect(find.descendant(of: motoTile, matching: find.text('PHP 155,000.00')), findsOneWidget);
+      expect(find.descendant(of: motoTile, matching: find.text('ASSET')), findsNothing);
+      expect(find.descendant(of: motoTile, matching: find.text('Yamaha • NMAX 155 • Garage')), findsOneWidget);
+      expect(find.descendant(of: motoTile, matching: find.text('Next PMS: 20000 km')), findsOneWidget);
 
       // Tapping Motorcycle opens AssetDetailSheet
       await tester.tap(find.byKey(const Key('record_item_asset-moto-1')));
       await tester.pumpAndSettle();
       expect(find.byType(AssetDetailSheet), findsOneWidget);
-      expect(find.text('Log Maintenance / Expense'), findsOneWidget);
+      expect(find.text('Log maintenance or expense'), findsOneWidget);
 
       await flush(tester);
     });
@@ -368,7 +378,9 @@ void main() {
 
       expect(find.byKey(const Key('section_header_cat-bills-expenses')), findsOneWidget);
       expect(find.byKey(const Key('bills_subgroup_Bill')), findsOneWidget);
+      expect(find.byKey(const Key('bills_subgroup_total_Bill')), findsOneWidget);
       expect(find.byKey(const Key('bills_subgroup_Subscription')), findsOneWidget);
+      expect(find.byKey(const Key('bills_subgroup_total_Subscription')), findsOneWidget);
       expect(find.byKey(const Key('bill_item_bill-meralco')), findsOneWidget);
       expect(find.byKey(const Key('bill_item_bill-spotify')), findsOneWidget);
       expect(find.text('1 payment logged'), findsOneWidget);
@@ -490,7 +502,7 @@ void main() {
       // Tapping the search result opens ExpenseDetailSheet
       await tester.tap(expenseTile);
       await tester.pumpAndSettle();
-      expect(find.text('Transaction Date'), findsOneWidget);
+      expect(find.byKey(const Key('expense_hero_summary_card')), findsOneWidget);
 
       await flush(tester);
     });
@@ -674,6 +686,40 @@ void main() {
       await tester.enterText(find.byType(TextField).first, 'bank_transfer');
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('expense_item_exp-groceries-1')), findsOneWidget);
+
+      await flush(tester);
+    });
+
+    testWidgets('10. AssetSummaryTile hides ASSET type badge inside section cards and shows it in flat search when value is absent',
+        (WidgetTester tester) async {
+      final now = DateTime.utc(2026, 11, 25, 11, 0, 0);
+      await recordRepo.createAssetRecord(
+        record: Record(
+          id: 'asset-desk-1',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          categoryId: 'cat-electronics',
+          recordType: 'asset',
+          title: 'Standing Desk',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        asset: const Asset(recordId: 'asset-desk-1', brand: 'FlexiSpot'),
+      );
+
+      await tester.pumpWidget(buildHarness());
+      await tester.pumpAndSettle();
+
+      final deskTileInSection = find.byKey(const Key('record_item_asset-desk-1'));
+      expect(deskTileInSection, findsOneWidget);
+      expect(find.descendant(of: deskTileInSection, matching: find.text('ASSET')), findsNothing);
+
+      // Search mode renders flat AssetSummaryTile with showTypeBadge: true
+      await tester.enterText(find.byType(TextField).first, 'Standing Desk');
+      await tester.pumpAndSettle();
+
+      final deskTileInSearch = find.byKey(const Key('record_item_asset-desk-1'));
+      expect(deskTileInSearch, findsOneWidget);
+      expect(find.descendant(of: deskTileInSearch, matching: find.text('ASSET')), findsOneWidget);
 
       await flush(tester);
     });

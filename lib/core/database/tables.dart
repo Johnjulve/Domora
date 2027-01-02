@@ -97,9 +97,11 @@ class Tasks extends Table {
   TextColumn get status => text().withDefault(const Constant('pending'))(); // 'pending', 'in_progress', 'completed', 'cancelled'
   DateTimeColumn get completedAt => dateTime().nullable()();
   TextColumn get recurrenceRule => text().nullable()(); // 'none', 'daily', 'weekly', 'monthly', 'yearly'
-  TextColumn get taskKind => text().nullable()(); // e.g. 'pms' for auto-scheduled PMS reminders
+  TextColumn get taskKind => text().nullable()(); // e.g. 'pms', 'bill_due'
   @ReferenceName('tasksForAsset')
   TextColumn get assetRecordId => text().nullable().references(Records, #id, onDelete: KeyAction.setNull)();
+  @ReferenceName('tasksForBill')
+  TextColumn get linkedBillRecordId => text().nullable().references(Records, #id, onDelete: KeyAction.setNull)();
 
   @override
   Set<Column> get primaryKey => {recordId};
@@ -169,6 +171,8 @@ class Bills extends Table {
   DateTimeColumn get paidAt => dateTime().nullable()();
   TextColumn get recurrenceCycle => text().nullable()(); // 'weekly', 'monthly', 'quarterly', 'semi_annual', 'annual'
   BoolColumn get autoLogPayment => boolean().withDefault(const Constant(false))();
+  BoolColumn get taskReminderEnabled => boolean().withDefault(const Constant(true))();
+  IntColumn get taskReminderDaysBefore => integer().withDefault(const Constant(5))();
   @ReferenceName('billsForAsset')
   TextColumn get linkedAssetRecordId => text().nullable().references(Records, #id, onDelete: KeyAction.setNull)();
   @ReferenceName('billLinkedExpense')

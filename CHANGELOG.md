@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0-alpha.17] - 2027-01-02
+
+### Added
+- Financial Analytics with date filters, period comparisons, spending breakdowns by category or date, and single-currency trend charts.
+- Preset and custom date ranges in Transaction History, daily totals by currency, and shortcuts from Life Records.
+- Configurable due tasks for recurring bills and subscriptions. Paying a bill completes its linked task. Pausing, cancelling or disabling reminders clears the pending task.
+- **Log Again** and editable **Log History** for repeated expenses.
+
+### Changed
+- Life Records groups repeated standalone expenses and simplifies category labels.
+- Updated Today, task lists, record details, expense and maintenance forms, bill creation, confirmation dialogs and the Document Vault library and sheets.
+- Drift schema v12 adds bill reminder preferences and a link from tasks to bills. Backups preserve these fields. Older backups without them default to reminders enabled five days in advance and no task link.
+
+### Fixed
+- Financial Analytics hides the category chart and cards when a period contains multiple currencies. **By date** keeps totals separate for each currency.
+- When bill processing runs after the due date, existing low- or medium-priority due tasks move to high priority without creating duplicates.
+
 ## [0.1.0-alpha.16] - 2026-12-29
 
 ### Added

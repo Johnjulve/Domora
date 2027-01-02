@@ -91,7 +91,7 @@ void main() {
 
       expect(find.byKey(const Key('vault_missing_file_banner')), findsOneWidget);
       expect(find.byKey(const Key('vault_reattach_file_button')), findsOneWidget);
-      expect(find.text('Open / View Document'), findsNothing);
+      expect(find.text('Open document'), findsNothing);
     });
 
     testWidgets('shows missing-file badge and detail banner with re-attach button in dark mode',
@@ -119,7 +119,7 @@ void main() {
 
       expect(find.byKey(const Key('vault_missing_file_banner')), findsOneWidget);
       expect(find.byKey(const Key('vault_reattach_file_button')), findsOneWidget);
-      expect(find.text('Open / View Document'), findsNothing);
+      expect(find.text('Open document'), findsNothing);
     });
 
     testWidgets('metadata-only docs show no missing-file badge, banner, or open button',
@@ -157,7 +157,7 @@ void main() {
 
       expect(find.byKey(const Key('vault_missing_file_banner')), findsNothing);
       expect(find.byKey(const Key('vault_reattach_file_button')), findsNothing);
-      expect(find.text('Open / View Document'), findsNothing);
+      expect(find.text('Open document'), findsNothing);
 
       await tester.tap(find.byIcon(Icons.close));
       await tester.pumpAndSettle();
@@ -167,7 +167,7 @@ void main() {
 
       expect(find.byKey(const Key('vault_missing_file_banner')), findsNothing);
       expect(find.byKey(const Key('vault_reattach_file_button')), findsNothing);
-      expect(find.text('Open / View Document'), findsNothing);
+      expect(find.text('Open document'), findsNothing);
 
       await tester.tap(find.byIcon(Icons.close));
       await tester.pumpAndSettle();
@@ -177,10 +177,10 @@ void main() {
 
       expect(find.byKey(const Key('vault_missing_file_banner')), findsNothing);
       expect(find.byKey(const Key('vault_reattach_file_button')), findsNothing);
-      expect(find.text('Open / View Document'), findsNothing);
+      expect(find.text('Open document'), findsNothing);
     });
 
-    testWidgets('present file shows no missing-file badge and keeps Open / View Document action',
+    testWidgets('present file shows no missing-file badge and keeps Open document action',
         (tester) async {
       const presentPath = '/local/vault/present_manual.pdf';
       final presentDoc = _buildDoc(
@@ -205,7 +205,7 @@ void main() {
 
       expect(find.byKey(const Key('vault_missing_file_banner')), findsNothing);
       expect(find.byKey(const Key('vault_reattach_file_button')), findsNothing);
-      expect(find.text('Open / View Document'), findsOneWidget);
+      expect(find.text('Open document'), findsOneWidget);
     });
 
     testWidgets('does not show FILE MISSING while existence check is loading or errors',

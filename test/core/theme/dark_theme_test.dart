@@ -593,7 +593,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final valueText = tester.widget<Text>(find.textContaining('Value: PHP'));
+      final valueText = tester.widget<Text>(find.textContaining('PHP ').first);
       expect(valueText.style?.color, AppTheme.darkBrandSecondary);
     });
 
@@ -954,21 +954,6 @@ void main() {
       final settingsIcon = tester.widget<Icon>(find.byIcon(Icons.settings_outlined));
       expect(settingsIcon.color, AppTheme.darkBrandSecondary);
 
-      // Sanctuary badge ('On-device')
-      final sanctuaryIcon = tester.widget<Icon>(find.byIcon(Icons.shield_outlined));
-      expect(sanctuaryIcon.color, AppTheme.darkBrandSecondary);
-
-      final sanctuaryText = tester.widget<Text>(find.text('On-device'));
-      expect(sanctuaryText.style?.color, AppTheme.darkBrandSecondary);
-
-      final sanctuaryContainer = tester.widget<Container>(find.ancestor(
-        of: find.text('On-device'),
-        matching: find.byType(Container),
-      ).first);
-      final sanctuaryDec = sanctuaryContainer.decoration as BoxDecoration;
-      expect(sanctuaryDec.color, AppTheme.darkSurfaceCard);
-      expect((sanctuaryDec.border as Border).top.color, AppTheme.darkBorderSubtle);
-
       // Hero reassurance card
       final allCaughtUpIcon = tester.widget<Icon>(find.byIcon(Icons.check_circle_outline));
       expect(allCaughtUpIcon.color, AppTheme.darkBrandSecondary);
@@ -1022,25 +1007,15 @@ void main() {
       final addBillDec = addBillContainer.decoration as BoxDecoration;
       expect(addBillDec.color, AppTheme.darkSurfaceCard);
 
-      // Verify responsive Currency selector and non-truncated Amount Due field
-      expect(find.byKey(const Key('bill_currency_dropdown')), findsOneWidget);
+      // Verify responsive Amount Due field and Due date
       expect(find.byKey(const Key('bill_amount_due_field')), findsOneWidget);
-      expect(find.text('Amount Due *'), findsOneWidget);
+      expect(find.text('Amount due in PHP (required)'), findsOneWidget);
+      expect(find.text('Due date'), findsOneWidget);
 
-      // Verify Due Date container has darkSurfaceContainerLow and darkBorderSubtle
-      final dueDateFinder = find.ancestor(
-        of: find.textContaining('Due Date:'),
-        matching: find.byType(Container),
-      );
-      expect(dueDateFinder, findsWidgets);
-      final dueDateContainer = tester.widget<Container>(dueDateFinder.first);
-      final dueDateDec = dueDateContainer.decoration as BoxDecoration;
-      expect(dueDateDec.color, AppTheme.darkSurfaceContainerLow);
-      expect((dueDateDec.border as Border).top.color, AppTheme.darkBorderSubtle);
-
-      // Expand Billing Details & Notes drawer to verify Billing Period selector cards
+      // Expand Billing details and notes drawer to verify Currency and Billing Period selector cards
       await tester.tap(find.byKey(const Key('bill_more_details_toggle')));
       await tester.pumpAndSettle();
+      expect(find.byKey(const Key('bill_currency_dropdown')), findsOneWidget);
 
       // Verify Billing Period selector cards have darkSurfaceContainerLow and darkBorderSubtle
       final periodStartCard = tester.widget<Container>(find.descendant(
@@ -1106,16 +1081,13 @@ void main() {
       final detailSheetDec = detailSheetContainer.decoration as BoxDecoration;
       expect(detailSheetDec.color, AppTheme.darkSurfaceCard);
 
-      // Verify header utility icon container has darkSurfaceContainerLow and darkBrandSecondary icon
-      final boltIcon = tester.widget<Icon>(find.byIcon(Icons.bolt));
-      expect(boltIcon.color, AppTheme.darkBrandSecondary);
-
-      final boltContainer = tester.widget<Container>(find.ancestor(
-        of: find.byIcon(Icons.bolt),
+      // Verify hero card container has darkSurfaceContainerLow
+      final heroContainer = tester.widget<Container>(find.ancestor(
+        of: find.text('PHP 2,450.00'),
         matching: find.byType(Container),
       ).first);
-      final boltDec = boltContainer.decoration as BoxDecoration;
-      expect(boltDec.color, AppTheme.darkSurfaceContainerLow);
+      final heroDec = heroContainer.decoration as BoxDecoration;
+      expect(heroDec.color, AppTheme.darkSurfaceContainerLow);
 
       // Verify Amount Due value text has darkBrandSecondary
       final amountDueText = tester.widget<Text>(find.text('PHP 2,450.00'));

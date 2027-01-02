@@ -73,6 +73,7 @@ enum TaskStatus {
 /// Pure domain entity representing specialized Task & Responsibility metadata.
 class TaskItem {
   static const String pmsKind = 'pms';
+  static const String billDueKind = 'bill_due';
 
   /// Advances [anchor] by one recurrence period according to [recurrenceRule].
   ///
@@ -164,6 +165,7 @@ class TaskItem {
   final String? recurrenceRule;
   final String? taskKind;
   final String? assetRecordId;
+  final String? linkedBillRecordId;
 
   const TaskItem({
     required this.recordId,
@@ -174,11 +176,13 @@ class TaskItem {
     this.recurrenceRule,
     this.taskKind,
     this.assetRecordId,
+    this.linkedBillRecordId,
   });
 
   bool get isCompleted => status == 'completed';
   bool get isPending => status == 'pending' || status == 'in_progress';
   bool get isPmsTask => taskKind == pmsKind;
+  bool get isBillDueTask => taskKind == billDueKind;
 
   bool isDueToday([DateTime? referenceDate]) {
     if (dueDate == null || isCompleted) return false;
@@ -205,6 +209,7 @@ class TaskItem {
     String? recurrenceRule,
     String? taskKind,
     String? assetRecordId,
+    String? linkedBillRecordId,
   }) {
     return TaskItem(
       recordId: recordId ?? this.recordId,
@@ -215,6 +220,7 @@ class TaskItem {
       recurrenceRule: recurrenceRule ?? this.recurrenceRule,
       taskKind: taskKind ?? this.taskKind,
       assetRecordId: assetRecordId ?? this.assetRecordId,
+      linkedBillRecordId: linkedBillRecordId ?? this.linkedBillRecordId,
     );
   }
 
@@ -230,7 +236,8 @@ class TaskItem {
           completedAt == other.completedAt &&
           recurrenceRule == other.recurrenceRule &&
           taskKind == other.taskKind &&
-          assetRecordId == other.assetRecordId;
+          assetRecordId == other.assetRecordId &&
+          linkedBillRecordId == other.linkedBillRecordId;
 
   @override
   int get hashCode => Object.hash(
@@ -242,6 +249,7 @@ class TaskItem {
         recurrenceRule,
         taskKind,
         assetRecordId,
+        linkedBillRecordId,
       );
 }
 

@@ -6,14 +6,32 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/utils/currency_formatter.dart';
+import '../../../core/widgets/sanctuary_confirm_dialog.dart';
 import '../../expenses/domain/expense_item.dart';
 import '../../expenses/presentation/expense_detail_sheet.dart';
-import '../../records/presentation/widgets/record_section_card.dart';
 import '../domain/bill_item.dart';
 import 'add_bill_sheet.dart';
 
+const _monthAbbr = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
 String _formatIsoDate(DateTime date) =>
     '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+
+String _formatReadableDate(DateTime date) =>
+    '${_monthAbbr[date.month - 1]} ${date.day}, ${date.year}';
 
 DateTime _calendarDate(DateTime dt) => DateTime.utc(dt.year, dt.month, dt.day);
 
@@ -287,39 +305,12 @@ class _BillDetailSheetState extends ConsumerState<BillDetailSheet> {
     required String confirmLabel,
     required Color confirmColor,
   }) {
-    return showDialog<bool>(
+    return showSanctuaryConfirmDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: ctx.surfaceCard,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppTheme.sheetRadius),
-          side: BorderSide(color: ctx.borderSubtle),
-        ),
-        title: Text(
-          title,
-          style: AppTypography.cardTitle.copyWith(color: ctx.textPrimary),
-        ),
-        content: Text(
-          message,
-          style: AppTypography.bodyPrimary.copyWith(color: ctx.textPrimary),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: confirmColor,
-              foregroundColor: Colors.white,
-              minimumSize: Size.zero,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-            ),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: Text(confirmLabel),
-          ),
-        ],
-      ),
+      title: title,
+      message: message,
+      confirmLabel: confirmLabel,
+      isDestructive: true,
     );
   }
 
@@ -372,82 +363,88 @@ class _BillDetailSheetState extends ConsumerState<BillDetailSheet> {
             children: [
               _buildHeader(context, currentItem),
               const SizedBox(height: 16),
+              _buildHeroCard(context, currentItem, statusStyle, relativeDueLabel),
+              const SizedBox(height: 12),
               _buildDetailsCard(
                 context,
                 currentItem,
-                statusStyle,
-                relativeDueLabel,
                 linkedExpense: linkedExpense,
               ),
               const SizedBox(height: 16),
               _BillPaymentHistorySection(
                 billRecordId: record.id,
+                onEditEntry: _isActionInProgress ? null : _openLinkedExpense,
                 onDeleteEntry: _isActionInProgress
                     ? null
                     : (entry) => _handleDeletePaymentLog(currentItem, entry),
               ),
               const SizedBox(height: 20),
               if (!isPaid && !bill.isPaused && !bill.isCancelled) ...[
-                ElevatedButton.icon(
-                  key: const Key('bill_log_payment_button'),
-                  onPressed: _isActionInProgress ? null : () => _handleMarkPaid(currentItem),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Theme.of(context).colorScheme.primary,
-                    foregroundColor: Theme.of(context).colorScheme.onPrimary,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                  icon: _isActionInProgress
-                      ? SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Theme.of(context).colorScheme.onPrimary,
+                SizedBox(
+                  height: 50,
+                  child: FilledButton(
+                    key: const Key('bill_log_payment_button'),
+                    onPressed: _isActionInProgress ? null : () => _handleMarkPaid(currentItem),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Theme.of(context).colorScheme.primary,
+                      foregroundColor: Theme.of(context).colorScheme.onPrimary,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    ),
+                    child: _isActionInProgress
+                        ? SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Theme.of(context).colorScheme.onPrimary,
+                            ),
+                          )
+                        : Text(
+                            bill.isRecurring ? 'Log payment & advance cycle' : 'Log payment',
+                            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
                           ),
-                        )
-                      : const Icon(Icons.check_circle_outline, size: 20),
-                  label: Text(
-                    bill.isRecurring ? 'Log Payment & Advance Cycle' : 'Mark as Paid',
-                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
                   ),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
               ],
               if (!bill.isRecurring && isPaid) ...[
-                ElevatedButton.icon(
-                  key: const Key('bill_new_cycle_button'),
-                  onPressed:
-                      _isActionInProgress ? null : () => _handleStartNewCycle(currentItem),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Theme.of(context).colorScheme.primary,
-                    foregroundColor: Theme.of(context).colorScheme.onPrimary,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                  icon: const Icon(Icons.add_circle_outline, size: 20),
-                  label: const Text(
-                    'Add New Cycle',
-                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+                SizedBox(
+                  height: 50,
+                  child: FilledButton(
+                    key: const Key('bill_new_cycle_button'),
+                    onPressed:
+                        _isActionInProgress ? null : () => _handleStartNewCycle(currentItem),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Theme.of(context).colorScheme.primary,
+                      foregroundColor: Theme.of(context).colorScheme.onPrimary,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    ),
+                    child: const Text(
+                      'Add new cycle',
+                      style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+                    ),
                   ),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
               ],
               if (bill.isRecurring) ...[
                 _buildSubscriptionLifecycleActions(context, currentItem),
-                const SizedBox(height: 12),
+                const SizedBox(height: 8),
               ],
-              OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  foregroundColor:
-                      context.isDarkMode ? AppColors.statusDangerStroke : AppColors.statusDangerText,
-                  side: const BorderSide(color: AppColors.statusDangerStroke),
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              Center(
+                child: TextButton(
+                  style: TextButton.styleFrom(
+                    foregroundColor: context.isDarkMode
+                        ? AppColors.statusDangerStroke
+                        : AppColors.statusDangerText,
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                  ),
+                  onPressed: _isActionInProgress ? null : () => _confirmDelete(currentItem),
+                  child: const Text(
+                    'Move to Trash',
+                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                  ),
                 ),
-                onPressed: _isActionInProgress ? null : () => _confirmDelete(currentItem),
-                icon: const Icon(Icons.delete_outline, size: 18),
-                label: const Text('Move to Trash'),
               ),
             ],
           ),
@@ -457,39 +454,17 @@ class _BillDetailSheetState extends ConsumerState<BillDetailSheet> {
   }
 
   Widget _buildHeader(BuildContext context, RecordWithBill currentItem) {
-    final bill = currentItem.bill;
     return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
         Expanded(
-          child: Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: context.isDarkMode
-                      ? context.surfaceContainerLow
-                      : AppColors.brandAccentSage,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Icon(
-                  bill.utilityTypeEnum.icon,
-                  color: context.brandAccent,
-                  size: 20,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  currentItem.record.title,
-                  style: AppTypography.pageHeader.copyWith(
-                    fontSize: 20,
-                    color: context.textPrimary,
-                  ),
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            ],
+          child: Text(
+            currentItem.record.title,
+            style: AppTypography.pageHeader.copyWith(
+              fontSize: 22,
+              fontWeight: FontWeight.w700,
+              color: context.textPrimary,
+            ),
+            overflow: TextOverflow.ellipsis,
           ),
         ),
         IconButton(
@@ -506,184 +481,219 @@ class _BillDetailSheetState extends ConsumerState<BillDetailSheet> {
     );
   }
 
-  Widget _buildDetailsCard(
+  Widget _buildHeroCard(
     BuildContext context,
     RecordWithBill currentItem,
     _StatusBadgeStyle statusStyle,
-    String? relativeDueLabel, {
+    String? relativeDueLabel,
+  ) {
+    final bill = currentItem.bill;
+    final dateCaption = bill.isRecurring ? 'Next renewal' : 'Due date';
+    final dateText =
+        bill.dueDate != null ? _formatReadableDate(bill.dueDate!) : 'No due date';
+    final relativeColor = bill.isPastDue && !bill.isPaused && !bill.isCancelled
+        ? (context.isDarkMode ? AppColors.statusDangerStroke : AppColors.statusDangerText)
+        : (bill.isPaused || bill.isCancelled
+            ? context.textSecondary
+            : (context.isDarkMode ? AppColors.statusWarningStroke : AppColors.statusWarningText));
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: context.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: context.borderSubtle),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  dateCaption,
+                  style: AppTypography.caption.copyWith(color: context.textSecondary),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  dateText,
+                  style: AppTypography.cardTitle.copyWith(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    color: context.textPrimary,
+                  ),
+                ),
+                if (relativeDueLabel != null) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    relativeDueLabel,
+                    style: AppTypography.caption.copyWith(
+                      fontWeight: FontWeight.w600,
+                      color: relativeColor,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Text(
+                bill.formattedAmountDue,
+                style: TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w700,
+                  color: context.brandAccent,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Container(
+                key: const Key('bill_detail_status_pill'),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                decoration: BoxDecoration(
+                  color: statusStyle.fill,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: statusStyle.stroke),
+                ),
+                child: Text(
+                  statusStyle.label,
+                  style: AppTypography.badge.copyWith(
+                    fontSize: 11,
+                    color: statusStyle.text,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _formatBillingLabel(BillItem bill) {
+    if (!bill.isRecurring) return 'One-time';
+    final cycle = bill.recurrenceCycleEnum.label;
+    if (bill.utilityTypeEnum == UtilityType.subscription) {
+      return '$cycle subscription';
+    }
+    return cycle;
+  }
+
+  Widget _buildDetailsCard(
+    BuildContext context,
+    RecordWithBill currentItem, {
     RecordWithExpense? linkedExpense,
   }) {
     final record = currentItem.record;
     final bill = currentItem.bill;
-    final isPaid = bill.paymentStatus == BillPaymentStatus.paid.value;
 
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: Column(
-          children: [
-            _buildDetailRow(
-              context,
-              !bill.isRecurring && isPaid ? 'Amount Paid' : 'Amount Due',
-              bill.formattedAmountDue,
-              valueStyle: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.w700,
-                color: context.brandAccent,
-              ),
-            ),
-            const Divider(),
-            Padding(
+    final customCategoryLabel = currentItem.category?.name ??
+        (bill.utilityTypeEnum == UtilityType.other && bill.utilityType != 'other'
+            ? bill.utilityType
+            : null);
+
+    final rows = <Widget>[
+      _buildDetailRow(context, 'Billing', _formatBillingLabel(bill)),
+      if (customCategoryLabel != null && customCategoryLabel.trim().isNotEmpty)
+        _buildDetailRow(context, 'Category', customCategoryLabel),
+      if (bill.isRecurring)
+        _buildDetailRow(
+          context,
+          'Auto-log',
+          bill.autoLogPayment ? 'On' : 'Off',
+        ),
+      if (bill.isRecurring)
+        _buildDetailRow(
+          context,
+          'Reminder',
+          bill.taskReminderEnabled
+              ? '${bill.taskReminderDaysBefore} ${bill.taskReminderDaysBefore == 1 ? 'day' : 'days'} before due'
+              : 'Off',
+        ),
+      if (bill.providerName != null && bill.providerName!.trim().isNotEmpty)
+        _buildDetailRow(context, 'Provider', bill.providerName!),
+      if (bill.accountNumber != null && bill.accountNumber!.trim().isNotEmpty)
+        _buildDetailRow(context, 'Account No.', bill.accountNumber!),
+      if (bill.billingPeriodStart != null || bill.billingPeriodEnd != null)
+        _buildDetailRow(
+          context,
+          'Billing period',
+          '${bill.billingPeriodStart != null ? "${bill.billingPeriodStart!.month}/${bill.billingPeriodStart!.day}" : "N/A"} — '
+          '${bill.billingPeriodEnd != null ? "${bill.billingPeriodEnd!.month}/${bill.billingPeriodEnd!.day}/${bill.billingPeriodEnd!.year}" : "N/A"}',
+        ),
+      if (currentItem.linkedAssetRecord != null)
+        _buildDetailRow(context, 'Property', currentItem.linkedAssetRecord!.title),
+      if (currentItem.linkedExpenseRecord != null)
+        if (linkedExpense != null)
+          InkWell(
+            key: const Key('bill_linked_expense_link'),
+            borderRadius: BorderRadius.circular(6),
+            onTap: () => _openLinkedExpense(linkedExpense),
+            child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 8.0),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text(
-                    'Payment Status',
+                    'Expense log',
                     style: AppTypography.bodySecondary.copyWith(color: context.textSecondary),
                   ),
-                  Container(
-                    key: const Key('bill_detail_status_pill'),
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: statusStyle.fill,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: statusStyle.stroke),
-                    ),
-                    child: Text(
-                      statusStyle.label,
-                      style: AppTypography.badge.copyWith(
-                        fontSize: 12,
-                        color: statusStyle.text,
+                  const SizedBox(width: 12),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'View',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: context.brandAccent,
+                        ),
                       ),
-                    ),
+                      const SizedBox(width: 2),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        size: 18,
+                        color: context.brandAccent,
+                      ),
+                    ],
                   ),
                 ],
               ),
             ),
-            const Divider(),
-            _buildDetailRow(
-              context,
-              'Utility Type',
-              currentItem.category?.name ??
-                  (bill.utilityTypeEnum == UtilityType.other && bill.utilityType != 'other'
-                      ? bill.utilityType
-                      : bill.utilityTypeEnum.label),
+          )
+        else
+          _buildDetailRow(
+            context,
+            'Expense log',
+            currentItem.linkedExpenseRecord!.title,
+            valueStyle: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: context.brandAccent,
             ),
-            if (bill.isRecurring) ...[
-              const Divider(),
-              _buildDetailRow(context, 'Billing Coverage', bill.recurrenceCycleEnum.label),
-              const Divider(),
-              _buildDetailRow(
-                context,
-                'Payment Mode',
-                bill.autoLogPayment ? 'Auto-log ON' : 'Manual',
-              ),
-            ],
-            if (bill.providerName != null) ...[
-              const Divider(),
-              _buildDetailRow(context, 'Provider / Issuer', bill.providerName!),
-            ],
-            if (bill.accountNumber != null) ...[
-              const Divider(),
-              _buildDetailRow(context, 'Account / Ref No.', bill.accountNumber!),
-            ],
-            if (bill.dueDate != null) ...[
-              const Divider(),
-              _buildDetailRow(
-                context,
-                bill.isRecurring ? 'Next Renewal' : 'Due Date',
-                relativeDueLabel == null
-                    ? _formatIsoDate(bill.dueDate!)
-                    : '${_formatIsoDate(bill.dueDate!)} ($relativeDueLabel)',
-              ),
-            ],
-            if (bill.billingPeriodStart != null || bill.billingPeriodEnd != null) ...[
-              const Divider(),
-              _buildDetailRow(
-                context,
-                'Billing Period',
-                '${bill.billingPeriodStart != null ? "${bill.billingPeriodStart!.month}/${bill.billingPeriodStart!.day}" : "N/A"} — '
-                '${bill.billingPeriodEnd != null ? "${bill.billingPeriodEnd!.month}/${bill.billingPeriodEnd!.day}/${bill.billingPeriodEnd!.year}" : "N/A"}',
-              ),
-            ],
-            if (currentItem.linkedAssetRecord != null) ...[
-              const Divider(),
-              _buildDetailRow(context, 'Associated Property', currentItem.linkedAssetRecord!.title),
-            ],
-            if (bill.paidAt != null) ...[
-              const Divider(),
-              _buildDetailRow(context, 'Last Paid On', _formatIsoDate(bill.paidAt!)),
-            ],
-            if (currentItem.linkedExpenseRecord != null) ...[
-              const Divider(),
-              if (linkedExpense != null)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8.0),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        'Linked Expense Log',
-                        style: AppTypography.bodySecondary.copyWith(color: context.textSecondary),
-                      ),
-                      const SizedBox(width: 12),
-                      Flexible(
-                        child: InkWell(
-                          key: const Key('bill_linked_expense_link'),
-                          borderRadius: BorderRadius.circular(6),
-                          onTap: () => _openLinkedExpense(linkedExpense),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Flexible(
-                                  child: Text(
-                                    currentItem.linkedExpenseRecord!.title,
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w600,
-                                      color: context.brandAccent,
-                                      decoration: TextDecoration.underline,
-                                      decorationColor: context.brandAccent,
-                                    ),
-                                    textAlign: TextAlign.end,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                                const SizedBox(width: 2),
-                                Icon(
-                                  Icons.chevron_right_rounded,
-                                  size: 16,
-                                  color: context.brandAccent,
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                )
-              else
-                _buildDetailRow(
-                  context,
-                  'Linked Expense Log',
-                  currentItem.linkedExpenseRecord!.title,
-                  valueStyle: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: context.brandAccent,
-                  ),
-                ),
-            ],
-            if (record.description != null && record.description!.isNotEmpty) ...[
-              const Divider(),
-              _buildDetailRow(context, 'Notes', record.description!),
-            ],
+          ),
+      if (record.description != null && record.description!.isNotEmpty)
+        _buildDetailRow(context, 'Notes', record.description!),
+    ];
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      decoration: BoxDecoration(
+        color: context.surfaceCard,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: context.borderSubtle),
+      ),
+      child: Column(
+        children: [
+          for (var i = 0; i < rows.length; i++) ...[
+            if (i > 0) Divider(height: 1, color: context.borderSubtle),
+            rows[i],
           ],
-        ),
+        ],
       ),
     );
   }
@@ -691,19 +701,20 @@ class _BillDetailSheetState extends ConsumerState<BillDetailSheet> {
   Widget _buildSubscriptionLifecycleActions(BuildContext context, RecordWithBill currentItem) {
     final bill = currentItem.bill;
     if (bill.isPaused || bill.isCancelled) {
-      return ElevatedButton.icon(
-        key: const Key('resume_subscription_button'),
-        onPressed: _isActionInProgress ? null : () => _handleResume(currentItem),
-        style: ElevatedButton.styleFrom(
-          backgroundColor: Theme.of(context).colorScheme.primary,
-          foregroundColor: Theme.of(context).colorScheme.onPrimary,
-          padding: const EdgeInsets.symmetric(vertical: 14),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        ),
-        icon: const Icon(Icons.play_arrow_rounded, size: 20),
-        label: const Text(
-          'Resume Subscription',
-          style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+      return SizedBox(
+        height: 50,
+        child: FilledButton(
+          key: const Key('resume_subscription_button'),
+          onPressed: _isActionInProgress ? null : () => _handleResume(currentItem),
+          style: FilledButton.styleFrom(
+            backgroundColor: Theme.of(context).colorScheme.primary,
+            foregroundColor: Theme.of(context).colorScheme.onPrimary,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          ),
+          child: const Text(
+            'Resume subscription',
+            style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+          ),
         ),
       );
     }
@@ -711,33 +722,43 @@ class _BillDetailSheetState extends ConsumerState<BillDetailSheet> {
     return Row(
       children: [
         Expanded(
-          child: OutlinedButton.icon(
-            key: const Key('pause_subscription_button'),
-            style: OutlinedButton.styleFrom(
-              foregroundColor: context.textPrimary,
-              side: BorderSide(color: context.borderSubtle),
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          child: SizedBox(
+            height: 46,
+            child: FilledButton.tonal(
+              key: const Key('pause_subscription_button'),
+              style: FilledButton.styleFrom(
+                backgroundColor: context.surfaceContainerLow,
+                foregroundColor: context.textPrimary,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  side: BorderSide(color: context.borderSubtle),
+                ),
+              ),
+              onPressed: _isActionInProgress ? null : () => _handlePause(currentItem),
+              child: const Text(
+                'Pause',
+                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+              ),
             ),
-            onPressed: _isActionInProgress ? null : () => _handlePause(currentItem),
-            icon: const Icon(Icons.pause_circle_outline, size: 18),
-            label: const Text('Pause'),
           ),
         ),
         const SizedBox(width: 10),
         Expanded(
-          child: OutlinedButton.icon(
-            key: const Key('cancel_subscription_button'),
-            style: OutlinedButton.styleFrom(
-              foregroundColor:
-                  context.isDarkMode ? AppColors.statusDangerStroke : AppColors.statusDangerText,
-              side: const BorderSide(color: AppColors.statusDangerStroke),
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          child: SizedBox(
+            height: 46,
+            child: TextButton(
+              key: const Key('cancel_subscription_button'),
+              style: TextButton.styleFrom(
+                foregroundColor:
+                    context.isDarkMode ? AppColors.statusDangerStroke : AppColors.statusDangerText,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+              onPressed: _isActionInProgress ? null : () => _handleCancel(currentItem),
+              child: const Text(
+                'Cancel subscription',
+                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+              ),
             ),
-            onPressed: _isActionInProgress ? null : () => _handleCancel(currentItem),
-            icon: const Icon(Icons.cancel_outlined, size: 18),
-            label: const Text('Cancel'),
           ),
         ),
       ],
@@ -748,7 +769,7 @@ class _BillDetailSheetState extends ConsumerState<BillDetailSheet> {
     final isDark = context.isDarkMode;
     if (bill.paymentStatus == BillPaymentStatus.paid.value) {
       return _StatusBadgeStyle(
-        label: 'PAID',
+        label: 'Paid',
         fill: isDark
             ? AppColors.statusSuccessStroke.withValues(alpha: 0.22)
             : AppColors.statusSuccessFill,
@@ -758,7 +779,7 @@ class _BillDetailSheetState extends ConsumerState<BillDetailSheet> {
     }
     if (bill.isPaused) {
       return _StatusBadgeStyle(
-        label: 'PAUSED',
+        label: 'Paused',
         fill: context.surfaceContainerLow,
         stroke: context.borderSubtle,
         text: context.textSecondary,
@@ -766,7 +787,7 @@ class _BillDetailSheetState extends ConsumerState<BillDetailSheet> {
     }
     if (bill.isCancelled) {
       return _StatusBadgeStyle(
-        label: 'CANCELLED',
+        label: 'Cancelled',
         fill: context.surfaceContainerLow,
         stroke: context.borderSubtle,
         text: context.textSecondary,
@@ -774,7 +795,7 @@ class _BillDetailSheetState extends ConsumerState<BillDetailSheet> {
     }
     if (bill.isPastDue) {
       return _StatusBadgeStyle(
-        label: 'OVERDUE',
+        label: 'Overdue',
         fill: isDark
             ? AppColors.statusDangerStroke.withValues(alpha: 0.22)
             : AppColors.statusDangerFill,
@@ -783,7 +804,7 @@ class _BillDetailSheetState extends ConsumerState<BillDetailSheet> {
       );
     }
     return _StatusBadgeStyle(
-      label: 'UNPAID',
+      label: 'Unpaid',
       fill: isDark
           ? AppColors.statusWarningStroke.withValues(alpha: 0.22)
           : AppColors.statusWarningFill,
@@ -847,10 +868,12 @@ class _StatusBadgeStyle {
 
 class _BillPaymentHistorySection extends ConsumerWidget {
   final String billRecordId;
+  final ValueChanged<RecordWithExpense>? onEditEntry;
   final ValueChanged<RecordWithExpense>? onDeleteEntry;
 
   const _BillPaymentHistorySection({
     required this.billRecordId,
+    this.onEditEntry,
     this.onDeleteEntry,
   });
 
@@ -858,77 +881,74 @@ class _BillPaymentHistorySection extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final historyAsync = ref.watch(billPaymentHistoryStreamProvider(billRecordId));
 
-    return Container(
-      key: const Key('bill_payment_history_section'),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: context.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: context.borderSubtle),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.history_rounded, size: 17, color: context.brandAccent),
-              const SizedBox(width: 8),
-              Text(
-                'Payment History',
-                style: AppTypography.cardTitle.copyWith(fontSize: 14, color: context.textPrimary),
-              ),
-            ],
+    return historyAsync.when(
+      loading: () => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: SizedBox(
+            width: 20,
+            height: 20,
+            child: CircularProgressIndicator(strokeWidth: 2, color: context.brandAccent),
           ),
-          const SizedBox(height: 10),
-          historyAsync.when(
-            loading: () => Center(
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: SizedBox(
-                  width: 20,
-                  height: 20,
-                  child: CircularProgressIndicator(strokeWidth: 2, color: context.brandAccent),
-                ),
+        ),
+      ),
+      error: (err, _) => Text(
+        'Failed to load payment history: $err',
+        style: AppTypography.caption.copyWith(color: AppColors.statusDangerStroke),
+      ),
+      data: (entries) {
+        if (entries.isEmpty) {
+          return const SizedBox.shrink();
+        }
+        return Column(
+          key: const Key('bill_payment_history_section'),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Payment history',
+              style: AppTypography.cardTitle.copyWith(
+                fontSize: 15,
+                color: context.textPrimary,
               ),
             ),
-            error: (err, _) => Text(
-              'Failed to load payment history: $err',
-              style: AppTypography.caption.copyWith(color: AppColors.statusDangerStroke),
-            ),
-            data: (entries) {
-              if (entries.isEmpty) {
-                return Text(
-                  'No payments logged yet.',
-                  style: AppTypography.bodySecondary.copyWith(color: context.textTertiary),
-                );
-              }
-              return Column(
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              decoration: BoxDecoration(
+                color: context.surfaceCard,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: context.borderSubtle),
+              ),
+              child: Column(
                 children: [
                   for (var i = 0; i < entries.length; i++) ...[
-                    if (i > 0) Divider(height: 14, color: context.borderSubtle),
+                    if (i > 0) Divider(height: 1, color: context.borderSubtle),
                     _PaymentHistoryRow(
                       entry: entries[i],
+                      onEdit: onEditEntry == null ? null : () => onEditEntry!(entries[i]),
                       onDelete: onDeleteEntry == null
                           ? null
                           : () => onDeleteEntry!(entries[i]),
                     ),
                   ],
                 ],
-              );
-            },
-          ),
-        ],
-      ),
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }
 
 class _PaymentHistoryRow extends StatelessWidget {
   final RecordWithExpense entry;
+  final VoidCallback? onEdit;
   final VoidCallback? onDelete;
 
   const _PaymentHistoryRow({
     required this.entry,
+    this.onEdit,
     this.onDelete,
   });
 
@@ -940,80 +960,89 @@ class _PaymentHistoryRow extends StatelessWidget {
         expense.paymentMethod == 'auto_debit' || description.contains('Auto-logged');
     final isLate = description.contains('Paid late');
 
-    return Row(
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                _formatIsoDate(expense.transactionDate),
-                style: AppTypography.bodySecondary.copyWith(
-                  fontWeight: FontWeight.w600,
-                  color: context.textPrimary,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Wrap(
-                spacing: 6,
-                runSpacing: 4,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: adaptiveSageFill(context),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(
-                      isAutoLogged ? 'Auto-logged' : 'Manual',
-                      style: AppTypography.badge.copyWith(color: context.brandAccent),
-                    ),
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _formatReadableDate(expense.transactionDate),
+                  style: AppTypography.bodyPrimary.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: context.textPrimary,
                   ),
-                  if (isLate)
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: context.isDarkMode
-                            ? AppColors.statusDangerStroke.withValues(alpha: 0.22)
-                            : AppColors.statusDangerFill,
-                        borderRadius: BorderRadius.circular(6),
+                ),
+                const SizedBox(height: 2),
+                Wrap(
+                  spacing: 4,
+                  runSpacing: 2,
+                  children: [
+                    Text(
+                      isAutoLogged ? 'Auto-logged' : 'Manual',
+                      style: AppTypography.caption.copyWith(color: context.textSecondary),
+                    ),
+                    if (isLate) ...[
+                      Text(
+                        '·',
+                        style: AppTypography.caption.copyWith(color: context.textTertiary),
                       ),
-                      child: Text(
+                      Text(
                         'Paid late',
-                        style: AppTypography.badge.copyWith(
+                        style: AppTypography.caption.copyWith(
+                          fontWeight: FontWeight.w600,
                           color: context.isDarkMode
                               ? AppColors.statusDangerStroke
                               : AppColors.statusDangerText,
                         ),
                       ),
-                    ),
-                ],
+                    ],
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            expense.formattedAmount,
+            style: AppTypography.cardTitle.copyWith(fontSize: 14, color: context.brandAccent),
+          ),
+          PopupMenuButton<String>(
+            key: Key('payment_log_menu_${entry.record.id}'),
+            enabled: onEdit != null || onDelete != null,
+            icon: Icon(Icons.more_vert, size: 18, color: context.textSecondary),
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+            onSelected: (value) {
+              if (value == 'edit') {
+                onEdit?.call();
+              } else if (value == 'delete') {
+                onDelete?.call();
+              }
+            },
+            itemBuilder: (ctx) => [
+              const PopupMenuItem<String>(
+                value: 'edit',
+                child: Text('Edit'),
+              ),
+              PopupMenuItem<String>(
+                key: Key('delete_payment_log_${entry.record.id}'),
+                value: 'delete',
+                child: Text(
+                  'Delete',
+                  style: TextStyle(
+                    color: ctx.isDarkMode
+                        ? AppColors.statusDangerStroke
+                        : AppColors.statusDangerText,
+                  ),
+                ),
               ),
             ],
           ),
-        ),
-        const SizedBox(width: 8),
-        Text(
-          expense.formattedAmount,
-          style: AppTypography.cardTitle.copyWith(fontSize: 14, color: context.brandAccent),
-        ),
-        const SizedBox(width: 4),
-        IconButton(
-          key: Key('delete_payment_log_${entry.record.id}'),
-          tooltip: 'Delete payment log',
-          visualDensity: VisualDensity.compact,
-          padding: EdgeInsets.zero,
-          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-          icon: Icon(
-            Icons.delete_outline,
-            size: 18,
-            color: context.isDarkMode
-                ? AppColors.statusDangerStroke
-                : AppColors.statusDangerText,
-          ),
-          onPressed: onDelete,
-        ),
-      ],
+        ],
+      ),
     );
   }
 }

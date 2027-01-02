@@ -35,6 +35,12 @@ const List<Color> _darkChartPalette = [
   Color(0xFFF472B6), // Warm rose
 ];
 
+/// Returns a Sanctuary-harmonized chart color for [index].
+Color spendingChartPaletteColor(BuildContext context, int index) {
+  final palette = context.isDarkMode ? _darkChartPalette : _lightChartPalette;
+  return palette[index % palette.length];
+}
+
 String _formatSharePercent(double sharePercent) {
   if (sharePercent > 0 && sharePercent < 1.0) return '<1%';
   return '${sharePercent.round()}%';
@@ -66,8 +72,7 @@ class _SpendingBreakdownSheetState extends ConsumerState<SpendingBreakdownSheet>
   }
 
   Color _paletteColor(BuildContext context, int index) {
-    final palette = context.isDarkMode ? _darkChartPalette : _lightChartPalette;
-    return palette[index % palette.length];
+    return spendingChartPaletteColor(context, index);
   }
 
   void _toggleCategory(String categoryId) {
@@ -302,7 +307,7 @@ class _SpendingBreakdownSheetState extends ConsumerState<SpendingBreakdownSheet>
 
     final segments = [
       for (var i = 0; i < breakdown.categories.length; i++)
-        _DonutSegment(
+        SpendingDonutSegment(
           value: breakdown.categories[i].totalMinor.toDouble(),
           color: _paletteColor(context, i),
         ),
@@ -313,7 +318,7 @@ class _SpendingBreakdownSheetState extends ConsumerState<SpendingBreakdownSheet>
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Center(
-            child: _SpendingDonutChart(
+            child: SpendingDonutChart(
               segments: segments,
               totalLabel: CurrencyFormatter.formatMinor(
                 breakdown.totalMinor,
@@ -334,7 +339,7 @@ class _SpendingBreakdownSheetState extends ConsumerState<SpendingBreakdownSheet>
           else
             for (var i = 0; i < breakdown.categories.length; i++) ...[
               if (i > 0) const SizedBox(height: 10),
-              _SpendingCategoryCard(
+              SpendingCategoryCard(
                 category: breakdown.categories[i],
                 currencyCode: breakdown.currencyCode,
                 accentColor: _paletteColor(context, i),
@@ -444,20 +449,23 @@ class _SpendingBreakdownSheetState extends ConsumerState<SpendingBreakdownSheet>
   }
 }
 
-class _DonutSegment {
+/// Single slice segment for [SpendingDonutChart].
+class SpendingDonutSegment {
   final double value;
   final Color color;
 
-  const _DonutSegment({required this.value, required this.color});
+  const SpendingDonutSegment({required this.value, required this.color});
 }
 
-class _SpendingDonutChart extends StatelessWidget {
-  final List<_DonutSegment> segments;
+/// Proportional donut ring chart with centered total and count labels.
+class SpendingDonutChart extends StatelessWidget {
+  final List<SpendingDonutSegment> segments;
   final String totalLabel;
   final String countLabel;
   final Color emptyRingColor;
 
-  const _SpendingDonutChart({
+  const SpendingDonutChart({
+    super.key,
     required this.segments,
     required this.totalLabel,
     required this.countLabel,
@@ -520,7 +528,7 @@ class _SpendingDonutChart extends StatelessWidget {
 }
 
 class _DonutRingPainter extends CustomPainter {
-  final List<_DonutSegment> segments;
+  final List<SpendingDonutSegment> segments;
   final Color emptyRingColor;
 
   const _DonutRingPainter({
@@ -578,14 +586,16 @@ class _DonutRingPainter extends CustomPainter {
   }
 }
 
-class _SpendingCategoryCard extends StatelessWidget {
+/// Expandable category summary card displaying sub-category share bars.
+class SpendingCategoryCard extends StatelessWidget {
   final SpendingCategorySummary category;
   final String currencyCode;
   final Color accentColor;
   final bool isExpanded;
   final VoidCallback onToggle;
 
-  const _SpendingCategoryCard({
+  const SpendingCategoryCard({
+    super.key,
     required this.category,
     required this.currencyCode,
     required this.accentColor,

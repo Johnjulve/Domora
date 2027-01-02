@@ -6,6 +6,7 @@ import '../../../core/providers/database_providers.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/app_typography.dart';
+import '../../../core/utils/currency_formatter.dart';
 import '../../bills/domain/bill_item.dart';
 import '../../bills/presentation/add_bill_sheet.dart';
 import '../../bills/presentation/bill_detail_sheet.dart';
@@ -15,6 +16,7 @@ import '../../expenses/domain/expense_item.dart';
 import '../../expenses/presentation/add_expense_sheet.dart';
 import '../../expenses/presentation/expense_detail_sheet.dart';
 import '../../tasks/domain/task_item.dart';
+import '../../today/presentation/activity_history_screen.dart';
 import '../../vault/domain/document_item.dart';
 import '../domain/record.dart';
 import 'widgets/add_asset_sheet.dart';
@@ -127,6 +129,12 @@ class _RecordsScreenState extends ConsumerState<RecordsScreen>
       appBar: AppBar(
         title: const Text('Life Records'),
         actions: [
+          IconButton(
+            key: const Key('records_transaction_history_button'),
+            icon: Icon(Icons.history_rounded, color: context.textSecondary),
+            tooltip: 'Transaction History',
+            onPressed: () => _openTransactionHistory(context),
+          ),
           IconButton(
             key: const Key('records_quick_add_button'),
             icon: Icon(Icons.add_circle_outline, color: context.brandAccent),
@@ -620,6 +628,7 @@ class _RecordsScreenState extends ConsumerState<RecordsScreen>
               item: item,
               linkedExpenseCount: lookup.expensesByAsset[item.record.id] ?? 0,
               linkedDocumentCount: lookup.docsByAsset[item.record.id] ?? 0,
+              showTypeBadge: false,
               onTap: () => _openRecordDetailModal(context, item, lookup),
             ),
           )
@@ -635,7 +644,10 @@ class _RecordsScreenState extends ConsumerState<RecordsScreen>
     required List<RecordWithAsset> taggedAssets,
   }) {
     const sectionId = CategoryRepositoryImpl.billsExpensesCategoryId;
-    final children = _groupBillsExpensesWidgets(context, data, taggedAssets);
+    final children = [
+      ..._groupBillsExpensesWidgets(context, data, taggedAssets),
+      _buildBillsHistoryFooter(context),
+    ];
 
     return RecordSectionCard(
       sectionId: sectionId,
@@ -648,12 +660,57 @@ class _RecordsScreenState extends ConsumerState<RecordsScreen>
     );
   }
 
+  Widget _buildBillsHistoryFooter(BuildContext context) {
+    return InkWell(
+      key: const Key('bills_expenses_view_history_button'),
+      onTap: () => _openTransactionHistory(context),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 44),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Row(
+            children: [
+              Icon(Icons.history_rounded, size: 16, color: context.brandAccent),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'View Transaction History',
+                  style: AppTypography.bodySecondary.copyWith(
+                    color: context.brandAccent,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 18,
+                color: context.textSecondary,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openTransactionHistory(BuildContext context) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => const ActivityHistoryScreen(
+          initialFilter: ActivityHistoryFilter.transactions,
+        ),
+      ),
+    );
+  }
+
   List<Widget> _groupBillsExpensesWidgets(
     BuildContext context,
     _RecordsViewData data,
     List<RecordWithAsset> taggedAssets,
   ) {
     final grouped = <String, List<Widget>>{};
+    final subCategoryItemCounts = <String, int>{};
+    final billsBySubCategory = <String, List<RecordWithBill>>{};
 
     for (final bill in data.bills) {
       final label = resolveBillsExpensesSubCategoryLabel(
@@ -661,6 +718,7 @@ class _RecordsScreenState extends ConsumerState<RecordsScreen>
         categoryId: bill.record.categoryId,
         billsExpensesSubCategories: data.billsSubCategories,
       );
+      billsBySubCategory.putIfAbsent(label, () => []).add(bill);
       grouped.putIfAbsent(label, () => []).add(
             BillRecordTile(
               item: bill,
@@ -668,21 +726,69 @@ class _RecordsScreenState extends ConsumerState<RecordsScreen>
               onTap: () => _openBillDetailModal(context, bill),
             ),
           );
+      subCategoryItemCounts[label] = (subCategoryItemCounts[label] ?? 0) + 1;
     }
 
+    final expensesBySubCategory = <String, Map<String, List<RecordWithExpense>>>{};
+    final ungroupedExpensesBySubCategory = <String, List<RecordWithExpense>>{};
     for (final exp in data.standaloneExpenses) {
       final label = resolveBillsExpensesSubCategoryLabel(
         rawType: exp.expense.expenseCategory,
         categoryId: exp.record.categoryId,
         billsExpensesSubCategories: data.billsSubCategories,
       );
-      grouped.putIfAbsent(label, () => []).add(
-            ExpenseRecordTile(
-              item: exp,
-              subCategoryLabel: label,
-              onTap: () => _openExpenseDetailModal(context, exp),
-            ),
-          );
+      final groupKey = expenseRepeatGroupKey(
+        exp,
+        billsExpensesSubCategories: data.billsSubCategories,
+        activeAssetIds: data.activeAssetIds,
+        hasLoadedAssets: true,
+      );
+      if (groupKey == null) {
+        ungroupedExpensesBySubCategory.putIfAbsent(label, () => []).add(exp);
+      } else {
+        expensesBySubCategory
+            .putIfAbsent(label, () => {})
+            .putIfAbsent(groupKey, () => [])
+            .add(exp);
+      }
+      subCategoryItemCounts[label] = (subCategoryItemCounts[label] ?? 0) + 1;
+    }
+
+    for (final entry in expensesBySubCategory.entries) {
+      final label = entry.key;
+      final tiles = grouped.putIfAbsent(label, () => []);
+      for (final group in entry.value.values) {
+        group.sort((a, b) {
+          final dateCmp = b.expense.transactionDate.compareTo(a.expense.transactionDate);
+          if (dateCmp != 0) return dateCmp;
+          return b.record.createdAt.compareTo(a.record.createdAt);
+        });
+        final latestEntry = group.first;
+        tiles.add(
+          ExpenseRecordTile(
+            item: latestEntry,
+            subCategoryLabel: label,
+            logCount: group.length,
+            showSubCategoryBadge: false,
+            onTap: () => _openExpenseDetailModal(context, latestEntry),
+          ),
+        );
+      }
+    }
+
+    for (final entry in ungroupedExpensesBySubCategory.entries) {
+      final label = entry.key;
+      final tiles = grouped.putIfAbsent(label, () => []);
+      for (final exp in entry.value) {
+        tiles.add(
+          ExpenseRecordTile(
+            item: exp,
+            subCategoryLabel: label,
+            showSubCategoryBadge: false,
+            onTap: () => _openExpenseDetailModal(context, exp),
+          ),
+        );
+      }
     }
 
     for (final asset in taggedAssets) {
@@ -691,9 +797,11 @@ class _RecordsScreenState extends ConsumerState<RecordsScreen>
               item: asset,
               linkedExpenseCount: data.lookup.expensesByAsset[asset.record.id] ?? 0,
               linkedDocumentCount: data.lookup.docsByAsset[asset.record.id] ?? 0,
+              showTypeBadge: false,
               onTap: () => _openRecordDetailModal(context, asset, data.lookup),
             ),
           );
+      subCategoryItemCounts['Other'] = (subCategoryItemCounts['Other'] ?? 0) + 1;
     }
 
     final orderedLabels = <String>{
@@ -705,7 +813,29 @@ class _RecordsScreenState extends ConsumerState<RecordsScreen>
     final children = <Widget>[];
     for (final label in orderedLabels) {
       final groupItems = grouped[label]!;
-      children.add(BillsSubCategoryHeader(label: label, count: groupItems.length));
+      final subBills = billsBySubCategory[label];
+      String? totalLabel;
+      if (subBills != null && subBills.isNotEmpty) {
+        final totalsByCurrency = CurrencyFormatter.sumByCurrency(
+          subBills.map(
+            (b) => (
+              currencyCode: b.bill.currencyCode,
+              amountMinor: b.bill.amountDueMinor,
+            ),
+          ),
+        );
+        totalLabel = CurrencyFormatter.formatTotalsByCurrency(
+          totalsByCurrency,
+          fallbackCurrency: subBills.first.bill.currencyCode,
+        );
+      }
+      children.add(
+        BillsSubCategoryHeader(
+          label: label,
+          count: subCategoryItemCounts[label] ?? groupItems.length,
+          totalLabel: totalLabel,
+        ),
+      );
       children.addAll(groupItems);
     }
     return children;
