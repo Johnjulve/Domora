@@ -33,11 +33,45 @@ class FinancialAnalyticsScreen extends ConsumerStatefulWidget {
   ConsumerState<FinancialAnalyticsScreen> createState() => _FinancialAnalyticsScreenState();
 }
 
+enum _BreakdownMode { byCategory, byDate }
+
+class _DateSpendGroup {
+  final DateTime date;
+  final Map<String, int> totalsByCurrency;
+  final int itemCount;
+  final bool isFuture;
+
+  const _DateSpendGroup({
+    required this.date,
+    required this.totalsByCurrency,
+    required this.itemCount,
+    required this.isFuture,
+  });
+
+  int get totalMinor => totalsByCurrency.values.fold<int>(0, (a, b) => a + b);
+}
+
+const List<String> _shortMonths = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
 class _FinancialAnalyticsScreenState extends ConsumerState<FinancialAnalyticsScreen> {
   late DateRangeFilter _activeFilter;
   final Set<String> _expandedCategoryIds = <String>{};
   bool _hasAutoExpandedTop = false;
   int? _selectedBucketIndex;
+  _BreakdownMode _breakdownMode = _BreakdownMode.byCategory;
 
   @override
   void initState() {
@@ -202,17 +236,29 @@ class _FinancialAnalyticsScreenState extends ConsumerState<FinancialAnalyticsScr
         ],
         if (breakdown.trendBuckets.isNotEmpty && !breakdown.hasMixedCurrencies) ...[
           const SizedBox(height: 16),
-          _buildTrendCard(context, breakdown),
+          _buildTrendCard(context, breakdown, now),
         ],
         const SizedBox(height: 16),
         if (breakdown.categories.isEmpty)
           _buildEmptyState(context, now, hasExpensesInOtherRanges: allExpenses.isNotEmpty)
         else
-          _buildCategoryBreakdownCard(context, breakdown),
+          _buildCategoryBreakdownCard(context, breakdown, allExpenses, now),
         const SizedBox(height: 18),
         _buildViewTransactionsButton(context),
       ],
     );
+  }
+
+  String _presetShortLabel(DateRangePreset preset) {
+    return switch (preset) {
+      DateRangePreset.thisMonth => 'Month',
+      DateRangePreset.lastMonth => 'Last month',
+      DateRangePreset.last30Days => '30 days',
+      DateRangePreset.last3Months => '3 months',
+      DateRangePreset.thisYear => 'This year',
+      DateRangePreset.allTime => 'All time',
+      DateRangePreset.custom => 'Custom',
+    };
   }
 
   Widget _buildTemporalFilterBar(BuildContext context) {
@@ -227,20 +273,28 @@ class _FinancialAnalyticsScreenState extends ConsumerState<FinancialAnalyticsScr
       DateRangePreset.custom,
     ];
 
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Row(
-        children: [
-          for (var i = 0; i < presets.length; i++) ...[
-            if (i > 0) const SizedBox(width: 8),
-            _buildPresetPill(
-              context: context,
-              preset: presets[i],
-              isSelected: _activeFilter.preset == presets[i],
-              colorScheme: colorScheme,
-            ),
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: context.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: context.borderSubtle),
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            for (var i = 0; i < presets.length; i++) ...[
+              if (i > 0) const SizedBox(width: 2),
+              _buildPresetPill(
+                context: context,
+                preset: presets[i],
+                isSelected: _activeFilter.preset == presets[i],
+                colorScheme: colorScheme,
+              ),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
@@ -252,13 +306,8 @@ class _FinancialAnalyticsScreenState extends ConsumerState<FinancialAnalyticsScr
     required ColorScheme colorScheme,
   }) {
     return Material(
-      color: isSelected ? colorScheme.primary : context.surfaceContainerLow,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(999),
-        side: BorderSide(
-          color: isSelected ? colorScheme.primary : context.borderSubtle,
-        ),
-      ),
+      color: isSelected ? colorScheme.primary : Colors.transparent,
+      borderRadius: BorderRadius.circular(10),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         key: Key('analytics_preset_${preset.name}'),
@@ -270,9 +319,9 @@ class _FinancialAnalyticsScreenState extends ConsumerState<FinancialAnalyticsScr
           }
         },
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
           child: Text(
-            preset.label,
+            _presetShortLabel(preset),
             style: AppTypography.caption.copyWith(
               fontWeight: FontWeight.w600,
               color: isSelected ? colorScheme.onPrimary : context.textSecondary,
@@ -287,46 +336,41 @@ class _FinancialAnalyticsScreenState extends ConsumerState<FinancialAnalyticsScr
     final canNext = _activeFilter.canStepNext(now);
     final label = _activeFilter.formatLabel(now);
 
-    return Container(
+    return Row(
       key: const Key('analytics_period_stepper'),
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: context.surfaceCard,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: context.borderSubtle),
-      ),
-      child: Row(
-        children: [
-          IconButton(
-            key: const Key('analytics_period_prev'),
-            tooltip: 'Previous period',
-            icon: Icon(Icons.chevron_left_rounded, color: context.textPrimary),
-            onPressed: () => _setFilter(_activeFilter.previousPeriod(now)),
-          ),
-          Expanded(
-            child: Text(
-              label,
-              key: const Key('analytics_period_label'),
-              textAlign: TextAlign.center,
-              style: AppTypography.cardTitle.copyWith(
-                fontSize: 15,
-                color: context.textPrimary,
-              ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+      children: [
+        IconButton(
+          key: const Key('analytics_period_prev'),
+          tooltip: 'Previous period',
+          visualDensity: VisualDensity.compact,
+          icon: Icon(Icons.chevron_left_rounded, color: context.textPrimary),
+          onPressed: () => _setFilter(_activeFilter.previousPeriod(now)),
+        ),
+        Expanded(
+          child: Text(
+            label,
+            key: const Key('analytics_period_label'),
+            textAlign: TextAlign.center,
+            style: AppTypography.cardTitle.copyWith(
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+              color: context.textPrimary,
             ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
           ),
-          IconButton(
-            key: const Key('analytics_period_next'),
-            tooltip: 'Next period',
-            icon: Icon(
-              Icons.chevron_right_rounded,
-              color: canNext ? context.textPrimary : context.textTertiary,
-            ),
-            onPressed: canNext ? () => _setFilter(_activeFilter.nextPeriod(now)) : null,
+        ),
+        IconButton(
+          key: const Key('analytics_period_next'),
+          tooltip: 'Next period',
+          visualDensity: VisualDensity.compact,
+          icon: Icon(
+            Icons.chevron_right_rounded,
+            color: canNext ? context.textPrimary : context.textTertiary,
           ),
-        ],
-      ),
+          onPressed: canNext ? () => _setFilter(_activeFilter.nextPeriod(now)) : null,
+        ),
+      ],
     );
   }
 
@@ -334,10 +378,13 @@ class _FinancialAnalyticsScreenState extends ConsumerState<FinancialAnalyticsScr
     final comparison = breakdown.comparison;
     final countText =
         '${breakdown.expenseCount} ${breakdown.expenseCount == 1 ? 'transaction' : 'transactions'}';
+    final avgEachText = (!breakdown.hasMixedCurrencies && breakdown.expenseCount > 0)
+        ? 'Avg ${CurrencyFormatter.formatMinor(breakdown.totalMinor ~/ breakdown.expenseCount, currencyCode: breakdown.currencyCode)} each'
+        : null;
 
     return Container(
       key: const Key('analytics_summary_card'),
-      padding: const EdgeInsets.all(18),
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: context.surfaceCard,
         borderRadius: BorderRadius.circular(AppTheme.cardRadius),
@@ -346,69 +393,87 @@ class _FinancialAnalyticsScreenState extends ConsumerState<FinancialAnalyticsScr
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            'Total Spend',
-            style: AppTypography.caption.copyWith(
-              color: context.textSecondary,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          const SizedBox(height: 6),
-          if (breakdown.hasMixedCurrencies)
-            Wrap(
-              spacing: 10,
-              runSpacing: 8,
-              children: [
-                for (final entry in breakdown.totalsByCurrency.entries)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: context.surfaceContainerLow,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: context.borderSubtle),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Total spend',
+                      style: AppTypography.caption.copyWith(
+                        color: context.textSecondary,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
-                    child: Text(
-                      CurrencyFormatter.formatMinor(
-                        entry.value,
-                        currencyCode: entry.key,
+                    const SizedBox(height: 4),
+                    if (breakdown.hasMixedCurrencies)
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          for (final entry in breakdown.totalsByCurrency.entries)
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                              decoration: BoxDecoration(
+                                color: context.surfaceContainerLow,
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(color: context.borderSubtle),
+                              ),
+                              child: Text(
+                                CurrencyFormatter.formatMinor(
+                                  entry.value,
+                                  currencyCode: entry.key,
+                                ),
+                                style: AppTypography.cardTitle.copyWith(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                  color: context.textPrimary,
+                                ),
+                              ),
+                            ),
+                        ],
+                      )
+                    else
+                      Text(
+                        CurrencyFormatter.formatMinor(
+                          breakdown.totalMinor,
+                          currencyCode: breakdown.currencyCode,
+                        ),
+                        key: const Key('analytics_total_spend_value'),
+                        style: AppTypography.sectionTitle.copyWith(
+                          fontSize: 24,
+                          fontWeight: FontWeight.w700,
+                          color: context.textPrimary,
+                        ),
                       ),
-                      style: AppTypography.cardTitle.copyWith(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700,
-                        color: context.textPrimary,
-                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(
+                    countText,
+                    style: AppTypography.caption.copyWith(
+                      color: context.textPrimary,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
-              ],
-            )
-          else
-            Text(
-              CurrencyFormatter.formatMinor(
-                breakdown.totalMinor,
-                currencyCode: breakdown.currencyCode,
+                  if (avgEachText != null) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      avgEachText,
+                      key: const Key('analytics_avg_each_label'),
+                      style: AppTypography.caption.copyWith(
+                        color: context.textSecondary,
+                      ),
+                    ),
+                  ],
+                ],
               ),
-              key: const Key('analytics_total_spend_value'),
-              style: AppTypography.sectionTitle.copyWith(
-                fontSize: 28,
-                fontWeight: FontWeight.w700,
-                color: context.textPrimary,
-              ),
-            ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 12,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text(
-                countText,
-                style: AppTypography.bodySecondary.copyWith(color: context.textSecondary),
-              ),
-              if (!breakdown.hasMixedCurrencies && breakdown.trendBuckets.isNotEmpty)
-                Text(
-                  'Avg ${CurrencyFormatter.formatMinor(breakdown.averagePerBucketMinor, currencyCode: breakdown.currencyCode)} / period',
-                  style: AppTypography.bodySecondary.copyWith(color: context.textSecondary),
-                ),
             ],
           ),
           if (comparison != null && comparison.isComparable) ...[
@@ -485,9 +550,20 @@ class _FinancialAnalyticsScreenState extends ConsumerState<FinancialAnalyticsScr
     );
   }
 
-  Widget _buildTrendCard(BuildContext context, SpendingBreakdown breakdown) {
+  String _trendTitle(List<SpendingTrendBucket> buckets) {
+    if (buckets.isEmpty) return 'Spending trend';
+    final spanDays = buckets.first.bucketEnd.difference(buckets.first.bucketStart).inDays;
+    if (spanDays <= 1) return 'Daily spending';
+    if (spanDays <= 7) return 'Weekly spending';
+    return 'Monthly spending';
+  }
+
+  Widget _buildTrendCard(BuildContext context, SpendingBreakdown breakdown, DateTime now) {
     final buckets = breakdown.trendBuckets;
     final peak = breakdown.peakBucket;
+    final todayUtc = DateTime.utc(now.year, now.month, now.day);
+    final hasFutureNonZeroBucket =
+        buckets.any((b) => b.bucketStart.isAfter(todayUtc) && b.totalMinor > 0);
     final selectedIdx = (_selectedBucketIndex != null && _selectedBucketIndex! < buckets.length)
         ? _selectedBucketIndex
         : null;
@@ -508,7 +584,7 @@ class _FinancialAnalyticsScreenState extends ConsumerState<FinancialAnalyticsScr
             children: [
               Expanded(
                 child: Text(
-                  'Spending Trend',
+                  _trendTitle(buckets),
                   style: AppTypography.cardTitle.copyWith(color: context.textPrimary),
                 ),
               ),
@@ -547,15 +623,20 @@ class _FinancialAnalyticsScreenState extends ConsumerState<FinancialAnalyticsScr
                 },
                 child: SizedBox(
                   key: const Key('analytics_trend_chart'),
-                  height: 148,
+                  height: 162,
                   width: double.infinity,
                   child: CustomPaint(
                     painter: _TrendBarChartPainter(
                       buckets: buckets,
+                      todayUtc: todayUtc,
                       selectedIndex: selectedIdx,
                       peakBucket: peak,
                       barColor: context.brandAccent.withValues(alpha: 0.45),
                       highlightColor: context.brandAccent,
+                      futureColor: AppColors.statusWarningStroke,
+                      futureTextColor: context.isDarkMode
+                          ? AppColors.statusWarningStroke
+                          : AppColors.statusWarningText,
                       gridColor: context.borderSubtle,
                       labelColor: context.textSecondary,
                     ),
@@ -564,19 +645,106 @@ class _FinancialAnalyticsScreenState extends ConsumerState<FinancialAnalyticsScr
               );
             },
           ),
+          if (hasFutureNonZeroBucket) ...[
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Icon(
+                  Icons.schedule_rounded,
+                  size: 14,
+                  color: context.isDarkMode
+                      ? AppColors.statusWarningStroke
+                      : AppColors.statusWarningText,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    'Dashed bar: dated in the future',
+                    key: const Key('analytics_future_bucket_caption'),
+                    style: AppTypography.caption.copyWith(
+                      color: context.isDarkMode
+                          ? AppColors.statusWarningStroke
+                          : AppColors.statusWarningText,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     );
   }
 
-  Widget _buildCategoryBreakdownCard(BuildContext context, SpendingBreakdown breakdown) {
-    final segments = [
-      for (var i = 0; i < breakdown.categories.length; i++)
-        SpendingDonutSegment(
-          value: breakdown.categories[i].totalMinor.toDouble(),
-          color: spendingChartPaletteColor(context, i),
+  List<_DateSpendGroup> _buildDateGroups(List<RecordWithExpense> allExpenses, DateTime now) {
+    final todayUtc = DateTime.utc(now.year, now.month, now.day);
+    final grouped = <DateTime, ({Map<String, int> totalsByCurrency, int count})>{};
+    for (final item in allExpenses) {
+      final txDate = item.expense.transactionDate;
+      if (!_activeFilter.matches(txDate, now: now)) continue;
+      final dayKey = DateTime.utc(txDate.year, txDate.month, txDate.day);
+      final currency = item.expense.currencyCode;
+      final prev = grouped[dayKey];
+      final totals = prev != null
+          ? Map<String, int>.from(prev.totalsByCurrency)
+          : <String, int>{};
+      totals[currency] = (totals[currency] ?? 0) + item.expense.amountMinor;
+      grouped[dayKey] = (
+        totalsByCurrency: totals,
+        count: (prev?.count ?? 0) + 1,
+      );
+    }
+
+    final sortedKeys = grouped.keys.toList()..sort();
+    return [
+      for (final day in sortedKeys)
+        _DateSpendGroup(
+          date: day,
+          totalsByCurrency: Map<String, int>.unmodifiable(
+            Map.fromEntries(
+              grouped[day]!.totalsByCurrency.entries.toList()
+                ..sort((a, b) => a.key.compareTo(b.key)),
+            ),
+          ),
+          itemCount: grouped[day]!.count,
+          isFuture: day.isAfter(todayUtc),
         ),
     ];
+  }
+
+  Widget _buildCategoryBreakdownCard(
+    BuildContext context,
+    SpendingBreakdown breakdown,
+    List<RecordWithExpense> allExpenses,
+    DateTime now,
+  ) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final dateGroups = _breakdownMode == _BreakdownMode.byDate
+        ? _buildDateGroups(allExpenses, now)
+        : const <_DateSpendGroup>[];
+
+    final segments = _breakdownMode == _BreakdownMode.byCategory
+        ? [
+            for (var i = 0; i < breakdown.categories.length; i++)
+              SpendingDonutSegment(
+                value: breakdown.categories[i].totalMinor.toDouble(),
+                color: spendingChartPaletteColor(context, i),
+              ),
+          ]
+        : [
+            for (var i = 0; i < dateGroups.length; i++)
+              SpendingDonutSegment(
+                value: dateGroups[i].totalMinor.toDouble(),
+                color: dateGroups[i].isFuture
+                    ? AppColors.statusWarningStroke
+                    : spendingChartPaletteColor(context, i),
+              ),
+          ];
+
+    final countLabel = _breakdownMode == _BreakdownMode.byCategory
+        ? '${breakdown.expenseCount} ${breakdown.expenseCount == 1 ? 'expense' : 'expenses'}'
+        : '${dateGroups.length} ${dateGroups.length == 1 ? 'date' : 'dates'}';
 
     return Container(
       key: const Key('analytics_category_breakdown_card'),
@@ -589,36 +757,168 @@ class _FinancialAnalyticsScreenState extends ConsumerState<FinancialAnalyticsScr
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            'Category Breakdown',
-            style: AppTypography.cardTitle.copyWith(color: context.textPrimary),
-          ),
-          const SizedBox(height: 16),
-          Center(
-            child: SpendingDonutChart(
-              segments: segments,
-              totalLabel: CurrencyFormatter.formatMinor(
-                breakdown.totalMinor,
-                currencyCode: breakdown.currencyCode,
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Breakdown',
+                  style: AppTypography.cardTitle.copyWith(color: context.textPrimary),
+                ),
               ),
-              countLabel:
-                  '${breakdown.expenseCount} ${breakdown.expenseCount == 1 ? 'expense' : 'expenses'}',
-              emptyRingColor: context.borderSubtle,
-            ),
+              Container(
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  color: context.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: context.borderSubtle),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _buildBreakdownToggleChip(
+                      context: context,
+                      key: const Key('analytics_breakdown_by_category'),
+                      label: 'By category',
+                      isSelected: _breakdownMode == _BreakdownMode.byCategory,
+                      colorScheme: colorScheme,
+                      onTap: () => setState(() => _breakdownMode = _BreakdownMode.byCategory),
+                    ),
+                    const SizedBox(width: 2),
+                    _buildBreakdownToggleChip(
+                      context: context,
+                      key: const Key('analytics_breakdown_by_date'),
+                      label: 'By date',
+                      isSelected: _breakdownMode == _BreakdownMode.byDate,
+                      colorScheme: colorScheme,
+                      onTap: () => setState(() => _breakdownMode = _BreakdownMode.byDate),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 18),
-          for (var i = 0; i < breakdown.categories.length; i++) ...[
-            if (i > 0) const SizedBox(height: 10),
-            SpendingCategoryCard(
-              category: breakdown.categories[i],
-              currencyCode: breakdown.currencyCode,
-              accentColor: spendingChartPaletteColor(context, i),
-              isExpanded: _expandedCategoryIds.contains(breakdown.categories[i].id),
-              onToggle: () => _toggleCategory(breakdown.categories[i].id),
+          if (!breakdown.hasMixedCurrencies || _breakdownMode == _BreakdownMode.byCategory) ...[
+            const SizedBox(height: 16),
+            Center(
+              child: SpendingDonutChart(
+                segments: segments,
+                totalLabel: CurrencyFormatter.formatMinor(
+                  breakdown.totalMinor,
+                  currencyCode: breakdown.currencyCode,
+                ),
+                countLabel: countLabel,
+                emptyRingColor: context.borderSubtle,
+              ),
             ),
           ],
+          const SizedBox(height: 18),
+          if (_breakdownMode == _BreakdownMode.byCategory)
+            for (var i = 0; i < breakdown.categories.length; i++) ...[
+              if (i > 0) const SizedBox(height: 10),
+              SpendingCategoryCard(
+                category: breakdown.categories[i],
+                currencyCode: breakdown.currencyCode,
+                accentColor: spendingChartPaletteColor(context, i),
+                isExpanded: _expandedCategoryIds.contains(breakdown.categories[i].id),
+                onToggle: () => _toggleCategory(breakdown.categories[i].id),
+              ),
+            ]
+          else
+            for (var i = 0; i < dateGroups.length; i++) ...[
+              if (i > 0)
+                Divider(height: 16, thickness: 1, color: context.borderSubtle),
+              _buildDateBreakdownRow(
+                context: context,
+                group: dateGroups[i],
+                dotColor: dateGroups[i].isFuture
+                    ? AppColors.statusWarningStroke
+                    : spendingChartPaletteColor(context, i),
+              ),
+            ],
         ],
       ),
+    );
+  }
+
+  Widget _buildBreakdownToggleChip({
+    required BuildContext context,
+    required Key key,
+    required String label,
+    required bool isSelected,
+    required ColorScheme colorScheme,
+    required VoidCallback onTap,
+  }) {
+    return Material(
+      color: isSelected ? colorScheme.primary : Colors.transparent,
+      borderRadius: BorderRadius.circular(9),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: key,
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          child: Text(
+            label,
+            style: AppTypography.caption.copyWith(
+              fontWeight: FontWeight.w600,
+              color: isSelected ? colorScheme.onPrimary : context.textSecondary,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDateBreakdownRow({
+    required BuildContext context,
+    required _DateSpendGroup group,
+    required Color dotColor,
+  }) {
+    final month = _shortMonths[group.date.month - 1];
+    final itemLabel = '${group.itemCount} ${group.itemCount == 1 ? 'item' : 'items'}';
+    final leftLabel = '$month ${group.date.day} · $itemLabel';
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 5),
+          child: Container(
+            width: 10,
+            height: 10,
+            decoration: BoxDecoration(
+              color: dotColor,
+              shape: BoxShape.circle,
+            ),
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Text(
+            leftLabel,
+            style: AppTypography.bodySecondary.copyWith(
+              color: context.textPrimary,
+              fontWeight: FontWeight.w500,
+            ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        const SizedBox(width: 12),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            for (final entry in group.totalsByCurrency.entries)
+              Text(
+                CurrencyFormatter.formatMinor(entry.value, currencyCode: entry.key),
+                style: AppTypography.bodySecondary.copyWith(
+                  color: context.textPrimary,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+          ],
+        ),
+      ],
     );
   }
 
@@ -722,25 +1022,27 @@ class _FinancialAnalyticsScreenState extends ConsumerState<FinancialAnalyticsScr
   }
 
   Widget _buildViewTransactionsButton(BuildContext context) {
-    return OutlinedButton.icon(
-      key: const Key('analytics_view_matching_transactions_button'),
-      onPressed: _openMatchingTransactions,
-      icon: const Icon(Icons.receipt_long_outlined, size: 18),
-      label: const Text(
-        'View Matching Transactions',
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-      ),
-      style: OutlinedButton.styleFrom(
-        foregroundColor: context.brandAccent,
-        side: BorderSide(color: context.borderSubtle),
-        backgroundColor: context.surfaceCard,
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
+    return SizedBox(
+      width: double.infinity,
+      child: OutlinedButton(
+        key: const Key('analytics_view_matching_transactions_button'),
+        onPressed: _openMatchingTransactions,
+        style: OutlinedButton.styleFrom(
+          foregroundColor: context.brandAccent,
+          side: BorderSide(color: context.borderSubtle),
+          backgroundColor: context.surfaceContainerLow,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+          textStyle: AppTypography.bodySecondary.copyWith(
+            fontWeight: FontWeight.w700,
+          ),
         ),
-        textStyle: AppTypography.bodySecondary.copyWith(
-          fontWeight: FontWeight.w600,
+        child: const Text(
+          'View matching transactions',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
         ),
       ),
     );
@@ -749,37 +1051,70 @@ class _FinancialAnalyticsScreenState extends ConsumerState<FinancialAnalyticsScr
 
 class _TrendBarChartPainter extends CustomPainter {
   final List<SpendingTrendBucket> buckets;
+  final DateTime todayUtc;
   final int? selectedIndex;
   final SpendingTrendBucket? peakBucket;
   final Color barColor;
   final Color highlightColor;
+  final Color futureColor;
+  final Color futureTextColor;
   final Color gridColor;
   final Color labelColor;
 
   const _TrendBarChartPainter({
     required this.buckets,
+    required this.todayUtc,
     required this.selectedIndex,
     required this.peakBucket,
     required this.barColor,
     required this.highlightColor,
+    required this.futureColor,
+    required this.futureTextColor,
     required this.gridColor,
     required this.labelColor,
   });
+
+  String _formatCompactMajor(int minor) {
+    if (minor == 0) return '0';
+    final major = minor / 100.0;
+    if (major >= 1000000) {
+      return '${(major / 1000000).toStringAsFixed(1)}M';
+    }
+    if (major >= 1000) {
+      final k = major / 1000;
+      return k == k.roundToDouble() ? '${k.toInt()}k' : '${k.toStringAsFixed(1)}k';
+    }
+    return major == major.roundToDouble() ? major.toInt().toString() : major.toStringAsFixed(0);
+  }
+
+  void _drawDashedRRect(Canvas canvas, RRect rrect, Paint paint) {
+    final path = Path()..addRRect(rrect);
+    const dashLength = 4.0;
+    const gapLength = 3.0;
+    for (final metric in path.computeMetrics()) {
+      var distance = 0.0;
+      while (distance < metric.length) {
+        final end = math.min(distance + dashLength, metric.length);
+        canvas.drawPath(metric.extractPath(distance, end), paint);
+        distance += dashLength + gapLength;
+      }
+    }
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
     if (buckets.isEmpty) return;
 
     const labelHeight = 22.0;
-    const topPadding = 8.0;
-    final chartHeight = math.max(1.0, size.height - labelHeight - topPadding);
+    const valueLabelHeight = 18.0;
+    final chartHeight = math.max(1.0, size.height - labelHeight - valueLabelHeight);
 
     final gridPaint = Paint()
       ..color = gridColor.withValues(alpha: 0.6)
       ..strokeWidth = 1;
 
     for (var i = 0; i <= 2; i++) {
-      final y = topPadding + (chartHeight * i / 2);
+      final y = valueLabelHeight + (chartHeight * i / 2);
       canvas.drawLine(Offset(0, y), Offset(size.width, y), gridPaint);
     }
 
@@ -791,6 +1126,7 @@ class _TrendBarChartPainter extends CustomPainter {
     for (var i = 0; i < buckets.length; i++) {
       final bucket = buckets[i];
       final centerX = slotWidth * i + slotWidth / 2;
+      final isFuture = bucket.bucketStart.isAfter(todayUtc) && bucket.totalMinor > 0;
       final isHighlighted = selectedIndex != null
           ? selectedIndex == i
           : (peakBucket != null &&
@@ -799,10 +1135,11 @@ class _TrendBarChartPainter extends CustomPainter {
 
       final ratio = maxMinor <= 0 ? 0.0 : bucket.totalMinor / maxMinor;
       final barHeight = bucket.totalMinor > 0 ? math.max(4.0, ratio * chartHeight) : 2.0;
+      final barTop = valueLabelHeight + chartHeight - barHeight;
       final barRect = RRect.fromRectAndCorners(
         Rect.fromLTWH(
           centerX - barWidth / 2,
-          topPadding + chartHeight - barHeight,
+          barTop,
           barWidth,
           barHeight,
         ),
@@ -810,8 +1147,41 @@ class _TrendBarChartPainter extends CustomPainter {
         topRight: const Radius.circular(5),
       );
 
-      final paint = Paint()..color = isHighlighted ? highlightColor : barColor;
-      canvas.drawRRect(barRect, paint);
+      if (isFuture) {
+        final fillPaint = Paint()..color = futureColor.withValues(alpha: 0.14);
+        canvas.drawRRect(barRect, fillPaint);
+        final dashPaint = Paint()
+          ..color = futureColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5;
+        _drawDashedRRect(canvas, barRect, dashPaint);
+      } else {
+        final paint = Paint()..color = isHighlighted ? highlightColor : barColor;
+        canvas.drawRRect(barRect, paint);
+      }
+
+      if (buckets.length <= 12 || bucket.totalMinor > 0) {
+        final valueText = _formatCompactMajor(bucket.totalMinor);
+        final valuePainter = TextPainter(
+          text: TextSpan(
+            text: valueText,
+            style: TextStyle(
+              fontSize: 10,
+              fontWeight: (isHighlighted || isFuture) ? FontWeight.w700 : FontWeight.w500,
+              color: isFuture
+                  ? futureTextColor
+                  : (isHighlighted ? highlightColor : labelColor),
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+          maxLines: 1,
+        )..layout(maxWidth: slotWidth);
+        final vdx = (centerX - valuePainter.width / 2)
+            .clamp(0.0, math.max(0.0, size.width - valuePainter.width))
+            .toDouble();
+        final vdy = math.max(0.0, barTop - valuePainter.height - 3);
+        valuePainter.paint(canvas, Offset(vdx, vdy));
+      }
 
       if (i % labelStep == 0 || i == buckets.length - 1) {
         final tp = TextPainter(
@@ -820,7 +1190,9 @@ class _TrendBarChartPainter extends CustomPainter {
             style: TextStyle(
               fontSize: 10,
               fontWeight: isHighlighted ? FontWeight.w700 : FontWeight.w500,
-              color: isHighlighted ? highlightColor : labelColor,
+              color: isFuture
+                  ? futureTextColor
+                  : (isHighlighted ? highlightColor : labelColor),
             ),
           ),
           textDirection: TextDirection.ltr,
@@ -828,7 +1200,7 @@ class _TrendBarChartPainter extends CustomPainter {
         )..layout(maxWidth: slotWidth * labelStep);
         final dx =
             (centerX - tp.width / 2).clamp(0.0, math.max(0.0, size.width - tp.width)).toDouble();
-        tp.paint(canvas, Offset(dx, topPadding + chartHeight + 5));
+        tp.paint(canvas, Offset(dx, valueLabelHeight + chartHeight + 5));
       }
     }
   }
@@ -836,10 +1208,13 @@ class _TrendBarChartPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _TrendBarChartPainter oldDelegate) {
     return oldDelegate.buckets != buckets ||
+        oldDelegate.todayUtc != todayUtc ||
         oldDelegate.selectedIndex != selectedIndex ||
         oldDelegate.peakBucket != peakBucket ||
         oldDelegate.barColor != barColor ||
         oldDelegate.highlightColor != highlightColor ||
+        oldDelegate.futureColor != futureColor ||
+        oldDelegate.futureTextColor != futureTextColor ||
         oldDelegate.gridColor != gridColor ||
         oldDelegate.labelColor != labelColor;
   }

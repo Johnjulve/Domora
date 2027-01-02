@@ -217,6 +217,18 @@ void main() {
       expect(find.text('USD 15.00'), findsWidgets);
       expect(find.byKey(const Key('analytics_trend_card')), findsNothing);
       expect(find.byKey(const Key('analytics_comparison_badge')), findsNothing);
+
+      // Switching to By date keeps currencies separate without summing minor units
+      final byDateChip = find.byKey(const Key('analytics_breakdown_by_date'));
+      await tester.ensureVisible(byDateChip);
+      await tester.tap(byDateChip);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Jan 5 · 1 item'), findsOneWidget);
+      expect(find.text('Jan 6 · 1 item'), findsOneWidget);
+      expect(find.text('PHP 2,000.00'), findsWidgets);
+      expect(find.text('USD 15.00'), findsWidgets);
+      expect(find.text('PHP 2,015.00'), findsNothing);
     });
 
     testWidgets('tapping View Matching Transactions opens ActivityHistoryScreen with active filter',
@@ -260,6 +272,58 @@ void main() {
         ),
         findsOneWidget,
       );
+    });
+
+    testWidgets('shows Avg each, By date breakdown toggle, and dashed future bar caption',
+        (tester) async {
+      tester.view.physicalSize = const Size(430, 1400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      // refDate is 2027-01-20; Jan 29 is in the future (week 5 starts after Jan 20).
+      final expenses = [
+        makeExpense(
+          id: 'jan-past-1',
+          title: 'Jan 1 Groceries',
+          amountMinor: 50000,
+          date: DateTime.utc(2027, 1, 1),
+        ),
+        makeExpense(
+          id: 'jan-past-2',
+          title: 'Jan 1 Coffee',
+          amountMinor: 10000,
+          date: DateTime.utc(2027, 1, 1),
+        ),
+        makeExpense(
+          id: 'jan-future-1',
+          title: 'Jan 29 Scheduled Bill',
+          amountMinor: 30000,
+          date: DateTime.utc(2027, 1, 29),
+        ),
+      ];
+
+      await tester.pumpWidget(buildSubject(expenses: expenses));
+      await tester.pumpAndSettle();
+
+      // Compact summary card: total PHP 900.00 across 3 transactions -> Avg PHP 300.00 each
+      expect(find.text('3 transactions'), findsOneWidget);
+      expect(find.text('Avg PHP 300.00 each'), findsOneWidget);
+
+      // Future-dated bucket caption is shown
+      expect(find.byKey(const Key('analytics_future_bucket_caption')), findsOneWidget);
+      expect(find.text('Dashed bar: dated in the future'), findsOneWidget);
+
+      // Switch Breakdown toggle to By date
+      final byDateChip = find.byKey(const Key('analytics_breakdown_by_date'));
+      await tester.ensureVisible(byDateChip);
+      await tester.tap(byDateChip);
+      await tester.pumpAndSettle();
+
+      expect(find.text('2 dates'), findsOneWidget);
+      expect(find.text('Jan 1 · 2 items'), findsOneWidget);
+      expect(find.text('PHP 600.00'), findsOneWidget);
+      expect(find.text('Jan 29 · 1 item'), findsOneWidget);
+      expect(find.text('PHP 300.00'), findsOneWidget);
     });
   });
 }
