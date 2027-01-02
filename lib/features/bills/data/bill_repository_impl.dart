@@ -658,7 +658,18 @@ class BillRepositoryImpl implements BillRepository {
             ..limit(1))
           .get();
 
-      if (existingTasks.isNotEmpty) continue;
+      final overdue = dueUtc.isBefore(todayUtc);
+      if (existingTasks.isNotEmpty) {
+        final task = existingTasks.single.readTable(_db.tasks);
+        // Escalate once without downgrading a manually urgent task.
+        if (overdue && (task.priority == 'medium' || task.priority == 'low')) {
+          await (_db.update(_db.tasks)..where((t) => t.recordId.equals(task.recordId)))
+              .write(const TasksCompanion(priority: Value('high')));
+          await (_db.update(_db.records)..where((r) => r.id.equals(task.recordId)))
+              .write(RecordsCompanion(updatedAt: Value(nowUtc)));
+        }
+        continue;
+      }
 
       final taskRecordId = _uuid.v4();
       await _db.into(_db.records).insert(
@@ -677,7 +688,7 @@ class BillRepositoryImpl implements BillRepository {
             TasksCompanion(
               recordId: Value(taskRecordId),
               dueDate: Value(billEntity.dueDate),
-              priority: Value(dueUtc.isBefore(todayUtc) ? 'high' : 'medium'),
+              priority: Value(overdue ? 'high' : 'medium'),
               status: const Value('pending'),
               taskKind: const Value(TaskItem.billDueKind),
               linkedBillRecordId: Value(billEntity.recordId),

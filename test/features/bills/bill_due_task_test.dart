@@ -106,6 +106,17 @@ void main() {
       final overdueTask = tasks.firstWhere((t) => t.task.linkedBillRecordId == 'bill-overdue');
       expect(overdueTask.record.title, 'Pay PLDT Fiber');
       expect(overdueTask.task.priority, 'high');
+
+      await billRepo.processDueSubscriptions(wsId, now: DateTime.utc(2026, 6, 15));
+      final onDueDate = await taskRepo.getTasksByWorkspace(wsId, statusFilter: 'pending');
+      expect(onDueDate.singleWhere((t) => t.record.id == upcomingTask.record.id).task.priority, 'medium');
+
+      await billRepo.processDueSubscriptions(wsId, now: DateTime.utc(2026, 6, 16));
+      final afterDueDate = await taskRepo.getTasksByWorkspace(wsId, statusFilter: 'pending');
+      expect(afterDueDate, hasLength(2));
+      final escalated = afterDueDate.singleWhere((t) => t.task.linkedBillRecordId == 'bill-upcoming');
+      expect(escalated.record.id, upcomingTask.record.id);
+      expect(escalated.task.priority, 'high');
     });
 
     test('does not create task when beyond window, disabled, paused, cancelled, or one-time', () async {
