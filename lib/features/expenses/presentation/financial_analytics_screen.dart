@@ -797,7 +797,7 @@ class _FinancialAnalyticsScreenState extends ConsumerState<FinancialAnalyticsScr
               ),
             ],
           ),
-          if (!breakdown.hasMixedCurrencies || _breakdownMode == _BreakdownMode.byCategory) ...[
+          if (!breakdown.hasMixedCurrencies) ...[
             const SizedBox(height: 16),
             Center(
               child: SpendingDonutChart(
@@ -812,7 +812,12 @@ class _FinancialAnalyticsScreenState extends ConsumerState<FinancialAnalyticsScr
             ),
           ],
           const SizedBox(height: 18),
-          if (_breakdownMode == _BreakdownMode.byCategory)
+          if (_breakdownMode == _BreakdownMode.byCategory && breakdown.hasMixedCurrencies)
+            Text(
+              'Category totals require a single currency. Select By date to see amounts by currency.',
+              style: TextStyle(color: context.textSecondary),
+            )
+          else if (_breakdownMode == _BreakdownMode.byCategory)
             for (var i = 0; i < breakdown.categories.length; i++) ...[
               if (i > 0) const SizedBox(height: 10),
               SpendingCategoryCard(

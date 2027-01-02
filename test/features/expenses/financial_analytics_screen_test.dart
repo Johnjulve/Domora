@@ -7,6 +7,7 @@ import 'package:domora/features/categories/domain/category.dart';
 import 'package:domora/features/expenses/domain/date_range_filter.dart';
 import 'package:domora/features/expenses/domain/expense_item.dart';
 import 'package:domora/features/expenses/presentation/financial_analytics_screen.dart';
+import 'package:domora/features/expenses/presentation/spending_breakdown_sheet.dart';
 import 'package:domora/features/records/domain/record.dart';
 import 'package:domora/features/tasks/domain/task_item.dart';
 import 'package:domora/features/today/presentation/activity_history_screen.dart';
@@ -186,7 +187,7 @@ void main() {
       expect(find.text('PHP 800.00'), findsWidgets);
     });
 
-    testWidgets('handles mixed currencies by showing per-currency totals and hiding trend chart',
+    testWidgets('keeps mixed currencies separate across category and date views',
         (tester) async {
       tester.view.physicalSize = const Size(430, 1200);
       tester.view.devicePixelRatio = 1.0;
@@ -213,8 +214,16 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('analytics_mixed_currency_notice')), findsOneWidget);
-      expect(find.text('PHP 2,000.00'), findsWidgets);
-      expect(find.text('USD 15.00'), findsWidgets);
+      void expectSeparateTotals() {
+        expect(find.text('PHP 2,000.00'), findsWidgets);
+        expect(find.text('USD 15.00'), findsWidgets);
+        expect(find.text('PHP 2,015.00'), findsNothing);
+        expect(find.byType(SpendingDonutChart), findsNothing);
+        expect(find.byType(SpendingCategoryCard), findsNothing);
+      }
+
+      expectSeparateTotals();
+      expect(find.textContaining('Category totals require'), findsOneWidget);
       expect(find.byKey(const Key('analytics_trend_card')), findsNothing);
       expect(find.byKey(const Key('analytics_comparison_badge')), findsNothing);
 
@@ -226,9 +235,16 @@ void main() {
 
       expect(find.text('Jan 5 · 1 item'), findsOneWidget);
       expect(find.text('Jan 6 · 1 item'), findsOneWidget);
-      expect(find.text('PHP 2,000.00'), findsWidgets);
-      expect(find.text('USD 15.00'), findsWidgets);
-      expect(find.text('PHP 2,015.00'), findsNothing);
+      expectSeparateTotals();
+      expect(find.textContaining('Category totals require'), findsNothing);
+
+      final byCategoryChip = find.byKey(const Key('analytics_breakdown_by_category'));
+      await tester.ensureVisible(byCategoryChip);
+      await tester.tap(byCategoryChip);
+      await tester.pumpAndSettle();
+      expectSeparateTotals();
+      expect(find.textContaining('Category totals require'), findsOneWidget);
+      expect(find.text('Jan 5 · 1 item'), findsNothing);
     });
 
     testWidgets('tapping View Matching Transactions opens ActivityHistoryScreen with active filter',
