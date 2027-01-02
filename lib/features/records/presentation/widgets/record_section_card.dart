@@ -107,6 +107,42 @@ String resolveBillsExpensesSubCategoryLabel({
   return billsExpensesSubCategories.isEmpty ? canonical.defaultName : 'Other';
 }
 
+/// Canonical grouping key shared by `RecordsScreen` repeat-expense collapsing and
+/// `ExpenseDetailSheet` `Log History` matching.
+///
+/// Returns `null` for bill-linked expenses (`linkedBillRecordId != null`), which
+/// belong to their bill's Payment History rather than standalone repeat groups.
+/// Expenses linked to an active asset are scoped by that asset; standalone
+/// expenses (including those whose linked asset was soft-deleted) are scoped by
+/// `(resolvedSubCategoryLabel, normalizedTitle)`.
+String? expenseRepeatGroupKey(
+  RecordWithExpense item, {
+  required List<Category> billsExpensesSubCategories,
+  Set<String> activeAssetIds = const {},
+  bool hasLoadedAssets = false,
+}) {
+  if (item.expense.linkedBillRecordId != null) {
+    return null;
+  }
+
+  final normalizedTitle = item.record.title.trim().toLowerCase();
+  final subCategoryLabel = resolveBillsExpensesSubCategoryLabel(
+    rawType: item.expense.expenseCategory,
+    categoryId: item.record.categoryId,
+    billsExpensesSubCategories: billsExpensesSubCategories,
+  );
+  final linkedAssetId = item.expense.linkedAssetRecordId;
+  final effectiveAssetId =
+      linkedAssetId != null && (!hasLoadedAssets || activeAssetIds.contains(linkedAssetId))
+          ? linkedAssetId
+          : null;
+
+  if (effectiveAssetId != null) {
+    return 'asset:$effectiveAssetId|$subCategoryLabel|$normalizedTitle';
+  }
+  return 'standalone:$subCategoryLabel|$normalizedTitle';
+}
+
 /// Sanctuary-styled collapsible boxed section container for grouped Life Records.
 class RecordSectionCard extends StatelessWidget {
   final String sectionId;
@@ -600,19 +636,25 @@ class BillRecordTile extends StatelessWidget {
 class ExpenseRecordTile extends StatelessWidget {
   final RecordWithExpense item;
   final String subCategoryLabel;
+  final int logCount;
+  final bool showSubCategoryBadge;
   final VoidCallback onTap;
 
   const ExpenseRecordTile({
     super.key,
     required this.item,
     required this.subCategoryLabel,
+    this.logCount = 1,
+    this.showSubCategoryBadge = true,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
     final expense = item.expense;
-    final date = expense.transactionDate;
+    final date = expense.linkedBillRecordId != null
+        ? expense.transactionDate.toUtc()
+        : expense.transactionDate.toLocal();
     final dateStr =
         '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
 
@@ -657,22 +699,29 @@ class ExpenseRecordTile extends StatelessWidget {
                   dateStr,
                   style: AppTypography.bodySecondary.copyWith(color: context.textSecondary),
                 ),
+                if (logCount > 1)
+                  _MetaPill(
+                    key: Key('expense_group_badge_${item.record.id}'),
+                    icon: Icons.history_rounded,
+                    label: '$logCount logs',
+                  ),
                 if (expense.paymentMethod != null && expense.paymentMethod!.isNotEmpty)
                   _MetaPill(
                     icon: Icons.payments_outlined,
                     label: expense.paymentMethod!.replaceAll('_', ' '),
                   ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: adaptiveSageFill(context),
-                    borderRadius: BorderRadius.circular(6),
+                if (showSubCategoryBadge && subCategoryLabel.isNotEmpty)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: adaptiveSageFill(context),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      subCategoryLabel,
+                      style: AppTypography.badge.copyWith(color: context.brandAccent),
+                    ),
                   ),
-                  child: Text(
-                    subCategoryLabel,
-                    style: AppTypography.badge.copyWith(color: context.brandAccent),
-                  ),
-                ),
               ],
             ),
           ],
@@ -687,6 +736,7 @@ class _MetaPill extends StatelessWidget {
   final String label;
 
   const _MetaPill({
+    super.key,
     required this.icon,
     required this.label,
   });

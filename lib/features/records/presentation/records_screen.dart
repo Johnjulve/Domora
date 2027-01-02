@@ -707,6 +707,7 @@ class _RecordsScreenState extends ConsumerState<RecordsScreen>
     List<RecordWithAsset> taggedAssets,
   ) {
     final grouped = <String, List<Widget>>{};
+    final subCategoryItemCounts = <String, int>{};
 
     for (final bill in data.bills) {
       final label = resolveBillsExpensesSubCategoryLabel(
@@ -721,21 +722,69 @@ class _RecordsScreenState extends ConsumerState<RecordsScreen>
               onTap: () => _openBillDetailModal(context, bill),
             ),
           );
+      subCategoryItemCounts[label] = (subCategoryItemCounts[label] ?? 0) + 1;
     }
 
+    final expensesBySubCategory = <String, Map<String, List<RecordWithExpense>>>{};
+    final ungroupedExpensesBySubCategory = <String, List<RecordWithExpense>>{};
     for (final exp in data.standaloneExpenses) {
       final label = resolveBillsExpensesSubCategoryLabel(
         rawType: exp.expense.expenseCategory,
         categoryId: exp.record.categoryId,
         billsExpensesSubCategories: data.billsSubCategories,
       );
-      grouped.putIfAbsent(label, () => []).add(
-            ExpenseRecordTile(
-              item: exp,
-              subCategoryLabel: label,
-              onTap: () => _openExpenseDetailModal(context, exp),
-            ),
-          );
+      final groupKey = expenseRepeatGroupKey(
+        exp,
+        billsExpensesSubCategories: data.billsSubCategories,
+        activeAssetIds: data.activeAssetIds,
+        hasLoadedAssets: true,
+      );
+      if (groupKey == null) {
+        ungroupedExpensesBySubCategory.putIfAbsent(label, () => []).add(exp);
+      } else {
+        expensesBySubCategory
+            .putIfAbsent(label, () => {})
+            .putIfAbsent(groupKey, () => [])
+            .add(exp);
+      }
+      subCategoryItemCounts[label] = (subCategoryItemCounts[label] ?? 0) + 1;
+    }
+
+    for (final entry in expensesBySubCategory.entries) {
+      final label = entry.key;
+      final tiles = grouped.putIfAbsent(label, () => []);
+      for (final group in entry.value.values) {
+        group.sort((a, b) {
+          final dateCmp = b.expense.transactionDate.compareTo(a.expense.transactionDate);
+          if (dateCmp != 0) return dateCmp;
+          return b.record.createdAt.compareTo(a.record.createdAt);
+        });
+        final latestEntry = group.first;
+        tiles.add(
+          ExpenseRecordTile(
+            item: latestEntry,
+            subCategoryLabel: label,
+            logCount: group.length,
+            showSubCategoryBadge: false,
+            onTap: () => _openExpenseDetailModal(context, latestEntry),
+          ),
+        );
+      }
+    }
+
+    for (final entry in ungroupedExpensesBySubCategory.entries) {
+      final label = entry.key;
+      final tiles = grouped.putIfAbsent(label, () => []);
+      for (final exp in entry.value) {
+        tiles.add(
+          ExpenseRecordTile(
+            item: exp,
+            subCategoryLabel: label,
+            showSubCategoryBadge: false,
+            onTap: () => _openExpenseDetailModal(context, exp),
+          ),
+        );
+      }
     }
 
     for (final asset in taggedAssets) {
@@ -747,6 +796,7 @@ class _RecordsScreenState extends ConsumerState<RecordsScreen>
               onTap: () => _openRecordDetailModal(context, asset, data.lookup),
             ),
           );
+      subCategoryItemCounts['Other'] = (subCategoryItemCounts['Other'] ?? 0) + 1;
     }
 
     final orderedLabels = <String>{
@@ -758,7 +808,12 @@ class _RecordsScreenState extends ConsumerState<RecordsScreen>
     final children = <Widget>[];
     for (final label in orderedLabels) {
       final groupItems = grouped[label]!;
-      children.add(BillsSubCategoryHeader(label: label, count: groupItems.length));
+      children.add(
+        BillsSubCategoryHeader(
+          label: label,
+          count: subCategoryItemCounts[label] ?? groupItems.length,
+        ),
+      );
       children.addAll(groupItems);
     }
     return children;
