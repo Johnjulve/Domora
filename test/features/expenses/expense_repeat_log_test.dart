@@ -147,10 +147,10 @@ void main() {
       expect(newEntry.expense.currencyCode, 'PHP');
       expect(newEntry.expense.amountMinor, 75050);
 
-      // Log History (2) now appears with combined total PHP 1,250.50 and displays the saved notes
+      // 2 logs now appears with combined total PHP 1,250.50 and displays the saved notes
       expect(find.byKey(const Key('expense_log_history_section')), findsOneWidget);
-      expect(find.text('Log History (2)'), findsOneWidget);
-      expect(find.text('Total: PHP 1,250.50'), findsOneWidget);
+      expect(find.text('2 logs'), findsOneWidget);
+      expect(find.text('Total PHP 1,250.50'), findsOneWidget);
       expect(find.byKey(Key('expense_history_notes_${newEntry.record.id}')), findsOneWidget);
       expect(find.text('Full tank at Shell'), findsOneWidget);
 
@@ -209,13 +209,12 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('expense_log_history_section')), findsOneWidget);
-      expect(find.text('Log History (2)'), findsOneWidget);
-      expect(find.text('Total: PHP 180.00 + USD 5.00'), findsOneWidget);
-      expect(find.byKey(const Key('expense_history_current_badge')), findsOneWidget);
+      expect(find.text('2 logs'), findsOneWidget);
+      expect(find.text('Total PHP 180.00 + USD 5.00'), findsOneWidget);
+      expect(find.text('E Wallet · Current'), findsOneWidget);
       expect(find.byKey(const Key('expense_history_notes_exp-coffee-1')), findsOneWidget);
       expect(find.text('Iced Americano at Bean Leaf'), findsOneWidget);
-      expect(find.byKey(const Key('expense_history_edit_exp-coffee-1')), findsOneWidget);
-      expect(find.byKey(const Key('expense_history_delete_exp-coffee-1')), findsOneWidget);
+      expect(find.byKey(const Key('expense_history_menu_exp-coffee-1')), findsOneWidget);
 
       // Tap the older entry row to open AddExpenseSheet directly for editing
       await tester.ensureVisible(find.byKey(const Key('expense_history_row_exp-coffee-1')));
@@ -301,12 +300,14 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Log History (3)'), findsOneWidget);
+      expect(find.text('3 logs'), findsOneWidget);
 
-      // 1) Delete a non-current log (exp-lunch-1): sheet stays open and Log History updates to (2)
-      final deleteOldBtn = find.byKey(const Key('expense_history_delete_exp-lunch-1'));
-      await tester.ensureVisible(deleteOldBtn);
-      await tester.tap(deleteOldBtn);
+      // 1) Delete a non-current log (exp-lunch-1): sheet stays open and history updates to 2 logs
+      final menuOldBtn = find.byKey(const Key('expense_history_menu_exp-lunch-1'));
+      await tester.ensureVisible(menuOldBtn);
+      await tester.tap(menuOldBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete'));
       await tester.pumpAndSettle();
 
       expect(find.text('Move to Trash?'), findsOneWidget);
@@ -314,7 +315,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(ExpenseDetailSheet), findsOneWidget);
-      expect(find.text('Log History (2)'), findsOneWidget);
+      expect(find.text('2 logs'), findsOneWidget);
       expect(find.byKey(const Key('expense_history_row_exp-lunch-1')), findsNothing);
       final afterFirstDelete =
           await expenseRepo.getExpensesByWorkspace(AppConstants.defaultWorkspaceId);
@@ -322,9 +323,11 @@ void main() {
       expect(afterFirstDelete.length, 2);
 
       // 2) Delete the currently displayed log (exp-lunch-3): sheet stays open and switches to exp-lunch-2
-      final deleteCurrentBtn = find.byKey(const Key('expense_history_delete_exp-lunch-3'));
-      await tester.ensureVisible(deleteCurrentBtn);
-      await tester.tap(deleteCurrentBtn);
+      final menuCurrentBtn = find.byKey(const Key('expense_history_menu_exp-lunch-3'));
+      await tester.ensureVisible(menuCurrentBtn);
+      await tester.tap(menuCurrentBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete'));
       await tester.pumpAndSettle();
 
       expect(find.text('Move to Trash?'), findsOneWidget);
@@ -334,7 +337,7 @@ void main() {
       expect(find.byType(ExpenseDetailSheet), findsOneWidget);
       expect(find.byKey(const Key('expense_log_history_section')), findsNothing);
       expect(find.text('Ramen'), findsOneWidget);
-      expect(find.text('2026-04-10'), findsOneWidget);
+      expect(find.text('Apr 10, 2026'), findsOneWidget);
 
       final afterSecondDelete =
           await expenseRepo.getExpensesByWorkspace(AppConstants.defaultWorkspaceId);

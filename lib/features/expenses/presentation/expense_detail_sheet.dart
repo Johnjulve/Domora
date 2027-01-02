@@ -8,6 +8,7 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/utils/currency_formatter.dart';
+import '../../../core/widgets/sanctuary_confirm_dialog.dart';
 import '../../bills/domain/bill_item.dart';
 import '../../bills/presentation/bill_detail_sheet.dart';
 import '../../categories/domain/category.dart';
@@ -20,6 +21,37 @@ import 'add_expense_sheet.dart';
 
 String _formatIsoDate(DateTime date) =>
     '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+
+String _formatDisplayDate(DateTime date) {
+  const months = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ];
+  return '${months[date.month - 1]} ${date.day}, ${date.year}';
+}
+
+String _formatPaymentMethodLabel(String raw) {
+  final words = raw
+      .replaceAll('_', ' ')
+      .trim()
+      .split(RegExp(r'\s+'))
+      .where((w) => w.isNotEmpty)
+      .toList();
+  if (words.isEmpty) return '';
+  return words
+      .map((w) => '${w[0].toUpperCase()}${w.length > 1 ? w.substring(1).toLowerCase() : ''}')
+      .join(' ');
+}
 
 class ExpenseDetailSheet extends ConsumerStatefulWidget {
   final RecordWithExpense item;
@@ -472,7 +504,7 @@ class _ExpenseDetailSheetState extends ConsumerState<ExpenseDetailSheet> {
                   IconButton(
                     key: const Key('expense_detail_edit_button'),
                     tooltip: 'Edit expense',
-                    icon: Icon(Icons.mode_edit_outlined, color: context.textSecondary),
+                    icon: Icon(Icons.edit_outlined, color: context.textSecondary),
                     onPressed: _isBusy ? null : () => _handleEditExpense(currentItem),
                   ),
                   IconButton(
@@ -482,146 +514,18 @@ class _ExpenseDetailSheetState extends ConsumerState<ExpenseDetailSheet> {
                 ],
               ),
               const SizedBox(height: 12),
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                  child: Column(
-                    children: [
-                      _buildDetailRow(
-                        context,
-                        'Amount',
-                        expense.formattedAmount,
-                        valueStyle: TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w700,
-                          color: context.brandAccent,
-                        ),
-                      ),
-                      const Divider(height: 12),
-                      _buildDetailRow(context, 'Category', category.label),
-                      const Divider(height: 12),
-                      _buildDetailRow(
-                        context,
-                        'Transaction Date',
-                        _formatIsoDate(displayDate),
-                      ),
-                      if (expense.paymentMethod != null) ...[
-                        const Divider(height: 12),
-                        _buildDetailRow(
-                          context,
-                          'Payment Method',
-                          expense.paymentMethod!.toUpperCase(),
-                        ),
-                      ],
-                      if (expense.odometerReading != null) ...[
-                        const Divider(height: 12),
-                        _buildDetailRow(context, 'Odometer', '${expense.odometerReading} km'),
-                      ],
-                      if (linkedBill != null) ...[
-                        const Divider(height: 12),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 6.0),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Text(
-                                'Linked Bill',
-                                style: AppTypography.bodySecondary
-                                    .copyWith(color: context.textSecondary),
-                              ),
-                              const SizedBox(width: 12),
-                              Flexible(
-                                child: InkWell(
-                                  key: const Key('expense_linked_bill_link'),
-                                  borderRadius: BorderRadius.circular(6),
-                                  onTap: () => _openLinkedBill(linkedBill!),
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 4,
-                                      vertical: 2,
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Flexible(
-                                          child: Text(
-                                            linkedBill.record.title,
-                                            style: TextStyle(
-                                              fontSize: 13,
-                                              fontWeight: FontWeight.w600,
-                                              color: context.brandAccent,
-                                              decoration: TextDecoration.underline,
-                                              decorationColor: context.brandAccent,
-                                            ),
-                                            textAlign: TextAlign.end,
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
-                                        ),
-                                        const SizedBox(width: 2),
-                                        Icon(
-                                          Icons.chevron_right_rounded,
-                                          size: 16,
-                                          color: context.brandAccent,
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ] else if (currentItem.linkedBillTitle != null) ...[
-                        const Divider(height: 12),
-                        _buildDetailRow(context, 'Linked Bill', currentItem.linkedBillTitle!),
-                      ],
-                      if (currentItem.linkedAssetTitle != null) ...[
-                        const Divider(height: 12),
-                        _buildDetailRow(context, 'Linked Asset', currentItem.linkedAssetTitle!),
-                      ],
-                      if (currentItem.linkedTaskTitle != null) ...[
-                        const Divider(height: 12),
-                        _buildDetailRow(context, 'Linked Task', currentItem.linkedTaskTitle!),
-                      ],
-                      if (record.description != null && record.description!.isNotEmpty) ...[
-                        const Divider(height: 12),
-                        _buildDetailRow(context, 'Notes', record.description!),
-                      ],
-                    ],
-                  ),
-                ),
+              _buildHeroSummaryCard(
+                context: context,
+                currentItem: currentItem,
+                category: category,
+                displayDate: displayDate,
               ),
-              if (!isBillLinked) ...[
-                const SizedBox(height: 14),
-                ElevatedButton.icon(
-                  key: const Key('expense_log_again_button'),
-                  onPressed: _isBusy
-                      ? null
-                      : () => _handleLogAgain(
-                            currentItem,
-                            activeAssetIds: activeAssetIds,
-                            hasLoadedAssets: hasLoadedAssets,
-                          ),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Theme.of(context).colorScheme.primary,
-                    foregroundColor: Theme.of(context).colorScheme.onPrimary,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                  icon: _isLoggingRepeat
-                      ? SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Theme.of(context).colorScheme.onPrimary,
-                          ),
-                        )
-                      : const Icon(Icons.add_circle_outline, size: 20),
-                  label: const Text(
-                    'Log Again',
-                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
-                  ),
+              if (linkedBill != null || currentItem.linkedBillTitle != null) ...[
+                const SizedBox(height: 12),
+                _buildLinkedBillCard(
+                  context: context,
+                  linkedBill: linkedBill,
+                  fallbackTitle: currentItem.linkedBillTitle,
                 ),
               ],
               if (!isBillLinked && matchingLogs.length >= 2) ...[
@@ -640,33 +544,72 @@ class _ExpenseDetailSheetState extends ConsumerState<ExpenseDetailSheet> {
                           ),
                 ),
               ],
-              const SizedBox(height: 14),
-              OutlinedButton.icon(
-                key: const Key('expense_delete_button'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: dangerForeground,
-                  side: const BorderSide(color: AppColors.statusDangerStroke),
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              if (!isBillLinked) ...[
+                const SizedBox(height: 16),
+                SizedBox(
+                  height: 50,
+                  child: FilledButton.icon(
+                    key: const Key('expense_log_again_button'),
+                    onPressed: _isBusy
+                        ? null
+                        : () => _handleLogAgain(
+                              currentItem,
+                              activeAssetIds: activeAssetIds,
+                              hasLoadedAssets: hasLoadedAssets,
+                            ),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Theme.of(context).colorScheme.primary,
+                      foregroundColor: Theme.of(context).colorScheme.onPrimary,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                    icon: _isLoggingRepeat
+                        ? SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Theme.of(context).colorScheme.onPrimary,
+                            ),
+                          )
+                        : const Icon(Icons.add, size: 20),
+                    label: const Text(
+                      'Log again',
+                      style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+                    ),
+                  ),
                 ),
-                onPressed: _isBusy
-                    ? null
-                    : () => _handleDeleteTap(
-                          currentItem,
-                          currentItem: currentItem,
-                          matchingLogs: matchingLogs,
+              ],
+              const SizedBox(height: 8),
+              Center(
+                child: TextButton(
+                  key: const Key('expense_delete_button'),
+                  style: TextButton.styleFrom(
+                    foregroundColor: dangerForeground,
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                  ),
+                  onPressed: _isBusy
+                      ? null
+                      : () => _handleDeleteTap(
+                            currentItem,
+                            currentItem: currentItem,
+                            matchingLogs: matchingLogs,
+                          ),
+                  child: _isDeleting
+                      ? SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: dangerForeground,
+                          ),
+                        )
+                      : const Text(
+                          'Move to Trash',
+                          style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
                         ),
-                icon: _isDeleting
-                    ? SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: dangerForeground,
-                        ),
-                      )
-                    : const Icon(Icons.delete_outline),
-                label: const Text('Move to Trash'),
+                ),
               ),
             ],
           ),
@@ -675,33 +618,182 @@ class _ExpenseDetailSheetState extends ConsumerState<ExpenseDetailSheet> {
     );
   }
 
-  Widget _buildDetailRow(
-    BuildContext context,
-    String label,
-    String value, {
-    TextStyle? valueStyle,
+  Widget _buildHeroSummaryCard({
+    required BuildContext context,
+    required RecordWithExpense currentItem,
+    required ExpenseCategory category,
+    required DateTime displayDate,
   }) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6.0),
+    final record = currentItem.record;
+    final expense = currentItem.expense;
+    final paymentLabel = expense.paymentMethod != null
+        ? _formatPaymentMethodLabel(expense.paymentMethod!)
+        : '';
+    final notes = record.description?.trim();
+    final extraMeta = <String>[
+      if (expense.odometerReading != null) '${expense.odometerReading} km',
+      if (currentItem.linkedAssetTitle != null) currentItem.linkedAssetTitle!,
+      if (currentItem.linkedTaskTitle != null) currentItem.linkedTaskTitle!,
+    ];
+
+    return Container(
+      key: const Key('expense_hero_summary_card'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: context.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: context.borderSubtle),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _formatDisplayDate(displayDate),
+                  style: AppTypography.cardTitle.copyWith(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    color: context.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  category.label,
+                  style: AppTypography.bodySecondary.copyWith(
+                    color: context.textSecondary,
+                  ),
+                ),
+                if (extraMeta.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    extraMeta.join(' · '),
+                    style: AppTypography.caption.copyWith(
+                      color: context.textSecondary,
+                    ),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+                if (notes != null && notes.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    notes,
+                    style: AppTypography.caption.copyWith(
+                      color: context.textSecondary,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Text(
+                expense.formattedAmount,
+                style: AppTypography.cardTitle.copyWith(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w700,
+                  color: context.brandAccent,
+                ),
+              ),
+              if (paymentLabel.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: context.surfaceCard,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: context.borderSubtle),
+                  ),
+                  child: Text(
+                    paymentLabel,
+                    style: AppTypography.badge.copyWith(
+                      color: context.textSecondary,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLinkedBillCard({
+    required BuildContext context,
+    required RecordWithBill? linkedBill,
+    required String? fallbackTitle,
+  }) {
+    final title = linkedBill?.record.title ?? fallbackTitle ?? '';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: context.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: context.borderSubtle),
+      ),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Text(
-            label,
+            'Linked Bill',
             style: AppTypography.bodySecondary.copyWith(color: context.textSecondary),
           ),
-          const SizedBox(width: 16),
-          Expanded(
-            child: Text(
-              value,
-              textAlign: TextAlign.end,
-              style: valueStyle ??
-                  AppTypography.bodyPrimary.copyWith(
-                    fontWeight: FontWeight.w600,
-                    color: context.textPrimary,
+          const SizedBox(width: 12),
+          if (linkedBill != null)
+            Flexible(
+              child: InkWell(
+                key: const Key('expense_linked_bill_link'),
+                borderRadius: BorderRadius.circular(6),
+                onTap: () => _openLinkedBill(linkedBill),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          title,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: context.brandAccent,
+                            decoration: TextDecoration.underline,
+                            decorationColor: context.brandAccent,
+                          ),
+                          textAlign: TextAlign.end,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const SizedBox(width: 2),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        size: 16,
+                        color: context.brandAccent,
+                      ),
+                    ],
                   ),
+                ),
+              ),
+            )
+          else
+            Flexible(
+              child: Text(
+                title,
+                style: AppTypography.bodyPrimary.copyWith(
+                  fontWeight: FontWeight.w600,
+                  color: context.textPrimary,
+                ),
+                textAlign: TextAlign.end,
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
-          ),
         ],
       ),
     );
@@ -751,13 +843,12 @@ class _ExpenseLogHistorySection extends StatelessWidget {
         children: [
           Row(
             children: [
-              Icon(Icons.history_rounded, size: 17, color: context.brandAccent),
-              const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Log History (${entries.length})',
+                  '${entries.length} logs',
                   style: AppTypography.cardTitle.copyWith(
                     fontSize: 14,
+                    fontWeight: FontWeight.w700,
                     color: context.textPrimary,
                   ),
                 ),
@@ -765,7 +856,7 @@ class _ExpenseLogHistorySection extends StatelessWidget {
               const SizedBox(width: 8),
               Flexible(
                 child: Text(
-                  'Total: $totalLabel',
+                  'Total $totalLabel',
                   key: const Key('expense_log_history_total'),
                   style: AppTypography.caption.copyWith(
                     fontWeight: FontWeight.w700,
@@ -810,7 +901,14 @@ class _ExpenseLogHistoryRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final expense = entry.expense;
     final localDate = expense.transactionDate.toLocal();
-    final paymentLabel = expense.paymentMethod?.replaceAll('_', ' ').trim();
+    final paymentLabel = expense.paymentMethod != null
+        ? _formatPaymentMethodLabel(expense.paymentMethod!)
+        : '';
+    final subtitleParts = <String>[
+      if (paymentLabel.isNotEmpty) paymentLabel,
+      if (isCurrent) 'Current',
+    ];
+    final subtitle = subtitleParts.join(' · ');
     final notes = entry.record.description?.trim();
     final dangerForeground =
         context.isDarkMode ? AppColors.statusDangerStroke : AppColors.statusDangerText;
@@ -831,37 +929,17 @@ class _ExpenseLogHistoryRow extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 4,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Text(
-                            _formatIsoDate(localDate),
-                            style: AppTypography.bodySecondary.copyWith(
-                              fontWeight: FontWeight.w600,
-                              color: context.textPrimary,
-                            ),
-                          ),
-                          if (isCurrent)
-                            Container(
-                              key: const Key('expense_history_current_badge'),
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: adaptiveSageFill(context),
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Text(
-                                'Current',
-                                style: AppTypography.badge.copyWith(color: context.brandAccent),
-                              ),
-                            ),
-                        ],
+                      Text(
+                        _formatDisplayDate(localDate),
+                        style: AppTypography.bodySecondary.copyWith(
+                          fontWeight: FontWeight.w700,
+                          color: context.textPrimary,
+                        ),
                       ),
-                      if (paymentLabel != null && paymentLabel.isNotEmpty) ...[
+                      if (subtitle.isNotEmpty) ...[
                         const SizedBox(height: 2),
                         Text(
-                          paymentLabel.toUpperCase(),
+                          subtitle,
                           style: AppTypography.caption.copyWith(color: context.textSecondary),
                         ),
                       ],
@@ -873,41 +951,49 @@ class _ExpenseLogHistoryRow extends StatelessWidget {
                   expense.formattedAmount,
                   style: AppTypography.cardTitle.copyWith(
                     fontSize: 14,
+                    fontWeight: FontWeight.w700,
                     color: context.brandAccent,
                   ),
                 ),
-                const SizedBox(width: 4),
-                IconButton(
-                  key: Key('expense_history_edit_${entry.record.id}'),
-                  tooltip: 'Edit log',
-                  onPressed: onEdit,
+                PopupMenuButton<String>(
+                  key: Key('expense_history_menu_${entry.record.id}'),
+                  tooltip: 'Log actions',
+                  padding: EdgeInsets.zero,
                   icon: Icon(
-                    Icons.edit_outlined,
+                    Icons.more_vert,
                     size: 18,
                     color: context.textSecondary,
                   ),
-                  padding: const EdgeInsets.all(6),
-                  constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-                  visualDensity: VisualDensity.compact,
-                  style: IconButton.styleFrom(
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                ),
-                IconButton(
-                  key: Key('expense_history_delete_${entry.record.id}'),
-                  tooltip: 'Delete log',
-                  onPressed: onDelete,
-                  icon: Icon(
-                    Icons.delete_outline,
-                    size: 18,
-                    color: dangerForeground,
-                  ),
-                  padding: const EdgeInsets.all(6),
-                  constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-                  visualDensity: VisualDensity.compact,
-                  style: IconButton.styleFrom(
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
+                  enabled: onEdit != null || onDelete != null,
+                  onSelected: (value) {
+                    if (value == 'edit') {
+                      onEdit?.call();
+                    } else if (value == 'delete') {
+                      onDelete?.call();
+                    }
+                  },
+                  itemBuilder: (context) => [
+                    PopupMenuItem<String>(
+                      value: 'edit',
+                      child: Row(
+                        children: [
+                          Icon(Icons.edit_outlined, size: 18, color: context.textPrimary),
+                          const SizedBox(width: 8),
+                          const Text('Edit'),
+                        ],
+                      ),
+                    ),
+                    PopupMenuItem<String>(
+                      value: 'delete',
+                      child: Row(
+                        children: [
+                          Icon(Icons.delete_outline, size: 18, color: dangerForeground),
+                          const SizedBox(width: 8),
+                          Text('Delete', style: TextStyle(color: dangerForeground)),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -1132,16 +1218,12 @@ class _ConfirmDeleteExpenseDialogState extends State<_ConfirmDeleteExpenseDialog
     final hasPms = widget.candidatePmsTasks.isNotEmpty;
     final pmsTitles = widget.candidatePmsTasks.map((t) => t.record.title).join(', ');
 
-    return AlertDialog(
-      backgroundColor: context.surfaceCard,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppTheme.sheetRadius),
-        side: BorderSide(color: context.borderSubtle),
-      ),
-      title: Text(
-        'Move to Trash?',
-        style: AppTypography.cardTitle.copyWith(color: context.textPrimary),
-      ),
+    return SanctuaryConfirmDialog(
+      title: 'Move to Trash?',
+      cancelLabel: 'Cancel',
+      confirmLabel: 'Move to Trash',
+      onCancel: () => Navigator.of(context).pop(),
+      onConfirm: () => Navigator.of(context).pop((removePms: hasPms && _removeLinkedPms)),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1149,7 +1231,7 @@ class _ConfirmDeleteExpenseDialogState extends State<_ConfirmDeleteExpenseDialog
           children: [
             Text(
               'Are you sure you want to remove "${widget.expenseTitle}"?',
-              style: AppTypography.bodyPrimary.copyWith(color: context.textPrimary),
+              style: AppTypography.bodyPrimary.copyWith(color: context.textSecondary),
             ),
             if (widget.isBillLinked) ...[
               const SizedBox(height: 12),
@@ -1217,21 +1299,6 @@ class _ConfirmDeleteExpenseDialogState extends State<_ConfirmDeleteExpenseDialog
           ],
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
-        ),
-        ElevatedButton(
-          style: ElevatedButton.styleFrom(
-            backgroundColor: AppColors.statusDangerStroke,
-            foregroundColor: Colors.white,
-            minimumSize: const Size(120, 44),
-          ),
-          onPressed: () => Navigator.of(context).pop((removePms: hasPms && _removeLinkedPms)),
-          child: const Text('Move to Trash'),
-        ),
-      ],
     );
   }
 }
