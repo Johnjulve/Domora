@@ -141,15 +141,21 @@ void main() {
       await tester.pumpAndSettle();
 
       // Gas collapses to a single row represented by the latest entry (exp-gas-new)
-      expect(find.byKey(const Key('expense_item_exp-gas-new')), findsOneWidget);
+      final gasTile = find.byKey(const Key('expense_item_exp-gas-new'));
+      expect(gasTile, findsOneWidget);
       expect(find.byKey(const Key('expense_item_exp-gas-old')), findsNothing);
-      expect(find.byKey(const Key('expense_group_badge_exp-gas-new')), findsOneWidget);
-      expect(find.text('2 logs'), findsOneWidget);
+      final gasBadge = find.byKey(const Key('expense_group_badge_exp-gas-new'));
+      expect(gasBadge, findsOneWidget);
+      expect(find.descendant(of: gasBadge, matching: find.text('2')), findsOneWidget);
+      expect(find.descendant(of: gasBadge, matching: find.byIcon(Icons.history_rounded)), findsOneWidget);
       expect(find.text('PHP 650.00'), findsOneWidget);
+      expect(find.descendant(of: gasTile, matching: find.byIcon(Icons.credit_card_outlined)), findsOneWidget);
 
       // Single-entry Parking renders normally without a logs badge
-      expect(find.byKey(const Key('expense_item_exp-parking-single')), findsOneWidget);
+      final parkingTile = find.byKey(const Key('expense_item_exp-parking-single'));
+      expect(parkingTile, findsOneWidget);
       expect(find.byKey(const Key('expense_group_badge_exp-parking-single')), findsNothing);
+      expect(find.descendant(of: parkingTile, matching: find.byIcon(Icons.payments_outlined)), findsOneWidget);
 
       // Sub-category header shows 'General Expense', while tiles omit the redundant badge pill
       expect(find.byKey(const Key('bills_subgroup_General Expense')), findsOneWidget);
@@ -168,14 +174,14 @@ void main() {
         findsNothing,
       );
 
-      // Tapping the collapsed Gas row opens ExpenseDetailSheet with Log Again and Log History (2)
+      // Tapping the collapsed Gas row opens ExpenseDetailSheet with Log again and 2 logs
       await tester.tap(find.byKey(const Key('expense_item_exp-gas-new')));
       await tester.pumpAndSettle();
 
       expect(find.byType(ExpenseDetailSheet), findsOneWidget);
       expect(find.byKey(const Key('expense_log_again_button')), findsOneWidget);
-      expect(find.text('Log History (2)'), findsOneWidget);
-      expect(find.text('Total: PHP 1,150.00'), findsOneWidget);
+      expect(find.text('2 logs'), findsOneWidget);
+      expect(find.text('Total PHP 1,150.00'), findsOneWidget);
 
       await flush(tester);
     },
@@ -227,20 +233,136 @@ void main() {
       await tester.pumpWidget(buildHarness());
       await tester.pumpAndSettle();
 
-      // Both map to 'General Expense' -> collapsed into latest entry with 2 logs badge
+      // Both map to 'General Expense' -> collapsed into latest entry with compact count badge
       expect(find.byKey(const Key('expense_item_exp-gas-other')), findsOneWidget);
       expect(find.byKey(const Key('expense_item_exp-gas-purchase')), findsNothing);
-      expect(find.text('2 logs'), findsOneWidget);
+      final groupBadge = find.byKey(const Key('expense_group_badge_exp-gas-other'));
+      expect(groupBadge, findsOneWidget);
+      expect(find.descendant(of: groupBadge, matching: find.text('2')), findsOneWidget);
 
       // Tapping opens ExpenseDetailSheet where both entries are reachable in Log History (2)
       await tester.tap(find.byKey(const Key('expense_item_exp-gas-other')));
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('expense_log_history_section')), findsOneWidget);
-      expect(find.text('Log History (2)'), findsOneWidget);
-      expect(find.text('Total: PHP 950.00'), findsOneWidget);
+      expect(find.text('2 logs'), findsOneWidget);
+      expect(find.text('Total PHP 950.00'), findsOneWidget);
       expect(find.byKey(const Key('expense_history_row_exp-gas-purchase')), findsOneWidget);
       expect(find.byKey(const Key('expense_history_row_exp-gas-other')), findsOneWidget);
+
+      await flush(tester);
+    },
+  );
+
+  testWidgets(
+    'ExpenseRecordTile renders payment-method-specific icons for bank_transfer, e_wallet, and auto_debit without overflowing long labels',
+    (WidgetTester tester) async {
+      await expenseRepo.createExpenseRecord(
+        record: Record(
+          id: 'exp-bank-1',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'expense',
+          title: 'Rent Top-up',
+          createdAt: DateTime.utc(2026, 4, 10, 8, 0),
+          updatedAt: DateTime.utc(2026, 4, 10, 8, 0),
+        ),
+        expense: ExpenseItem(
+          recordId: 'exp-bank-1',
+          amountMinor: 100000,
+          currencyCode: 'PHP',
+          transactionDate: DateTime(2026, 4, 10),
+          paymentMethod: 'bank_transfer',
+          expenseCategory: 'purchase',
+        ),
+      );
+
+      await expenseRepo.createExpenseRecord(
+        record: Record(
+          id: 'exp-wallet-1',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'expense',
+          title: 'Coffee',
+          createdAt: DateTime.utc(2026, 4, 11, 8, 0),
+          updatedAt: DateTime.utc(2026, 4, 11, 8, 0),
+        ),
+        expense: ExpenseItem(
+          recordId: 'exp-wallet-1',
+          amountMinor: 18000,
+          currencyCode: 'PHP',
+          transactionDate: DateTime(2026, 4, 11),
+          paymentMethod: 'e_wallet',
+          expenseCategory: 'purchase',
+        ),
+      );
+
+      await expenseRepo.createExpenseRecord(
+        record: Record(
+          id: 'exp-autodebit-1',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'expense',
+          title: 'Cloud Storage',
+          createdAt: DateTime.utc(2026, 4, 12, 8, 0),
+          updatedAt: DateTime.utc(2026, 4, 12, 8, 0),
+        ),
+        expense: ExpenseItem(
+          recordId: 'exp-autodebit-1',
+          amountMinor: 14900,
+          currencyCode: 'PHP',
+          transactionDate: DateTime(2026, 4, 12),
+          paymentMethod: 'auto_debit',
+          expenseCategory: 'purchase',
+        ),
+      );
+
+      await expenseRepo.createExpenseRecord(
+        record: Record(
+          id: 'exp-long-pm-1',
+          workspaceId: AppConstants.defaultWorkspaceId,
+          recordType: 'expense',
+          title: 'Office Supplies',
+          createdAt: DateTime.utc(2026, 4, 13, 8, 0),
+          updatedAt: DateTime.utc(2026, 4, 13, 8, 0),
+        ),
+        expense: ExpenseItem(
+          recordId: 'exp-long-pm-1',
+          amountMinor: 25000,
+          currencyCode: 'PHP',
+          transactionDate: DateTime(2026, 4, 13),
+          paymentMethod: 'very_long_custom_corporate_reimbursement_payment_method_label',
+          expenseCategory: 'purchase',
+        ),
+      );
+
+      await tester.pumpWidget(buildHarness());
+      await tester.pumpAndSettle();
+
+      final bankTile = find.byKey(const Key('expense_item_exp-bank-1'));
+      expect(bankTile, findsOneWidget);
+      expect(
+        find.descendant(of: bankTile, matching: find.byIcon(Icons.account_balance_outlined)),
+        findsOneWidget,
+      );
+      expect(find.descendant(of: bankTile, matching: find.text('bank transfer')), findsOneWidget);
+
+      final walletTile = find.byKey(const Key('expense_item_exp-wallet-1'));
+      expect(walletTile, findsOneWidget);
+      expect(
+        find.descendant(of: walletTile, matching: find.byIcon(Icons.account_balance_wallet_outlined)),
+        findsOneWidget,
+      );
+      expect(find.descendant(of: walletTile, matching: find.text('e wallet')), findsOneWidget);
+
+      final autoDebitTile = find.byKey(const Key('expense_item_exp-autodebit-1'));
+      expect(autoDebitTile, findsOneWidget);
+      expect(
+        find.descendant(of: autoDebitTile, matching: find.byIcon(Icons.autorenew)),
+        findsOneWidget,
+      );
+      expect(find.descendant(of: autoDebitTile, matching: find.text('auto debit')), findsOneWidget);
+
+      final longPmTile = find.byKey(const Key('expense_item_exp-long-pm-1'));
+      expect(longPmTile, findsOneWidget);
+      expect(tester.takeException(), isNull);
 
       await flush(tester);
     },

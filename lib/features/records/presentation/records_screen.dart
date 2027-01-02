@@ -6,6 +6,7 @@ import '../../../core/providers/database_providers.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/app_typography.dart';
+import '../../../core/utils/currency_formatter.dart';
 import '../../bills/domain/bill_item.dart';
 import '../../bills/presentation/add_bill_sheet.dart';
 import '../../bills/presentation/bill_detail_sheet.dart';
@@ -627,6 +628,7 @@ class _RecordsScreenState extends ConsumerState<RecordsScreen>
               item: item,
               linkedExpenseCount: lookup.expensesByAsset[item.record.id] ?? 0,
               linkedDocumentCount: lookup.docsByAsset[item.record.id] ?? 0,
+              showTypeBadge: false,
               onTap: () => _openRecordDetailModal(context, item, lookup),
             ),
           )
@@ -708,6 +710,7 @@ class _RecordsScreenState extends ConsumerState<RecordsScreen>
   ) {
     final grouped = <String, List<Widget>>{};
     final subCategoryItemCounts = <String, int>{};
+    final billsBySubCategory = <String, List<RecordWithBill>>{};
 
     for (final bill in data.bills) {
       final label = resolveBillsExpensesSubCategoryLabel(
@@ -715,6 +718,7 @@ class _RecordsScreenState extends ConsumerState<RecordsScreen>
         categoryId: bill.record.categoryId,
         billsExpensesSubCategories: data.billsSubCategories,
       );
+      billsBySubCategory.putIfAbsent(label, () => []).add(bill);
       grouped.putIfAbsent(label, () => []).add(
             BillRecordTile(
               item: bill,
@@ -793,6 +797,7 @@ class _RecordsScreenState extends ConsumerState<RecordsScreen>
               item: asset,
               linkedExpenseCount: data.lookup.expensesByAsset[asset.record.id] ?? 0,
               linkedDocumentCount: data.lookup.docsByAsset[asset.record.id] ?? 0,
+              showTypeBadge: false,
               onTap: () => _openRecordDetailModal(context, asset, data.lookup),
             ),
           );
@@ -808,10 +813,27 @@ class _RecordsScreenState extends ConsumerState<RecordsScreen>
     final children = <Widget>[];
     for (final label in orderedLabels) {
       final groupItems = grouped[label]!;
+      final subBills = billsBySubCategory[label];
+      String? totalLabel;
+      if (subBills != null && subBills.isNotEmpty) {
+        final totalsByCurrency = CurrencyFormatter.sumByCurrency(
+          subBills.map(
+            (b) => (
+              currencyCode: b.bill.currencyCode,
+              amountMinor: b.bill.amountDueMinor,
+            ),
+          ),
+        );
+        totalLabel = CurrencyFormatter.formatTotalsByCurrency(
+          totalsByCurrency,
+          fallbackCurrency: subBills.first.bill.currencyCode,
+        );
+      }
       children.add(
         BillsSubCategoryHeader(
           label: label,
           count: subCategoryItemCounts[label] ?? groupItems.length,
+          totalLabel: totalLabel,
         ),
       );
       children.addAll(groupItems);
