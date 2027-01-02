@@ -975,27 +975,35 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byType(AddExpenseSheet), findsOneWidget);
-        expect(find.text('Edit Expense'), findsOneWidget);
-        expect(find.text('Save Changes'), findsOneWidget);
+        expect(find.text('Edit expense'), findsOneWidget);
+        expect(find.text('Save changes'), findsOneWidget);
         // Create-handoff banner is hidden in edit mode
         expect(find.byKey(const Key('expense_switch_to_bill_button')), findsNothing);
 
         // Update amount to 12,990.00
         await tester.enterText(
-          find.widgetWithText(TextFormField, 'Amount (PHP) *'),
+          find.widgetWithText(TextFormField, 'Amount in PHP (required)'),
           '12990.00',
         );
         await tester.pumpAndSettle();
 
+        // Expand Payment method and notes drawer if collapsed
+        if (find.byKey(const Key('expense_link_bill_dropdown')).evaluate().isEmpty) {
+          await tester.ensureVisible(find.byKey(const Key('expense_more_details_toggle')));
+          await tester.tap(find.byKey(const Key('expense_more_details_toggle')));
+          await tester.pumpAndSettle();
+        }
+
         // Select Surneco in the Link to Bill dropdown
+        await tester.ensureVisible(find.byKey(const Key('expense_link_bill_dropdown')));
         await tester.tap(find.byKey(const Key('expense_link_bill_dropdown')));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Surneco (PAID)').last);
         await tester.pumpAndSettle();
 
         // Save Changes
-        await tester.ensureVisible(find.text('Save Changes'));
-        await tester.tap(find.text('Save Changes'));
+        await tester.ensureVisible(find.text('Save changes'));
+        await tester.tap(find.text('Save changes'));
         await tester.pumpAndSettle();
 
         // AddExpenseSheet dismissed and confirmation snackbar shown
@@ -1086,8 +1094,8 @@ void main() {
           find.widgetWithText(TextFormField, 'Notes / Description (Optional)'),
           'Final cycle before cancel',
         );
-        await tester.ensureVisible(find.text('Save Changes'));
-        await tester.tap(find.text('Save Changes'));
+        await tester.ensureVisible(find.text('Save changes'));
+        await tester.tap(find.text('Save changes'));
         await tester.pumpAndSettle();
 
         expect(tester.takeException(), isNull);
@@ -1135,11 +1143,11 @@ void main() {
         await tester.pumpAndSettle();
 
         await tester.enterText(
-          find.widgetWithText(TextFormField, 'Expense Title *'),
+          find.widgetWithText(TextFormField, 'What was done (required)'),
           'Brake Pad Replacement (Edited)',
         );
-        await tester.ensureVisible(find.text('Save Changes'));
-        await tester.tap(find.text('Save Changes'));
+        await tester.ensureVisible(find.text('Save changes'));
+        await tester.tap(find.text('Save changes'));
         await tester.pumpAndSettle();
 
         expect(tester.takeException(), isNull);
@@ -1193,11 +1201,11 @@ void main() {
         await tester.pump(const Duration(milliseconds: 100));
 
         await tester.enterText(
-          find.widgetWithText(TextFormField, 'Expense Title *'),
+          find.widgetWithText(TextFormField, 'What was done (required)'),
           '25k PMS Quick Save',
         );
-        await tester.ensureVisible(find.text('Save Changes'));
-        await tester.tap(find.text('Save Changes'));
+        await tester.ensureVisible(find.text('Save changes'));
+        await tester.tap(find.text('Save changes'));
         await tester.pump(const Duration(milliseconds: 300));
 
         final all = await expenseRepo.getExpensesByWorkspace(AppConstants.defaultWorkspaceId);
@@ -1245,18 +1253,18 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.text('2026-05-14'), findsOneWidget);
+        expect(find.text('May 14, 2026'), findsOneWidget);
 
         // 1. Edit title only -> preserves UTC calendar date (2026-05-14) and linkedTaskRecordId
         await tester.tap(find.byKey(const Key('expense_detail_edit_button')));
         await tester.pumpAndSettle();
 
         await tester.enterText(
-          find.widgetWithText(TextFormField, 'Expense Title *'),
+          find.widgetWithText(TextFormField, 'Title (required)'),
           'Maynilad May Verified',
         );
-        await tester.ensureVisible(find.text('Save Changes'));
-        await tester.tap(find.text('Save Changes'));
+        await tester.ensureVisible(find.text('Save changes'));
+        await tester.tap(find.text('Save changes'));
         await tester.pumpAndSettle();
 
         var all = await expenseRepo.getExpensesByWorkspace(AppConstants.defaultWorkspaceId);
@@ -1264,7 +1272,7 @@ void main() {
         expect(updated.expense.transactionDate.toUtc(), equals(DateTime.utc(2026, 5, 14)));
         expect(updated.expense.linkedBillRecordId, equals(bill.record.id));
         expect(updated.expense.linkedTaskRecordId, equals('task-preserve-1'));
-        expect(find.text('2026-05-14'), findsOneWidget);
+        expect(find.text('May 14, 2026'), findsOneWidget);
 
         // 2. Switch category from Utility -> Purchase (clears bill link) and clear notes
         await tester.tap(find.byKey(const Key('expense_detail_edit_button')));
@@ -1282,8 +1290,8 @@ void main() {
           find.widgetWithText(TextFormField, 'Notes / Description (Optional)'),
           '',
         );
-        await tester.ensureVisible(find.text('Save Changes'));
-        await tester.tap(find.text('Save Changes'));
+        await tester.ensureVisible(find.text('Save changes'));
+        await tester.tap(find.text('Save changes'));
         await tester.pumpAndSettle();
 
         all = await expenseRepo.getExpensesByWorkspace(AppConstants.defaultWorkspaceId);
@@ -1331,7 +1339,7 @@ void main() {
         await tester.tap(find.byKey(const Key('expense_detail_edit_button')));
         await tester.pumpAndSettle();
 
-        final odoFinder = find.widgetWithText(TextFormField, 'Odometer at Service (km)');
+        final odoFinder = find.widgetWithText(TextFormField, 'Odometer in km');
         expect(odoFinder, findsOneWidget);
 
         // Verify validator directly rejects comma-formatted and negative values
@@ -1348,8 +1356,8 @@ void main() {
 
         // Out-of-range integer passes digitsOnly but is rejected by validator on submit
         await tester.enterText(odoFinder, '99999999999999999999999');
-        await tester.ensureVisible(find.text('Save Changes'));
-        await tester.tap(find.text('Save Changes'));
+        await tester.ensureVisible(find.text('Save changes'));
+        await tester.tap(find.text('Save changes'));
         await tester.pumpAndSettle();
 
         expect(find.text('Enter a valid whole number'), findsOneWidget);
@@ -1361,8 +1369,8 @@ void main() {
           find.widgetWithText(TextFormField, 'Notes / Description (Optional)'),
           '',
         );
-        await tester.ensureVisible(find.text('Save Changes'));
-        await tester.tap(find.text('Save Changes'));
+        await tester.ensureVisible(find.text('Save changes'));
+        await tester.tap(find.text('Save changes'));
         await tester.pumpAndSettle();
 
         expect(find.byType(AddExpenseSheet), findsNothing);

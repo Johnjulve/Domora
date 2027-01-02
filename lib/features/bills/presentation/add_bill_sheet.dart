@@ -73,7 +73,15 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
   bool _isMoreDetailsExpanded = false;
   bool _isSubmitting = false;
 
+  static const List<String> _monthNames = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+
   bool get _isEditMode => widget.existingItem != null;
+
+  String _formatDate(DateTime dt) =>
+      '${_monthNames[dt.month - 1]} ${dt.day}, ${dt.year}';
 
   @override
   void initState() {
@@ -508,7 +516,7 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
                   children: [
                     Expanded(
                       child: Text(
-                        _isEditMode ? 'Edit Bill / Subscription' : 'Add Utility Bill',
+                        _isEditMode ? 'Edit bill' : 'Add bill or subscription',
                         style: AppTypography.sectionTitle.copyWith(color: context.textPrimary),
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -521,12 +529,12 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
                 ),
                 const SizedBox(height: 16),
 
-                // Title
+                // Field 1: Title
                 TextFormField(
                   controller: _titleController,
                   decoration: const InputDecoration(
-                    labelText: 'Bill Title *',
-                    hintText: 'e.g. Meralco Electricity Bill - Oct',
+                    labelText: 'Title (required)',
+                    hintText: 'e.g. Meralco bill, January',
                   ),
                   autofocus: !_isEditMode,
                   validator: (val) {
@@ -538,112 +546,19 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
                 ),
                 const SizedBox(height: 12),
 
-                // Category / Type (merged with active Bills & Expenses sub-categories)
-                DropdownButtonFormField<String>(
-                  key: const Key('bill_type_dropdown'),
-                  isExpanded: true,
-                  initialValue: _utilityType,
-                  decoration: const InputDecoration(labelText: 'Category / Type'),
-                  items: typeOptions.map((option) {
-                    return DropdownMenuItem<String>(
-                      value: option.value,
-                      child: Row(
-                        children: [
-                          Icon(option.icon, size: 18, color: context.brandAccent),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              option.label,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ],
-                      ),
-                    );
-                  }).toList(),
-                  onChanged: (val) {
-                    if (val == null) return;
-                    setState(() {
-                      _utilityType = val;
-                      if (val.trim().toLowerCase() == UtilityType.subscription.value &&
-                          _recurrenceCycle == BillRecurrenceCycle.none) {
-                        _recurrenceCycle = BillRecurrenceCycle.monthly;
-                        _autoLogPayment = !(widget.existingItem?.bill.isCancelled ?? false);
-                      }
-                    });
-                  },
-                ),
-                if (subCategoriesAsync.hasError) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    'Custom categories unavailable: ${subCategoriesAsync.error}',
-                    style: AppTypography.caption.copyWith(color: AppColors.statusDangerStroke),
-                  ),
-                ],
-                const SizedBox(height: 12),
-
-                // Billing Coverage (One-time vs Recurring cycle)
-                DropdownButtonFormField<BillRecurrenceCycle>(
-                  key: const Key('bill_recurrence_dropdown'),
-                  isExpanded: true,
-                  initialValue: _recurrenceCycle,
-                  decoration: const InputDecoration(labelText: 'Billing Coverage'),
-                  items: BillRecurrenceCycle.values.map((cycle) {
-                    return DropdownMenuItem<BillRecurrenceCycle>(
-                      value: cycle,
-                      child: Text(cycle.label, overflow: TextOverflow.ellipsis),
-                    );
-                  }).toList(),
-                  onChanged: (val) {
-                    if (val == null) return;
-                    setState(() {
-                      _recurrenceCycle = val;
-                      if (val == BillRecurrenceCycle.none) {
-                        _autoLogPayment = false;
-                      }
-                    });
-                  },
-                ),
-                if (_recurrenceCycle != BillRecurrenceCycle.none) ...[
-                  const SizedBox(height: 10),
-                  _buildAutoLogToggleCard(context),
-                  const SizedBox(height: 10),
-                  _buildTaskReminderCard(context),
-                ],
-                const SizedBox(height: 12),
-
-                // Responsive Currency Selector (flex 3) & Amount Due (flex 7)
+                // Field 2: Amount due + Due date (2-column Row)
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Expanded(
                       flex: 3,
-                      child: DropdownButtonFormField<String>(
-                        key: const Key('bill_currency_dropdown'),
-                        initialValue: _selectedCurrency,
-                        decoration: const InputDecoration(
-                          labelText: 'Currency',
-                        ),
-                        isExpanded: true,
-                        items: currencyOptions.map((c) {
-                          return DropdownMenuItem(value: c, child: Text(c));
-                        }).toList(),
-                        onChanged: (val) {
-                          if (val != null) setState(() => _selectedCurrency = val);
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      flex: 7,
                       child: TextFormField(
                         key: const Key('bill_amount_due_field'),
                         controller: _amountDueController,
                         inputFormatters: const [ThousandsSeparatorInputFormatter()],
                         decoration: InputDecoration(
-                          labelText: 'Amount Due *',
-                          hintText: 'e.g. 2,450.00',
-                          prefixText: '$_selectedCurrency ',
+                          labelText: 'Amount due in $_selectedCurrency (required)',
+                          hintText: '0.00',
                         ),
                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
                         validator: (val) {
@@ -658,82 +573,163 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
                         },
                       ),
                     ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      flex: 2,
+                      child: InkWell(
+                        onTap: () => _pickDueDate(context),
+                        borderRadius: BorderRadius.circular(12),
+                        child: InputDecorator(
+                          decoration: InputDecoration(
+                            labelText: 'Due date',
+                            filled: true,
+                            fillColor: context.surfaceContainerLow,
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  _dueDate == null ? 'Select date' : _formatDate(_dueDate!),
+                                  style: AppTypography.bodyPrimary.copyWith(
+                                    color: _dueDate == null
+                                        ? context.textSecondary
+                                        : context.textPrimary,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              if (_isDueDateOverdue) ...[
+                                const SizedBox(width: 4),
+                                Container(
+                                  key: const Key('bill_due_date_overdue_badge'),
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: context.isDarkMode
+                                        ? AppColors.statusDangerStroke.withValues(alpha: 0.22)
+                                        : AppColors.statusDangerFill,
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    'Overdue',
+                                    style: AppTypography.badge.copyWith(
+                                      fontSize: 10,
+                                      color: context.isDarkMode
+                                          ? AppColors.statusDangerStroke
+                                          : AppColors.statusDangerText,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
                   ],
                 ),
                 const SizedBox(height: 12),
 
-                // Due Date Selector (Dark-adapted touch target >= 48px)
-                InkWell(
-                  onTap: () => _pickDueDate(context),
-                  borderRadius: BorderRadius.circular(12),
-                  child: Container(
-                    constraints: const BoxConstraints(minHeight: 48),
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                    decoration: BoxDecoration(
-                      color: context.surfaceContainerLow,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: context.borderSubtle),
+                // Field 3: Type + Repeats (2-column Row)
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        key: const Key('bill_type_dropdown'),
+                        isExpanded: true,
+                        initialValue: _utilityType,
+                        decoration: const InputDecoration(labelText: 'Type'),
+                        items: typeOptions.map((option) {
+                          return DropdownMenuItem<String>(
+                            value: option.value,
+                            child: Row(
+                              children: [
+                                Icon(option.icon, size: 16, color: context.brandAccent),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    option.label,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        }).toList(),
+                        onChanged: (val) {
+                          if (val == null) return;
+                          setState(() {
+                            _utilityType = val;
+                            if (val.trim().toLowerCase() == UtilityType.subscription.value &&
+                                _recurrenceCycle == BillRecurrenceCycle.none) {
+                              _recurrenceCycle = BillRecurrenceCycle.monthly;
+                              _autoLogPayment = !(widget.existingItem?.bill.isCancelled ?? false);
+                            }
+                          });
+                        },
+                      ),
                     ),
-                    child: Row(
-                      children: [
-                        Icon(Icons.event_outlined, size: 20, color: context.brandAccent),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            _dueDate == null
-                                ? 'Select Due Date *'
-                                : 'Due Date: ${_dueDate!.year}-${_dueDate!.month.toString().padLeft(2, '0')}-${_dueDate!.day.toString().padLeft(2, '0')}',
-                            style: AppTypography.bodyPrimary.copyWith(
-                              color: _dueDate == null ? context.textSecondary : context.textPrimary,
-                              fontWeight: _dueDate == null ? FontWeight.normal : FontWeight.w500,
-                            ),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        if (_isDueDateOverdue) ...[
-                          const SizedBox(width: 8),
-                          Container(
-                            key: const Key('bill_due_date_overdue_badge'),
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                            decoration: BoxDecoration(
-                              color: context.isDarkMode
-                                  ? AppColors.statusDangerStroke.withValues(alpha: 0.22)
-                                  : AppColors.statusDangerFill,
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              'Overdue',
-                              style: AppTypography.badge.copyWith(
-                                color: context.isDarkMode
-                                    ? AppColors.statusDangerStroke
-                                    : AppColors.statusDangerText,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: DropdownButtonFormField<BillRecurrenceCycle>(
+                        key: const Key('bill_recurrence_dropdown'),
+                        isExpanded: true,
+                        initialValue: _recurrenceCycle,
+                        decoration: const InputDecoration(labelText: 'Repeats'),
+                        items: BillRecurrenceCycle.values.map((cycle) {
+                          return DropdownMenuItem<BillRecurrenceCycle>(
+                            value: cycle,
+                            child: Text(cycle.label, overflow: TextOverflow.ellipsis),
+                          );
+                        }).toList(),
+                        onChanged: (val) {
+                          if (val == null) return;
+                          setState(() {
+                            _recurrenceCycle = val;
+                            if (val == BillRecurrenceCycle.none) {
+                              _autoLogPayment = false;
+                            }
+                          });
+                        },
+                      ),
                     ),
-                  ),
+                  ],
                 ),
+                if (subCategoriesAsync.hasError) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    'Custom categories unavailable: ${subCategoriesAsync.error}',
+                    style: AppTypography.caption.copyWith(color: AppColors.statusDangerStroke),
+                  ),
+                ],
+                if (_recurrenceCycle.isRecurring) ...[
+                  const SizedBox(height: 10),
+                  _buildAutoLogToggleCard(context),
+                  const SizedBox(height: 10),
+                  _buildTaskReminderCard(context),
+                ],
                 const SizedBox(height: 12),
 
-                // Collapsible Billing Details & Notes
-                _buildBillingDetailsDrawer(context),
+                // Collapsible Billing details and notes
+                _buildBillingDetailsDrawer(context, currencyOptions),
                 const SizedBox(height: 20),
 
                 // Save Button
-                ElevatedButton(
-                  onPressed: _isSubmitting ? null : () => _submit(typeOptions),
-                  child: _isSubmitting
-                      ? const SizedBox(
-                          height: 20,
-                          width: 20,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.white,
-                          ),
-                        )
-                      : Text(_isEditMode ? 'Save Changes' : 'Save Bill'),
+                SizedBox(
+                  height: 50,
+                  child: FilledButton(
+                    onPressed: _isSubmitting ? null : () => _submit(typeOptions),
+                    child: _isSubmitting
+                        ? const SizedBox(
+                            height: 20,
+                            width: 20,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : Text(_isEditMode ? 'Save changes' : 'Save bill'),
+                  ),
                 ),
               ],
             ),
@@ -863,13 +859,17 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
     );
   }
 
-  Widget _buildBillingDetailsDrawer(BuildContext context) {
+  Widget _buildBillingDetailsDrawer(
+    BuildContext context,
+    List<String> currencyOptions,
+  ) {
     final hasExtraData = _providerController.text.trim().isNotEmpty ||
         _accountController.text.trim().isNotEmpty ||
         _billingPeriodStart != null ||
         _billingPeriodEnd != null ||
         _selectedAssetRecordId != null ||
-        _notesController.text.trim().isNotEmpty;
+        _notesController.text.trim().isNotEmpty ||
+        _selectedCurrency != AppConstants.defaultCurrency;
 
     return Container(
       decoration: BoxDecoration(
@@ -894,7 +894,7 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'Billing Details & Notes',
+                        'Billing details and notes',
                         style: AppTypography.cardTitle.copyWith(
                           fontSize: 13,
                           color: context.textPrimary,
@@ -931,6 +931,23 @@ class _AddBillSheetState extends ConsumerState<AddBillSheet> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   const SizedBox(height: 4),
+                  DropdownButtonFormField<String>(
+                    key: const Key('bill_currency_dropdown'),
+                    initialValue: _selectedCurrency,
+                    decoration: InputDecoration(
+                      labelText: 'Currency',
+                      filled: true,
+                      fillColor: context.surfaceCard,
+                    ),
+                    isExpanded: true,
+                    items: currencyOptions.map((c) {
+                      return DropdownMenuItem(value: c, child: Text(c));
+                    }).toList(),
+                    onChanged: (val) {
+                      if (val != null) setState(() => _selectedCurrency = val);
+                    },
+                  ),
+                  const SizedBox(height: 10),
                   Row(
                     children: [
                       Expanded(
